@@ -28,22 +28,25 @@ const (
 )
 
 type HealthResponse struct {
-	OK           bool `json:"ok"`
-	PID          int  `json:"pid"`
-	AuthUnlocked bool `json:"auth_unlocked"`
+	OK             bool   `json:"ok"`
+	PID            int    `json:"pid"`
+	AuthUnlocked   bool   `json:"auth_unlocked"`
+	DefaultProfile string `json:"default_profile,omitempty"`
 }
 
 type Server struct {
-	engine *engine.Engine
-	vault  *auth.Vault
-	mux    *http.ServeMux
+	engine          *engine.Engine
+	vault           *auth.Vault
+	default_profile string
+	mux             *http.ServeMux
 }
 
 func New(eng *engine.Engine, vault *auth.Vault) *Server {
 	srv := &Server{
-		engine: eng,
-		vault:  vault,
-		mux:    http.NewServeMux(),
+		engine:          eng,
+		vault:           vault,
+		default_profile: eng.Snapshot().Session.Profile,
+		mux:             http.NewServeMux(),
 	}
 	srv.mux.HandleFunc("GET /health", srv.handleHealth)
 	srv.mux.HandleFunc("GET /state", srv.handleState)
@@ -121,9 +124,10 @@ func (srv *Server) serveListener(ctx context.Context, listener net.Listener) err
 func (srv *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	unlocked := srv.vault != nil && srv.vault.IsUnlocked()
 	writeJSON(w, http.StatusOK, HealthResponse{
-		OK:           true,
-		PID:          os.Getpid(),
-		AuthUnlocked: unlocked,
+		OK:             true,
+		PID:            os.Getpid(),
+		AuthUnlocked:   unlocked,
+		DefaultProfile: srv.default_profile,
 	})
 }
 

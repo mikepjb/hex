@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
 
 	"hex/internal/auth"
 	"hex/internal/config"
 	"hex/internal/engine"
+	"hex/internal/prompt"
 	"hex/internal/provider"
 	"hex/internal/sandbox"
 	"hex/internal/server"
@@ -24,8 +27,8 @@ func main() {
 }
 
 func run(args []string) int {
-	if len(args) == 0 {
-		return runTUI()
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		return runTUI(args)
 	}
 	switch args[0] {
 	case "serve":
@@ -40,13 +43,18 @@ func run(args []string) int {
 	}
 }
 
-func runTUI() int {
+func runTUI(args []string) int {
+	fs := flag.NewFlagSet("hex", flag.ContinueOnError)
+	profile := fs.String("profile", "", "config profile name")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
 	data_dir, err := config.DataDir(os.Getenv)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "hex: %v\n", err)
 		return 1
 	}
-	eng, _, accent, err := buildRuntime(data_dir)
+	eng, _, accent, err := buildRuntime(data_dir, *profile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "hex: %v\n", err)
 		return 1
@@ -67,7 +75,8 @@ func runServe(args []string) int {
 	foreground := fs.Bool("foreground", false, "run server in the foreground")
 	stop := fs.Bool("stop", false, "stop the running background daemon")
 	status := fs.Bool("status", false, "check status of the background daemon")
-	listen := fs.String("listen", "", "optional loopback HTTP listen address (e.g. 127.0.0.1:7788)")
+	listen := fs.String("listen", "", "optional loopback HTTP listen address")
+	profile := fs.String("profile", "", "default config profile for server and jobs")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -77,7 +86,6 @@ func runServe(args []string) int {
 		fmt.Fprintf(os.Stderr, "hex serve: %v\n", err)
 		return 1
 	}
-
 	if *stop {
 		if err := server.StopDaemon(context.Background(), data_dir); err != nil {
 			fmt.Fprintf(os.Stderr, "hex serve --stop: %v\n", err)
@@ -86,7 +94,6 @@ func runServe(args []string) int {
 		fmt.Println("hex daemon stopped")
 		return 0
 	}
-
 	if *status {
 		health, err := server.DaemonStatus(context.Background(), data_dir)
 		if err != nil {
@@ -94,20 +101,20 @@ func runServe(args []string) int {
 			return 1
 		}
 		fmt.Printf(
-			"hex daemon running (pid=%d auth_unlocked=%v)\n",
+			"hex daemon running (pid=%d profile=%s auth_unlocked=%v)\n",
 			health.PID,
+			health.DefaultProfile,
 			health.AuthUnlocked,
 		)
 		return 0
 	}
-
 	if !*foreground {
-		return launchDaemon(data_dir, *listen)
+		return launchDaemon(data_dir, *listen, *profile)
 	}
-	return runServeForeground(data_dir, *listen)
+	return runServeForeground(data_dir, *listen, *profile)
 }
 
-func launchDaemon(data_dir string, listen string) int {
+func launchDaemon(data_dir string, listen string, profile string) int {
 	executable, err := os.Executable()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "hex serve: resolve executable: %v\n", err)
@@ -117,21 +124,25 @@ func launchDaemon(data_dir string, listen string) int {
 	if listen != "" {
 		extra_args = append(extra_args, "--listen", listen)
 	}
+	if profile != "" {
+		extra_args = append(extra_args, "--profile", profile)
+	}
 	health, err := server.StartDaemon(context.Background(), executable, data_dir, extra_args)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "hex serve: %v\n", err)
 		return 1
 	}
 	fmt.Printf(
-		"hex daemon started (pid=%d socket=%s)\n",
+		"hex daemon started (pid=%d profile=%s socket=%s)\n",
 		health.PID,
+		health.DefaultProfile,
 		server.SocketPath(data_dir),
 	)
 	return 0
 }
 
-func runServeForeground(data_dir string, listen string) int {
-	eng, vault, _, err := buildRuntime(data_dir)
+func runServeForeground(data_dir string, listen string, profile string) int {
+	eng, vault, _, err := buildRuntime(data_dir, profile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "hex serve: %v\n", err)
 		return 1
@@ -160,7 +171,10 @@ func runServeForeground(data_dir string, listen string) int {
 	return 0
 }
 
-func buildRuntime(data_dir string) (*engine.Engine, *auth.Vault, string, error) {
+func buildRuntime(
+	data_dir string,
+	profile_name string,
+) (*engine.Engine, *auth.Vault, string, error) {
 	cfg_path, err := config.Path(os.Getenv)
 	if err != nil {
 		return nil, nil, "", err
@@ -173,38 +187,94 @@ func buildRuntime(data_dir string) (*engine.Engine, *auth.Vault, string, error) 
 	hostname, _ := os.Hostname()
 	work_dir, _ := os.Getwd()
 
-	choice, err := cfg.ResolveModel(hostname, nil)
+	resolved_profile, err := cfg.ResolveProfile(profile_name, hostname)
 	if err != nil {
 		return nil, nil, "", err
 	}
-	prov_cfg := cfg.Providers[choice.Provider]
-	api_key, _ := vault.Resolve(choice.Provider, prov_cfg.APIKeyEnv, os.Getenv)
-	client, err := provider.NewClient(prov_cfg, api_key, nil)
+	buildClient := makeClientBuilder(cfg, vault, resolved_profile, hostname)
+	orch_client, err := buildClient(resolved_profile.Orchestrator)
 	if err != nil {
 		return nil, nil, "", err
 	}
-
 	executable, _ := os.Executable()
 	registry, err := tools.NewRegistry(work_dir, executable)
 	if err != nil {
 		return nil, nil, "", err
 	}
 
+	prompt_opts := prompt.Options{
+		ConfigDir:    filepath.Dir(cfg_path),
+		WorkDir:      work_dir,
+		CustomPrompt: cfg.SystemPrompt,
+	}
+	wireSubagentRunner(registry, resolved_profile, buildClient, prompt_opts, work_dir)
+
 	eng := engine.New(engine.Options{
-		ProviderName:     choice.Provider,
-		ModelName:        choice.Model,
-		SystemPrompt:     cfg.SystemPrompt,
+		ProfileName:      resolved_profile.Name,
+		ProviderName:     resolved_profile.Orchestrator.Provider,
+		ModelName:        resolved_profile.Orchestrator.Model,
+		SystemPrompt:     prompt.BuildOrchestratorPrompt(prompt_opts),
 		WorkDir:          work_dir,
-		Client:           client,
+		Client:           orch_client,
 		Tools:            registry,
 		Store:            engine.NewSessionStore(data_dir),
 		ContextTokensMax: uint64(cfg.ContextTokensMax),
 		ToolRoundsMax:    cfg.ToolRoundsMax,
+		ModelSwitcher: func(prov_name string, model_name string) (provider.Client, error) {
+			return buildClient(config.ModelChoice{Provider: prov_name, Model: model_name})
+		},
 		Verifier: func(ctx context.Context, dir string) (verify.Report, error) {
 			return verify.Verify(ctx, verify.DefaultOptions(dir))
 		},
 	})
+	registry.SetTodoCallback(eng.SetTodos)
 	return eng, vault, cfg.AccentColor, nil
+}
+
+func makeClientBuilder(
+	cfg config.Config,
+	vault *auth.Vault,
+	profile config.ResolvedProfile,
+	hostname string,
+) func(config.ModelChoice) (provider.Client, error) {
+	return func(choice config.ModelChoice) (provider.Client, error) {
+		if err := profile.AllowChoice(choice, cfg, hostname); err != nil {
+			return nil, err
+		}
+		prov_cfg := cfg.Providers[choice.Provider]
+		api_key, _ := vault.Resolve(choice.Provider, prov_cfg.APIKeyEnv, os.Getenv)
+		return provider.NewClient(prov_cfg, api_key, nil)
+	}
+}
+
+func wireSubagentRunner(
+	registry *tools.Registry,
+	profile config.ResolvedProfile,
+	build_client func(config.ModelChoice) (provider.Client, error),
+	prompt_opts prompt.Options,
+	work_dir string,
+) {
+	sub_prompt := prompt.BuildSubagentPrompt(prompt_opts)
+	registry.SetSubagentRunner(func(
+		ctx context.Context,
+		req tools.SubagentRequest,
+	) (tools.SubagentResult, error) {
+		choice := profile.Subagent
+		if req.Model != "" {
+			parsed, err := config.ParseModelSpec(req.Model)
+			if err != nil {
+				return tools.SubagentResult{}, err
+			}
+			choice = parsed
+		}
+		sub_client, err := build_client(choice)
+		if err != nil {
+			return tools.SubagentResult{}, err
+		}
+		return tools.RunSubagent(
+			ctx, registry, sub_client, choice.Provider, choice.Model, sub_prompt, work_dir, req,
+		)
+	})
 }
 
 func runSandboxHelper(args []string) int {

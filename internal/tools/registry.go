@@ -25,17 +25,13 @@ const (
 	bash_timeout_ms_max uint32 = 120_000
 )
 
-type TodoItem struct {
-	ID      string `json:"id"`
-	Content string `json:"content"`
-	Status  string `json:"status"`
-}
-
 type Registry struct {
-	policy  sandbox.Policy
-	hex_exe string
-	mu      sync.RWMutex
-	todos   []TodoItem
+	policy       sandbox.Policy
+	hex_exe      string
+	mu           sync.RWMutex
+	todos        []engine.TodoItem
+	on_todos     func([]engine.TodoItem)
+	subagent_run SubagentRunner
 }
 
 func NewRegistry(work_dir string, hex_exe string) (*Registry, error) {
@@ -49,13 +45,36 @@ func NewRegistry(work_dir string, hex_exe string) (*Registry, error) {
 	}, nil
 }
 
-func (reg *Registry) Todos() []TodoItem {
+func (reg *Registry) SetTodoCallback(callback func([]engine.TodoItem)) {
+	reg.mu.Lock()
+	reg.on_todos = callback
+	reg.mu.Unlock()
+}
+
+func (reg *Registry) SetSubagentRunner(runner SubagentRunner) {
+	reg.mu.Lock()
+	reg.subagent_run = runner
+	reg.mu.Unlock()
+}
+
+func (reg *Registry) Todos() []engine.TodoItem {
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()
 	return slices.Clone(reg.todos)
 }
 
 func (reg *Registry) Specs() []provider.ToolSpec {
+	specs := coreToolSpecs()
+	reg.mu.RLock()
+	has_subagent := reg.subagent_run != nil
+	reg.mu.RUnlock()
+	if has_subagent {
+		specs = append(specs, delegateSubagentSpec())
+	}
+	return specs
+}
+
+func coreToolSpecs() []provider.ToolSpec {
 	return []provider.ToolSpec{
 		{
 			Name:        "read",
@@ -138,6 +157,8 @@ func (reg *Registry) Execute(ctx context.Context, call provider.ToolCall) engine
 		return reg.execBash(ctx, call.Arguments)
 	case "todo":
 		return reg.execTodo(call.Arguments)
+	case "delegate_subagent":
+		return reg.execDelegateSubagent(ctx, call.Arguments)
 	default:
 		return toolError(call.Name, fmt.Errorf("unknown tool %q", call.Name))
 	}
@@ -145,12 +166,12 @@ func (reg *Registry) Execute(ctx context.Context, call provider.ToolCall) engine
 
 func (reg *Registry) execTodo(raw_args string) engine.ToolExecution {
 	var args struct {
-		Items []TodoItem `json:"items"`
+		Items []engine.TodoItem `json:"items"`
 	}
 	if err := json.Unmarshal([]byte(raw_args), &args); err != nil {
 		return toolError("todo", err)
 	}
-	cleaned := make([]TodoItem, 0, len(args.Items))
+	cleaned := make([]engine.TodoItem, 0, len(args.Items))
 	for idx, item := range args.Items {
 		content := strings.TrimSpace(item.Content)
 		if content == "" {
@@ -164,11 +185,15 @@ func (reg *Registry) execTodo(raw_args string) engine.ToolExecution {
 		if status == "" {
 			status = "pending"
 		}
-		cleaned = append(cleaned, TodoItem{ID: id, Content: content, Status: status})
+		cleaned = append(cleaned, engine.TodoItem{ID: id, Content: content, Status: status})
 	}
 	reg.mu.Lock()
 	reg.todos = cleaned
+	callback := reg.on_todos
 	reg.mu.Unlock()
+	if callback != nil {
+		callback(cleaned)
+	}
 
 	return engine.ToolExecution{
 		Output:  fmt.Sprintf("updated %d todo items", len(cleaned)),

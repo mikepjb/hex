@@ -145,3 +145,35 @@ func TestEngineDispatchCommandsAndLayoutFrame(t *testing.T) {
 		t.Fatalf("close_modal failed: %+v, err=%v", res, err)
 	}
 }
+
+func TestEngineSwitchModelSessionOnlyAndTodos(t *testing.T) {
+	eng := New(Options{
+		ProfileName:  "work",
+		ProviderName: "google",
+		ModelName:    "gemini-neon",
+		ModelSwitcher: func(prov string, _ string) (provider.Client, error) {
+			if prov == "hyper" {
+				return nil, context.DeadlineExceeded
+			}
+			return &provider.FakeClient{}, nil
+		},
+	})
+
+	if err := eng.SwitchModel("openai", "sol"); err != nil {
+		t.Fatalf("SwitchModel openai/sol failed: %v", err)
+	}
+	if snap := eng.Snapshot(); snap.Session.Provider != "openai" || snap.Session.Model != "sol" {
+		t.Fatalf("unexpected session after switch: %+v", snap.Session)
+	}
+	if err := eng.SwitchModel("hyper", "claude"); err == nil {
+		t.Fatal("expected disallowed provider switch to fail")
+	}
+
+	eng.SetTodos([]TodoItem{{ID: "t1", Content: "ship step 7", Status: "pending"}})
+	if err := eng.ToggleTodo("t1"); err != nil {
+		t.Fatalf("ToggleTodo failed: %v", err)
+	}
+	if got := eng.Snapshot().Session.Todos[0].Status; got != "done" {
+		t.Fatalf("expected status done after toggle, got %q", got)
+	}
+}
