@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -103,25 +104,25 @@ func TestOpenAIOAuthPKCESignInAndVaultPersistence(t *testing.T) {
 		t.Fatalf("unexpected OpenAI session: %+v", sess)
 	}
 
-	// Persist inside encrypted vault and verify ResolveBearer returns the token.
-	vault := fastTestVault(t)
-	pass := []byte("vault-pass")
-	if err := vault.Unlock(pass); err != nil {
+	// Persist inside auth.json and verify ResolveBearer returns the token.
+	path := filepath.Join(t.TempDir(), "auth.json")
+	store, err := Open(path)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := vault.SetOAuth("openai", sess); err != nil {
+	if err := store.SetOAuth("openai", sess); err != nil {
 		t.Fatal(err)
 	}
-	if err := vault.Save(pass); err != nil {
+	if err := store.Save(); err != nil {
 		t.Fatal(err)
 	}
 
-	reloaded := NewVault(vault.path)
-	if err := reloaded.Unlock(pass); err != nil {
+	reloaded, err := Open(path)
+	if err != nil {
 		t.Fatal(err)
 	}
 	tok, ok := reloaded.ResolveBearer(context.Background(), "openai", "OPENAI_API_KEY", nil)
 	if !ok || tok != "oa-access-token" {
-		t.Fatalf("expected oa-access-token from vault, got %q (ok=%v)", tok, ok)
+		t.Fatalf("expected oa-access-token from auth.json, got %q (ok=%v)", tok, ok)
 	}
 }

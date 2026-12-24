@@ -154,6 +154,9 @@ func parseInputBytes(data []byte) []KeyEvent {
 		case 0x15:
 			events = append(events, KeyEvent{Name: "ctrl+u"})
 			index++
+		case 0x1f:
+			events = append(events, KeyEvent{Name: "ctrl+/"})
+			index++
 		case '\t':
 			events = append(events, KeyEvent{Name: "tab"})
 			index++
@@ -189,6 +192,9 @@ func parseEscapeSeq(seq []byte) (KeyEvent, int) {
 	}
 	if seq[1] == 's' || seq[1] == 'S' {
 		return KeyEvent{Name: "alt+s"}, 2
+	}
+	if seq[1] == 'h' || seq[1] == 'H' {
+		return KeyEvent{Name: "alt+h"}, 2
 	}
 	if seq[1] == '[' && len(seq) >= 3 {
 		if seq[2] == '<' {

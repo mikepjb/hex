@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"hex/internal/auth"
 	"hex/internal/engine"
 	"hex/internal/schedule"
 )
@@ -31,31 +30,26 @@ const (
 type HealthResponse struct {
 	OK             bool   `json:"ok"`
 	PID            int    `json:"pid"`
-	AuthUnlocked   bool   `json:"auth_unlocked"`
 	DefaultProfile string `json:"default_profile,omitempty"`
 }
 
 type Server struct {
 	engine          *engine.Engine
-	vault           *auth.Vault
 	schedules       *schedule.Store
 	scheduler       *schedule.Scheduler
 	default_profile string
 	mux             *http.ServeMux
 }
 
-func New(eng *engine.Engine, vault *auth.Vault) *Server {
+func New(eng *engine.Engine) *Server {
 	srv := &Server{
 		engine:          eng,
-		vault:           vault,
 		default_profile: eng.Snapshot().Session.Profile,
 		mux:             http.NewServeMux(),
 	}
 	srv.mux.HandleFunc("GET /health", srv.handleHealth)
 	srv.mux.HandleFunc("GET /state", srv.handleState)
 	srv.mux.HandleFunc("POST /command", srv.handleCommand)
-	srv.mux.HandleFunc("POST /auth/unlock", srv.handleAuthUnlock)
-	srv.mux.HandleFunc("POST /auth/lock", srv.handleAuthLock)
 	srv.mux.HandleFunc("GET /schedules", srv.handleScheduleList)
 	srv.mux.HandleFunc("POST /schedules", srv.handleScheduleAdd)
 	srv.mux.HandleFunc("DELETE /schedules/{id}", srv.handleScheduleDelete)
@@ -134,11 +128,9 @@ func (srv *Server) serveListener(ctx context.Context, listener net.Listener) err
 }
 
 func (srv *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
-	unlocked := srv.vault != nil && srv.vault.IsUnlocked()
 	writeJSON(w, http.StatusOK, HealthResponse{
 		OK:             true,
 		PID:            os.Getpid(),
-		AuthUnlocked:   unlocked,
 		DefaultProfile: srv.default_profile,
 	})
 }
@@ -159,37 +151,6 @@ func (srv *Server) handleCommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
-}
-
-func (srv *Server) handleAuthUnlock(w http.ResponseWriter, r *http.Request) {
-	if srv.vault == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"ok": false, "message": "auth vault not configured",
-		})
-		return
-	}
-	var req struct {
-		Passphrase string `json:"passphrase"`
-	}
-	if err := decodeBoundedJSON(r.Body, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "message": err.Error()})
-		return
-	}
-	pass_bytes := []byte(req.Passphrase)
-	defer clear(pass_bytes)
-
-	if err := srv.vault.Unlock(pass_bytes); err != nil {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "message": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "auth_unlocked": true})
-}
-
-func (srv *Server) handleAuthLock(w http.ResponseWriter, _ *http.Request) {
-	if srv.vault != nil {
-		srv.vault.Lock()
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "auth_unlocked": false})
 }
 
 func (srv *Server) handleScheduleList(w http.ResponseWriter, _ *http.Request) {
@@ -355,23 +316,6 @@ func (client *Client) RunSchedule(ctx context.Context, id string) (string, error
 		return "", errors.New(out.Message)
 	}
 	return out.Summary, nil
-}
-
-func (client *Client) UnlockAuth(ctx context.Context, passphrase string) error {
-	var out struct {
-		OK      bool   `json:"ok"`
-		Message string `json:"message"`
-	}
-	err := client.doJSON(ctx, http.MethodPost, "/auth/unlock", map[string]string{
-		"passphrase": passphrase,
-	}, &out)
-	if err != nil {
-		return err
-	}
-	if !out.OK {
-		return errors.New(out.Message)
-	}
-	return nil
 }
 
 func (client *Client) doJSON(

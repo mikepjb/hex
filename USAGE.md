@@ -1,6 +1,6 @@
 # Using Hex
 
-Hex is a minimal Go agent harness with YAML profiles, encrypted OAuth/API-key
+Hex is a minimal Go agent harness with YAML profiles, OAuth/API-key auth
 storage, OS-level tool sandboxing (Linux Landlock / macOS Seatbelt), automatic
 post-turn verification, and a background daemon/scheduler.
 
@@ -56,19 +56,18 @@ providers:
 Switching models inside a chat session changes **only that session** and never
 mutates `config.yaml` or profile defaults.
 
-## 3. Connect Providers & Encrypted Auth (`hex auth`)
+## 3. Connect Providers (`hex auth`)
 
-Credentials are stored in an Argon2id + AES-256-GCM encrypted vault
-(`~/.config/hex/auth.enc`), unlocked in memory via passphrase on startup (env
-vars like `OPENAI_API_KEY` / `HYPER_API_KEY` / `GEMINI_API_KEY` also work as
-fallback; local `llama.cpp` needs no auth).
+Credentials are stored in `~/.config/hex/auth.json` (`0600` permissions,
+blocked from agent reads by Hex's sandbox). Env vars (`OPENAI_API_KEY`,
+`HYPER_API_KEY`, `GEMINI_API_KEY`) also work as fallback; local `llama.cpp`
+needs no auth.
 
 ```sh
 hex auth login hyper     # Hyper browser device-code login (auto-refreshes)
 hex auth login openai    # OpenAI/ChatGPT OAuth PKCE browser login (auto-refreshes)
-hex auth set google      # store an API key in the encrypted vault
+hex auth set google      # store an API key in auth.json
 hex auth status          # show provider auth & endpoint status
-hex auth unlock          # unlock the running hex serve daemon in memory
 ```
 
 ## 4. TUI Controls & Slash Commands
@@ -79,6 +78,7 @@ hex auth unlock          # unlock the running hex serve daemon in memory
 | `Ctrl+J` or `Alt+Enter` | Insert newline (composer grows up to 6 rows) |
 | `Alt+M` | Open session model switcher modal (filtered by profile) |
 | `Alt+S` | Open settings & provider auth status modal |
+| `Ctrl+/` or `Alt+H` | Open keybindings & slash commands help modal |
 | `Tab` / `Up` / `Down` | Navigate & autocomplete `/` commands or `@file` mentions |
 | `Ctrl+A` / `Ctrl+E` / `Ctrl+U` | Line start / line end / clear input |
 | `PgUp` / `PgDn` / Mouse wheel | Scroll transcript |
@@ -134,6 +134,5 @@ on the job. You can also ask Hex directly inside chat to create, list, or
 delete scheduled jobs.
 
 Daemon JSON API (Unix socket `<data_dir>/hex.sock` or `--listen` loopback):
-`GET /health`, `GET /state`, `POST /command`, `POST /auth/unlock`,
-`POST /auth/lock`, `GET/POST /schedules`, `DELETE /schedules/{id}`,
-`POST /schedules/{id}/run`.
+`GET /health`, `GET /state`, `POST /command`, `GET/POST /schedules`,
+`DELETE /schedules/{id}`, `POST /schedules/{id}/run`.
