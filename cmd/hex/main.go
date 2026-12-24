@@ -7,8 +7,11 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
+
+	"golang.org/x/term"
 
 	"hex/internal/auth"
 	"hex/internal/config"
@@ -32,6 +35,8 @@ func run(args []string) int {
 		return runTUI(args)
 	}
 	switch args[0] {
+	case "auth":
+		return runAuth(args[1:])
 	case "serve":
 		return runServe(args[1:])
 	case "schedule":
@@ -57,7 +62,24 @@ func runTUI(args []string) int {
 		fmt.Fprintf(os.Stderr, "hex: %v\n", err)
 		return 1
 	}
-	eng, _, accent, err := buildRuntime(data_dir, *profile)
+	cfg_path, err := config.Path(os.Getenv)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "hex: %v\n", err)
+		return 1
+	}
+	vault := auth.NewVault(auth.Path(cfg_path, os.Getenv))
+	if vault.Exists() && term.IsTerminal(int(os.Stdin.Fd())) {
+		pass, pass_err := promptSecret("Vault passphrase (Enter to skip): ")
+		if pass_err == nil && len(pass) > 0 {
+			if unlock_err := vault.Unlock(pass); unlock_err != nil {
+				fmt.Fprintf(os.Stderr, "hex: vault unlock failed: %v\n", unlock_err)
+			}
+			clear(pass)
+		}
+	}
+
+	work_dir, _ := os.Getwd()
+	eng, _, accent, modal_info, err := buildRuntimeFull(data_dir, *profile, work_dir, vault)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "hex: %v\n", err)
 		return 1
@@ -66,6 +88,7 @@ func runTUI(args []string) int {
 	defer stop()
 
 	app := tui.NewApp(eng, accent)
+	app.SetModalInfo(modal_info)
 	if err := tui.RunTerminal(ctx, app); err != nil {
 		fmt.Fprintf(os.Stderr, "hex: %v\n", err)
 		return 1
@@ -198,13 +221,23 @@ func buildRuntimeWithVault(
 	work_dir string,
 	vault *auth.Vault,
 ) (*engine.Engine, *auth.Vault, string, error) {
+	eng, resolved_vault, accent, _, err := buildRuntimeFull(data_dir, profile_name, work_dir, vault)
+	return eng, resolved_vault, accent, err
+}
+
+func buildRuntimeFull(
+	data_dir string,
+	profile_name string,
+	work_dir string,
+	vault *auth.Vault,
+) (*engine.Engine, *auth.Vault, string, tui.ModalInfo, error) {
 	cfg_path, err := config.Path(os.Getenv)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, "", tui.ModalInfo{}, err
 	}
 	cfg, err := config.Load(cfg_path)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, "", tui.ModalInfo{}, err
 	}
 	if vault == nil {
 		vault = auth.NewVault(auth.Path(cfg_path, os.Getenv))
@@ -213,17 +246,17 @@ func buildRuntimeWithVault(
 
 	resolved_profile, err := cfg.ResolveProfile(profile_name, hostname)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, "", tui.ModalInfo{}, err
 	}
 	buildClient := makeClientBuilder(cfg, vault, resolved_profile, hostname)
 	orch_client, err := buildClient(resolved_profile.Orchestrator)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, "", tui.ModalInfo{}, err
 	}
 	executable, _ := os.Executable()
 	registry, err := tools.NewRegistry(work_dir, executable)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, "", tui.ModalInfo{}, err
 	}
 	if sched_store, sched_err := schedule.OpenStore(data_dir); sched_err == nil {
 		registry.SetScheduleStore(sched_store)
@@ -255,7 +288,59 @@ func buildRuntimeWithVault(
 		},
 	})
 	registry.SetTodoCallback(eng.SetTodos)
-	return eng, vault, cfg.AccentColor, nil
+	modal_info := buildModalInfo(cfg, vault, resolved_profile, hostname)
+	return eng, vault, cfg.AccentColor, modal_info, nil
+}
+
+func buildModalInfo(
+	cfg config.Config,
+	vault *auth.Vault,
+	profile config.ResolvedProfile,
+	hostname string,
+) tui.ModalInfo {
+	seen := map[string]bool{}
+	var models []tui.ModelOption
+	addModel := func(choice config.ModelChoice) {
+		key := choice.Provider + "/" + choice.Model
+		if choice.Provider == "" || choice.Model == "" || seen[key] {
+			return
+		}
+		if profile.AllowChoice(choice, cfg, hostname) == nil {
+			seen[key] = true
+			models = append(models, tui.ModelOption{Provider: choice.Provider, Model: choice.Model})
+		}
+	}
+	addModel(profile.Orchestrator)
+	addModel(profile.Subagent)
+	for _, choice := range profile.Models {
+		addModel(choice)
+	}
+	for _, choice := range cfg.Models {
+		addModel(choice)
+	}
+
+	names := make([]string, 0, len(cfg.Providers))
+	for name := range cfg.Providers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	providers := make([]tui.ProviderStatus, 0, len(names))
+	for _, name := range names {
+		prov := cfg.Providers[name]
+		providers = append(providers, tui.ProviderStatus{
+			Name:    name,
+			BaseURL: prov.BaseURL,
+			Auth:    vault.Status(name, prov.APIKeyEnv, os.Getenv),
+			Allowed: cfg.ProviderAllowed(name, hostname),
+		})
+	}
+	return tui.ModalInfo{
+		ProfileName:  profile.Name,
+		Orchestrator: profile.Orchestrator.Provider + "/" + profile.Orchestrator.Model,
+		Subagent:     profile.Subagent.Provider + "/" + profile.Subagent.Model,
+		Models:       models,
+		Providers:    providers,
+	}
 }
 
 func makeClientBuilder(
@@ -269,8 +354,13 @@ func makeClientBuilder(
 			return nil, err
 		}
 		prov_cfg := cfg.Providers[choice.Provider]
-		api_key, _ := vault.Resolve(choice.Provider, prov_cfg.APIKeyEnv, os.Getenv)
-		return provider.NewClient(prov_cfg, api_key, nil)
+		token, _ := vault.ResolveBearer(
+			context.Background(),
+			choice.Provider,
+			prov_cfg.APIKeyEnv,
+			os.Getenv,
+		)
+		return provider.NewClient(prov_cfg, token, nil)
 	}
 }
 

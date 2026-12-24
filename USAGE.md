@@ -1,0 +1,139 @@
+# Using Hex
+
+Hex is a minimal Go agent harness with YAML profiles, encrypted OAuth/API-key
+storage, OS-level tool sandboxing (Linux Landlock / macOS Seatbelt), automatic
+post-turn verification, and a background daemon/scheduler.
+
+## 1. Build & Run
+
+```sh
+make install          # installs hex to ~/.local/bin/hex
+hex                   # launch TUI with default profile
+hex --profile work
+```
+
+Environment overrides: `HEX_CONFIG` (config file path), `HEX_DATA_DIR`
+(sessions/schedules/daemon socket), `HEX_AUTH_PATH` (encrypted vault path).
+
+## 2. Configure Profiles (`~/.config/hex/config.yaml`)
+
+Each profile restricts available `providers` (and optional `models`) and sets
+one `orchestrator` model plus one `subagent` model:
+
+```yaml
+default_profile: personal
+accent_color: "#78a9ff"
+tool_rounds_max: 128
+context_tokens_max: 128000
+
+profiles:
+  personal:
+    providers: [hyper, openai, google, llamacpp]
+    orchestrator: hyper/claude-sonnet-4
+    subagent: openai/luna
+  work:
+    providers: [google, openai]
+    models: [google/gemini-neon, openai/sol, openai/luna]
+    orchestrator: google/gemini-neon
+    subagent: openai/luna
+
+providers:
+  llamacpp:
+    base_url: http://127.0.0.1:7777/v1
+  openai:
+    base_url: https://api.openai.com/v1
+    api_key_env: OPENAI_API_KEY
+    protocol: openai-responses
+  hyper:
+    base_url: https://hyper.charm.land/v1
+    api_key_env: HYPER_API_KEY
+    allowed_hosts: [mikepjb-laptop]
+  google:
+    base_url: https://generativelanguage.googleapis.com/v1beta/openai
+    api_key_env: GEMINI_API_KEY
+```
+
+Switching models inside a chat session changes **only that session** and never
+mutates `config.yaml` or profile defaults.
+
+## 3. Connect Providers & Encrypted Auth (`hex auth`)
+
+Credentials are stored in an Argon2id + AES-256-GCM encrypted vault
+(`~/.config/hex/auth.enc`), unlocked in memory via passphrase on startup (env
+vars like `OPENAI_API_KEY` / `HYPER_API_KEY` / `GEMINI_API_KEY` also work as
+fallback; local `llama.cpp` needs no auth).
+
+```sh
+hex auth login hyper     # Hyper browser device-code login (auto-refreshes)
+hex auth login openai    # OpenAI/ChatGPT OAuth PKCE browser login (auto-refreshes)
+hex auth set google      # store an API key in the encrypted vault
+hex auth status          # show provider auth & endpoint status
+hex auth unlock          # unlock the running hex serve daemon in memory
+```
+
+## 4. TUI Controls & Slash Commands
+
+| Key | Action |
+| --- | --- |
+| `Enter` | Send prompt / run slash command |
+| `Ctrl+J` or `Alt+Enter` | Insert newline (composer grows up to 6 rows) |
+| `Alt+M` | Open session model switcher modal (filtered by profile) |
+| `Alt+S` | Open settings & provider auth status modal |
+| `Tab` / `Up` / `Down` | Navigate & autocomplete `/` commands or `@file` mentions |
+| `Ctrl+A` / `Ctrl+E` / `Ctrl+U` | Line start / line end / clear input |
+| `PgUp` / `PgDn` / Mouse wheel | Scroll transcript |
+| Mouse drag + release | Highlight & copy plain text to clipboard |
+| `Esc` | Cancel active turn / close modal |
+| `Ctrl+Z` | Suspend to shell (`fg` to return) |
+| `Ctrl+C` / `Ctrl+Q` | Quit |
+
+| Slash Command | Effect |
+| --- | --- |
+| `/models` or `/model <p/m>` | Open model modal or switch active session model |
+| `/settings` | Open profile & provider auth status modal |
+| `/tasks` | Open session todo list modal (`Enter`/`Space` toggles status) |
+| `/skill <name>` | Load `.hex/skills/<name>.md` or `~/.config/hex/skills/<name>.md` |
+| `/copy` / `/copy code` | Copy last assistant reply or last fenced code block |
+| `/new` | Start a new session |
+| `/sessions` / `/load <id>` | List or resume saved sessions (preserves tool calls & diffs) |
+| `/help` | Show quick command/key summary |
+
+## 5. Prompts, Tools, Subagents & Verification
+
+- **Instructions:** Hex automatically loads `~/.config/hex/AGENTS.md` and
+  `<work_dir>/AGENTS.md` (deduplicated).
+- **Tools:** `read`, `write`, `edit` (with syntax-highlighted diffs), `glob`,
+  `grep`, `bash`, `todo`, `delegate_subagent` (isolated non-recursive subagent
+  running on the profile's `subagent` model), and `schedule_*`.
+- **Sandboxing:** `read` works outside the workspace except secret paths
+  (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/hex`, `~/.netrc`); `write`/`edit`
+  are restricted to the workspace; `bash` runs inside Linux Landlock LSM or
+  macOS Seatbelt (`sandbox-exec`) with secrets scrubbed from env.
+- **Verification:** whenever tools edit files, Hex automatically runs
+  diff-scoped checks (`diff-additions-max` <=300 non-blank lines,
+  `line-length-max` <=100 cols, `function-length-max` <=70 lines,
+  `blank-line-hygiene`, `hoist-loop-invariant-if`) and feeds errors back before
+  returning to you.
+
+## 6. Background Daemon & Scheduled Jobs
+
+```sh
+hex serve [--profile work]           # start background daemon (macOS & Linux)
+hex serve --foreground               # run in foreground for debugging
+hex serve --listen 127.0.0.1:7788    # optional loopback HTTP API
+hex serve --status / --stop          # check or stop daemon
+
+hex schedule add --name notes --dir ~/notes --every 30m --prompt "scan issues"
+hex schedule list
+hex schedule run <job_id>
+hex schedule remove <job_id>
+```
+
+Scheduled jobs default to the server's active profile unless `--profile` is set
+on the job. You can also ask Hex directly inside chat to create, list, or
+delete scheduled jobs.
+
+Daemon JSON API (Unix socket `<data_dir>/hex.sock` or `--listen` loopback):
+`GET /health`, `GET /state`, `POST /command`, `POST /auth/unlock`,
+`POST /auth/lock`, `GET/POST /schedules`, `DELETE /schedules/{id}`,
+`POST /schedules/{id}/run`.

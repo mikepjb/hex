@@ -4,27 +4,20 @@ Undone work, live-testing feedback, and future features.
 
 ## 1. Immediate UX & TUI Feedback
 
-- [ ] **Multiline composer input (`Ctrl+J` + growing input box)**
-  - `Ctrl+J` (and `Alt+Enter`) should insert a newline in the composer.
-  - Composer area should expand vertically (up to a bounded max height) and
-    render wrapped/multiline text instead of truncating to a single line.
-- [ ] **Visible cursor when window is focused**
-  - Position and show the terminal cursor at the active composer column/row
-    when focused; use terminal focus events (`\x1b[?1004h`, focus-in/out) so
-    the cursor hides when the window loses focus.
-- [ ] **Re-evaluate removing the sidebar (`Ctrl+O`)**
-  - Likely drop the sidebar to keep the TUI minimal; surface active tasks and
-    session switching via lightweight overlays/slash commands instead.
-- [ ] **Provider OAuth / device login & settings/model switcher modals**
-  - Port OAuth / device-code login flows from `~/src/go-hex` (Hyper device
-    auth + OpenAI/ChatGPT OAuth PKCE with token refresh) stored inside the
-    encrypted `auth.enc` vault (`hex auth login|set|status|unlock`).
-  - Add interactive modal(s) (`Ctrl+M` model switcher, `Ctrl+;` providers &
-    settings status) filtered to the active profile.
-- [ ] **Usage & setup documentation**
-  - Concise guide covering `config.yaml` profiles, connecting each provider
-    (`llamacpp`, `openai`, `hyper`, `google`), unlocking `auth.enc`, keybindings,
-    slash commands, `hex serve`, and `hex schedule`.
+- [x] **Multiline composer input (`Ctrl+J` + growing input box)**
+  - `Ctrl+J` (and `Alt+Enter`) inserts a newline; composer expands up to 6 rows.
+- [x] **Visible cursor when window is focused**
+  - Positions terminal cursor in composer when focused and hides on focus-out
+    via DEC focus reporting (`\x1b[?1004h`).
+- [x] **Re-evaluate removing the sidebar (`Ctrl+O`)**
+  - Removed the sidebar; tasks and settings moved to clean modals (`/tasks`,
+    `Alt+M`, `Alt+S`).
+- [x] **Provider OAuth / device login & settings/model switcher modals**
+  - Implemented Hyper device auth + OpenAI OAuth PKCE with token refresh in
+    `internal/auth` (`hex auth login|set|status|unlock`), plus `Alt+M` model
+    switcher and `Alt+S` settings/provider status modals.
+- [x] **Usage & setup documentation**
+  - Added single-page `USAGE.md` covering all Hex features.
 
 ## 2. Self-Verification & LLM Debugging (`PLAN.md` Step 11)
 

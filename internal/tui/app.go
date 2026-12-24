@@ -13,14 +13,12 @@ import (
 )
 
 const (
-	thinking_box_rows_max  int     = 8
-	tool_preview_rows_max  int     = 8
-	tool_summary_cols_max  int     = 72
-	sidebar_width_default  int     = 28
-	sidebar_min_total_cols int     = 80
-	composer_rows_height   int     = 2
-	status_bar_rows_height int     = 1
-	status_tokens_unit     float64 = 1000.0
+	thinking_box_rows_max   int     = 8
+	tool_preview_rows_max   int     = 8
+	tool_summary_cols_max   int     = 72
+	composer_input_rows_max int     = 6
+	status_bar_rows_height  int     = 1
+	status_tokens_unit      float64 = 1000.0
 )
 
 type KeyAction string
@@ -66,6 +64,11 @@ type App struct {
 	dragging       bool
 	drag_start_col int
 	drag_start_row int
+	focused        bool
+	cursor_row     int
+	cursor_col     int
+	modal_info     ModalInfo
+	modal_idx      int
 }
 
 func NewApp(eng *engine.Engine, accent string) *App {
@@ -83,6 +86,7 @@ func NewApp(eng *engine.Engine, accent string) *App {
 		home_dir:    home_dir,
 		copy_fn:     CopyToClipboard,
 		files_cache: ScanWorkspaceFiles(work_dir),
+		focused:     true,
 	}
 }
 
@@ -90,6 +94,18 @@ func (app *App) SetCopyFunc(fn CopyFunc) {
 	if fn != nil {
 		app.copy_fn = fn
 	}
+}
+
+func (app *App) SetFocused(focused bool) {
+	app.focused = focused
+}
+
+// CursorPosition returns the 1-based terminal (row, col) for the active
+// composer cursor and reports whether the cursor should be visible.
+func (app *App) CursorPosition() (int, int, bool) {
+	snap := app.engine.Snapshot()
+	visible := app.focused && snap.ActiveModal == ""
+	return max(1, app.cursor_row), max(1, app.cursor_col), visible
 }
 
 func (app *App) copyText(text string) error {
@@ -150,18 +166,34 @@ func (app *App) HandleKey(key KeyEvent) KeyAction {
 		return ActionNone
 	}
 	switch key.Name {
+	case "focus_in":
+		app.focused = true
+		return ActionNone
+	case "focus_out":
+		app.focused = false
+		return ActionNone
 	case "ctrl+c", "ctrl+q":
 		return ActionQuit
 	case "ctrl+z":
 		return ActionSuspend
+	}
+	if active := app.engine.Snapshot().ActiveModal; active != "" {
+		app.handleModalKey(active, key)
+		return ActionNone
+	}
+	return app.handleComposerKey(key)
+}
+
+func (app *App) handleComposerKey(key KeyEvent) KeyAction {
+	switch key.Name {
 	case "esc":
 		app.notice = ""
 		app.engine.Cancel()
 		return ActionCancel
-	case "ctrl+o":
-		_, _ = app.engine.DispatchCommand(context.Background(), engine.Command{
-			Action: "toggle_sidebar",
-		})
+	case "alt+m":
+		app.openModal(ModalModels)
+	case "alt+s":
+		app.openModal(ModalSettings)
 	case "ctrl+a":
 		app.composer.MoveLineStart()
 	case "ctrl+e":
@@ -189,8 +221,9 @@ func (app *App) HandleKey(key KeyEvent) KeyAction {
 		app.scroll_lines += 5
 	case "pgdown", "wheel_down":
 		app.scroll_lines = max(0, app.scroll_lines-5)
-	case "alt+enter":
+	case "ctrl+j", "alt+enter":
 		app.composer.Insert('\n')
+		app.picker_idx = 0
 	case "enter":
 		return app.submitComposer()
 	default:
@@ -262,38 +295,40 @@ func (app *App) applyCompletion() {
 }
 
 type frameGeometry struct {
-	show_sidebar  bool
-	sidebar_width int
 	chat_width    int
 	chat_inner    int
 	chat_height   int
+	anim_height   int
 	popup_height  int
+	composer_rows int
+	composer_y    int
 	status_height int
 	frame         engine.LayoutFrame
 }
 
-func (app *App) computeGeometry(snap engine.StateSnapshot, popup_rows int) frameGeometry {
+func (app *App) computeGeometry(
+	snap engine.StateSnapshot,
+	popup_rows int,
+	input_rows int,
+) frameGeometry {
 	app.frame_seq++
-	show_sidebar := snap.SidebarOpen && app.width >= sidebar_min_total_cols
-	sidebar_width := 0
-	if show_sidebar {
-		sidebar_width = sidebar_width_default
-	}
-	chat_width := app.width - sidebar_width
+	chat_width := app.width
 	chat_inner := max(8, chat_width-2*chat_margin_cols)
 	anim_height := 0
 	if snap.Streaming {
 		// Always leave 1 blank gap row above the animation line.
 		anim_height = 2
 	}
-	reserved := status_bar_rows_height + composer_rows_height + anim_height + popup_rows
+	composer_height := 1 + input_rows
+	reserved := status_bar_rows_height + composer_height + anim_height + popup_rows
 	chat_height := max(3, app.height-reserved)
+	composer_y := chat_height + anim_height + popup_rows
 
 	rects := []engine.LayoutRect{
 		{Name: "chat", X: 0, Y: 0, Width: uint32(chat_width), Height: uint32(chat_height)},
 		{
-			Name: "composer", X: 0, Y: uint32(chat_height + anim_height + popup_rows),
-			Width: uint32(chat_width), Height: uint32(composer_rows_height),
+			Name: "composer", X: 0, Y: uint32(composer_y),
+			Width: uint32(chat_width), Height: uint32(composer_height),
 		},
 		{
 			Name: "status_bar", X: 0, Y: uint32(app.height - status_bar_rows_height),
@@ -312,19 +347,14 @@ func (app *App) computeGeometry(snap engine.StateSnapshot, popup_rows int) frame
 			Width: uint32(chat_inner), Height: 1,
 		})
 	}
-	if show_sidebar {
-		rects = append(rects, engine.LayoutRect{
-			Name: "sidebar", X: uint32(chat_width), Y: 0,
-			Width: uint32(sidebar_width), Height: uint32(app.height - status_bar_rows_height),
-		})
-	}
 	return frameGeometry{
-		show_sidebar:  show_sidebar,
-		sidebar_width: sidebar_width,
 		chat_width:    chat_width,
 		chat_inner:    chat_inner,
 		chat_height:   chat_height,
+		anim_height:   anim_height,
 		popup_height:  popup_rows,
+		composer_rows: input_rows,
+		composer_y:    composer_y,
 		status_height: status_bar_rows_height,
 		frame: engine.LayoutFrame{
 			Sequence: app.frame_seq,
@@ -342,34 +372,31 @@ func (app *App) RenderFrame() (string, engine.LayoutFrame) {
 	if popup_rows == 0 && app.notice != "" {
 		popup_rows = 1
 	}
-	geom := app.computeGeometry(snap, popup_rows)
-	app.engine.SetLayoutFrame(geom.frame)
+	input_rows := min(max(1, len(app.composer.Lines())), composer_input_rows_max)
+	geom := app.computeGeometry(snap, popup_rows, input_rows)
 
 	chat_lines := app.renderChatViewport(snap, geom.chat_width, geom.chat_inner, geom.chat_height)
 	anim_lines := app.renderAnimLines(snap, geom.chat_width, geom.chat_inner)
 	popup_lines := app.renderPopupLines(suggestions, popup_kind, geom.chat_width, geom.chat_inner)
-	comp_lines := app.renderComposerLines(geom.chat_width, geom.chat_inner)
+	comp_lines := app.renderComposerLines(geom)
 
 	body_rows := app.height - geom.status_height
-	left_pane := make([]string, 0, body_rows)
-	left_pane = append(left_pane, chat_lines...)
-	left_pane = append(left_pane, anim_lines...)
-	left_pane = append(left_pane, popup_lines...)
-	left_pane = append(left_pane, comp_lines...)
-	for len(left_pane) < body_rows {
-		left_pane = append(left_pane, strings.Repeat(" ", geom.chat_width))
-	}
-
 	screen := make([]string, 0, app.height)
-	if geom.show_sidebar {
-		side_lines := app.renderSidebar(snap, geom.sidebar_width, body_rows)
-		for row := range body_rows {
-			screen = append(screen, left_pane[row]+side_lines[row])
-		}
-	} else {
-		screen = append(screen, left_pane[:body_rows]...)
+	screen = append(screen, chat_lines...)
+	screen = append(screen, anim_lines...)
+	screen = append(screen, popup_lines...)
+	screen = append(screen, comp_lines...)
+	for len(screen) < body_rows {
+		screen = append(screen, strings.Repeat(" ", geom.chat_width))
 	}
+	screen = screen[:body_rows]
 	screen = append(screen, app.renderStatusBar(snap))
+
+	screen, modal_rect := app.renderModalOverlay(screen, snap)
+	if modal_rect != nil {
+		geom.frame.Rects = append(geom.frame.Rects, *modal_rect)
+	}
+	app.engine.SetLayoutFrame(geom.frame)
 
 	plain := make([]string, len(screen))
 	for idx, row := range screen {
@@ -604,66 +631,47 @@ func (app *App) renderAnimLines(
 	}
 }
 
-func (app *App) renderComposerLines(chat_width int, chat_inner int) []string {
+func (app *App) renderComposerLines(geom frameGeometry) []string {
 	margin := strings.Repeat(" ", chat_margin_cols)
-	divider := fgText(app.palette.AccentDim, strings.Repeat("─", chat_inner))
-	prompt := boldFgText(app.palette.Accent, "› ")
-	value := app.composer.Value()
-	if value == "" {
-		value = fgText(app.palette.Dim, "Ask Hex... (Enter send, Ctrl+O sidebar, Ctrl+C quit)")
-	} else {
-		value = fgText(app.palette.Text, truncatePlain(value, max(4, chat_inner-2)))
-	}
-	return []string{
-		fitVisible(margin+divider+margin, chat_width),
-		fitVisible(margin+prompt+value+margin, chat_width),
-	}
-}
+	divider := fgText(app.palette.AccentDim, strings.Repeat("─", geom.chat_inner))
+	out := make([]string, 0, 1+geom.composer_rows)
+	out = append(out, fitVisible(margin+divider+margin, geom.chat_width))
 
-func (app *App) renderSidebar(snap engine.StateSnapshot, width int, height int) []string {
-	pad := strings.Repeat(" ", sidebar_pad_cols)
-	inner := max(4, width-sidebar_pad_cols-1)
-	border := fgText(app.palette.AccentDim, "│")
+	all_lines := app.composer.Lines()
+	cur_line, cur_col := app.composer.CursorLineCol()
+	start_line := 0
+	if cur_line >= geom.composer_rows {
+		start_line = cur_line - geom.composer_rows + 1
+	}
+	max_text_cols := max(4, geom.chat_inner-2)
 
-	items := []string{
-		boldFgText(app.palette.AccentBright, "HEX"),
-		fgText(app.palette.Dim, strings.Repeat("─", inner)),
-		fgText(app.palette.Muted, "Session"),
-		fgText(app.palette.Text, truncatePlain(snap.Session.Title, inner)),
-		"",
-		fgText(app.palette.Muted, "Model"),
-		fgText(app.palette.Accent, truncatePlain(snap.Session.Model, inner)),
+	if app.composer.Value() == "" {
+		hint := "Ask Hex... (Enter send, Ctrl+J newline, Alt+M models, Alt+S settings)"
+		placeholder := fgText(app.palette.Dim, truncatePlain(hint, max_text_cols))
+		prefix := boldFgText(app.palette.Accent, "› ")
+		out = append(out, fitVisible(margin+prefix+placeholder+margin, geom.chat_width))
+		app.cursor_row = geom.composer_y + 2
+		app.cursor_col = chat_margin_cols + 3
+		return out
 	}
-	if snap.Session.Profile != "" {
-		items = append(items,
-			"",
-			fgText(app.palette.Muted, "Profile"),
-			fgText(app.palette.Text, truncatePlain(snap.Session.Profile, inner)),
-		)
-	}
-	if len(snap.Session.Todos) > 0 {
-		items = append(items, "", fgText(app.palette.Muted, "Tasks"))
-		for _, todo := range snap.Session.Todos {
-			marker := fgText(app.palette.Dim, "[ ] ")
-			switch todo.Status {
-			case "done", "completed":
-				marker = fgText(app.palette.Success, "[✓] ")
-			case "in_progress":
-				marker = fgText(app.palette.AccentBright, "[●] ")
-			}
-			line := marker + fgText(app.palette.Text, truncatePlain(todo.Content, max(4, inner-4)))
-			items = append(items, line)
+
+	for row := range geom.composer_rows {
+		line_idx := start_line + row
+		prefix := "  "
+		if line_idx == 0 {
+			prefix = boldFgText(app.palette.Accent, "› ")
 		}
-	}
-	rows := make([]string, height)
-	for row := range height {
 		text := ""
-		if row < len(items) {
-			text = items[row]
+		if line_idx < len(all_lines) {
+			text = fgText(app.palette.Text, truncatePlain(all_lines[line_idx], max_text_cols))
 		}
-		rows[row] = border + pad + fitVisible(text, inner)
+		out = append(out, fitVisible(margin+prefix+text+margin, geom.chat_width))
 	}
-	return rows
+
+	visible_row := max(0, min(cur_line-start_line, geom.composer_rows-1))
+	app.cursor_row = geom.composer_y + 2 + visible_row
+	app.cursor_col = chat_margin_cols + 3 + min(cur_col, max_text_cols)
+	return out
 }
 
 func (app *App) renderStatusBar(snap engine.StateSnapshot) string {
