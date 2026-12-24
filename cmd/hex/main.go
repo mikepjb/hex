@@ -13,6 +13,7 @@ import (
 	"hex/internal/engine"
 	"hex/internal/provider"
 	"hex/internal/server"
+	"hex/internal/tui"
 	"hex/internal/verify"
 )
 
@@ -22,8 +23,7 @@ func main() {
 
 func run(args []string) int {
 	if len(args) == 0 {
-		fmt.Println("hex: TUI entrypoint stub (Step 5)")
-		return 0
+		return runTUI()
 	}
 	switch args[0] {
 	case "serve":
@@ -34,6 +34,28 @@ func run(args []string) int {
 		fmt.Fprintf(os.Stderr, "hex: unknown command %q\n", args[0])
 		return 2
 	}
+}
+
+func runTUI() int {
+	data_dir, err := config.DataDir(os.Getenv)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "hex: %v\n", err)
+		return 1
+	}
+	eng, _, accent, err := buildRuntime(data_dir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "hex: %v\n", err)
+		return 1
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	app := tui.NewApp(eng, accent)
+	if err := tui.RunTerminal(ctx, app); err != nil {
+		fmt.Fprintf(os.Stderr, "hex: %v\n", err)
+		return 1
+	}
+	return 0
 }
 
 func runServe(args []string) int {
@@ -105,7 +127,7 @@ func launchDaemon(data_dir string, listen string) int {
 }
 
 func runServeForeground(data_dir string, listen string) int {
-	eng, vault, err := buildRuntime(data_dir)
+	eng, vault, _, err := buildRuntime(data_dir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "hex serve: %v\n", err)
 		return 1
@@ -134,14 +156,14 @@ func runServeForeground(data_dir string, listen string) int {
 	return 0
 }
 
-func buildRuntime(data_dir string) (*engine.Engine, *auth.Vault, error) {
+func buildRuntime(data_dir string) (*engine.Engine, *auth.Vault, string, error) {
 	cfg_path, err := config.Path(os.Getenv)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	cfg, err := config.Load(cfg_path)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	vault := auth.NewVault(auth.Path(cfg_path, os.Getenv))
 	hostname, _ := os.Hostname()
@@ -149,13 +171,13 @@ func buildRuntime(data_dir string) (*engine.Engine, *auth.Vault, error) {
 
 	choice, err := cfg.ResolveModel(hostname, nil)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	prov_cfg := cfg.Providers[choice.Provider]
 	api_key, _ := vault.Resolve(choice.Provider, prov_cfg.APIKeyEnv, os.Getenv)
 	client, err := provider.NewClient(prov_cfg, api_key, nil)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 
 	eng := engine.New(engine.Options{
@@ -171,7 +193,7 @@ func buildRuntime(data_dir string) (*engine.Engine, *auth.Vault, error) {
 			return verify.Verify(ctx, verify.DefaultOptions(dir))
 		},
 	})
-	return eng, vault, nil
+	return eng, vault, cfg.AccentColor, nil
 }
 
 func runVerify() int {

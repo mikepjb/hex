@@ -1,0 +1,85 @@
+package tui
+
+import "unicode/utf8"
+
+type Composer struct {
+	runes  []rune
+	cursor int
+}
+
+func (c *Composer) Value() string {
+	return string(c.runes)
+}
+
+func (c *Composer) Cursor() int {
+	return c.cursor
+}
+
+func (c *Composer) Reset() {
+	c.runes = nil
+	c.cursor = 0
+}
+
+func (c *Composer) Insert(r rune) {
+	if r < 32 && r != '\n' {
+		return
+	}
+	c.runes = append(c.runes, 0)
+	copy(c.runes[c.cursor+1:], c.runes[c.cursor:])
+	c.runes[c.cursor] = r
+	c.cursor++
+}
+
+func (c *Composer) InsertString(text string) {
+	for index := 0; index < len(text); {
+		r, size := utf8.DecodeRuneInString(text[index:])
+		c.Insert(r)
+		index += size
+	}
+}
+
+func (c *Composer) Backspace() {
+	if c.cursor == 0 {
+		return
+	}
+	copy(c.runes[c.cursor-1:], c.runes[c.cursor:])
+	c.runes = c.runes[:len(c.runes)-1]
+	c.cursor--
+}
+
+func (c *Composer) Delete() {
+	if c.cursor >= len(c.runes) {
+		return
+	}
+	copy(c.runes[c.cursor:], c.runes[c.cursor+1:])
+	c.runes = c.runes[:len(c.runes)-1]
+}
+
+func (c *Composer) MoveLeft() {
+	if c.cursor > 0 {
+		c.cursor--
+	}
+}
+
+func (c *Composer) MoveRight() {
+	if c.cursor < len(c.runes) {
+		c.cursor++
+	}
+}
+
+func (c *Composer) MoveLineStart() {
+	for c.cursor > 0 && c.runes[c.cursor-1] != '\n' {
+		c.cursor--
+	}
+}
+
+func (c *Composer) MoveLineEnd() {
+	for c.cursor < len(c.runes) && c.runes[c.cursor] != '\n' {
+		c.cursor++
+	}
+}
+
+func (c *Composer) ClearLine() {
+	c.runes = nil
+	c.cursor = 0
+}
