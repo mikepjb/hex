@@ -33,24 +33,39 @@ const (
 	ActionCancel  KeyAction = "cancel"
 )
 
+type MouseEvent struct {
+	Kind string // "press", "drag", "release", "wheel_up", "wheel_down"
+	Col  int    // 0-based column
+	Row  int    // 0-based row
+}
+
 type KeyEvent struct {
-	Name string
-	Rune rune
+	Name  string
+	Rune  rune
+	Mouse *MouseEvent
 }
 
 type App struct {
-	engine       *engine.Engine
-	palette      Palette
-	markdown     *MarkdownRenderer
-	anim         *SparkAnim
-	composer     Composer
-	width        int
-	height       int
-	scroll_lines int
-	frame_seq    uint64
-	turn_started time.Time
-	git_branch   string
-	home_dir     string
+	engine         *engine.Engine
+	palette        Palette
+	markdown       *MarkdownRenderer
+	anim           *SparkAnim
+	composer       Composer
+	width          int
+	height         int
+	scroll_lines   int
+	frame_seq      uint64
+	turn_started   time.Time
+	git_branch     string
+	home_dir       string
+	notice         string
+	copy_fn        CopyFunc
+	files_cache    []string
+	picker_idx     int
+	last_plain     []string
+	dragging       bool
+	drag_start_col int
+	drag_start_row int
 }
 
 func NewApp(eng *engine.Engine, accent string) *App {
@@ -58,15 +73,30 @@ func NewApp(eng *engine.Engine, accent string) *App {
 	home_dir, _ := os.UserHomeDir()
 	work_dir := eng.Snapshot().Session.WorkDir
 	return &App{
-		engine:     eng,
-		palette:    palette,
-		markdown:   NewMarkdownRenderer(palette),
-		anim:       NewSparkAnim(uint64(time.Now().UnixNano()), accent),
-		width:      100,
-		height:     32,
-		git_branch: detectGitBranch(work_dir),
-		home_dir:   home_dir,
+		engine:      eng,
+		palette:     palette,
+		markdown:    NewMarkdownRenderer(palette),
+		anim:        NewSparkAnim(uint64(time.Now().UnixNano()), accent),
+		width:       100,
+		height:      32,
+		git_branch:  detectGitBranch(work_dir),
+		home_dir:    home_dir,
+		copy_fn:     CopyToClipboard,
+		files_cache: ScanWorkspaceFiles(work_dir),
 	}
+}
+
+func (app *App) SetCopyFunc(fn CopyFunc) {
+	if fn != nil {
+		app.copy_fn = fn
+	}
+}
+
+func (app *App) copyText(text string) error {
+	if app.copy_fn == nil {
+		return CopyToClipboard(text)
+	}
+	return app.copy_fn(text)
 }
 
 func (app *App) SetSize(width int, height int) {
@@ -78,13 +108,54 @@ func (app *App) Tick() {
 	app.anim.Advance()
 }
 
+func (app *App) HandleMouse(ev MouseEvent) {
+	switch ev.Kind {
+	case "wheel_up":
+		app.scroll_lines += 3
+	case "wheel_down":
+		app.scroll_lines = max(0, app.scroll_lines-3)
+	case "press":
+		app.dragging = true
+		app.drag_start_col = ev.Col
+		app.drag_start_row = ev.Row
+	case "release":
+		if !app.dragging {
+			return
+		}
+		app.dragging = false
+		if ev.Col == app.drag_start_col && ev.Row == app.drag_start_row {
+			return
+		}
+		selected := ExtractSelection(
+			app.last_plain,
+			app.drag_start_col,
+			app.drag_start_row,
+			ev.Col,
+			ev.Row,
+		)
+		if selected == "" {
+			return
+		}
+		if err := app.copyText(selected); err != nil {
+			app.notice = "copy failed: " + err.Error()
+			return
+		}
+		app.notice = fmt.Sprintf("copied selection (%d chars)", len(selected))
+	}
+}
+
 func (app *App) HandleKey(key KeyEvent) KeyAction {
+	if key.Mouse != nil {
+		app.HandleMouse(*key.Mouse)
+		return ActionNone
+	}
 	switch key.Name {
 	case "ctrl+c", "ctrl+q":
 		return ActionQuit
 	case "ctrl+z":
 		return ActionSuspend
 	case "esc":
+		app.notice = ""
 		app.engine.Cancel()
 		return ActionCancel
 	case "ctrl+o":
@@ -101,8 +172,17 @@ func (app *App) HandleKey(key KeyEvent) KeyAction {
 		app.composer.MoveLeft()
 	case "right":
 		app.composer.MoveRight()
+	case "up":
+		if app.picker_idx > 0 {
+			app.picker_idx--
+		}
+	case "down":
+		app.picker_idx++
+	case "tab":
+		app.applyCompletion()
 	case "backspace":
 		app.composer.Backspace()
+		app.picker_idx = 0
 	case "delete":
 		app.composer.Delete()
 	case "pgup", "wheel_up":
@@ -112,23 +192,73 @@ func (app *App) HandleKey(key KeyEvent) KeyAction {
 	case "alt+enter":
 		app.composer.Insert('\n')
 	case "enter":
-		prompt := strings.TrimSpace(app.composer.Value())
-		if prompt != "" {
-			app.composer.Reset()
-			app.scroll_lines = 0
-			app.turn_started = time.Now()
-			app.anim.Reset()
-			go func() {
-				_ = app.engine.SendPrompt(context.Background(), prompt)
-			}()
-			return ActionSubmit
-		}
+		return app.submitComposer()
 	default:
 		if key.Rune != 0 {
 			app.composer.Insert(key.Rune)
+			app.picker_idx = 0
 		}
 	}
 	return ActionNone
+}
+
+func (app *App) submitComposer() KeyAction {
+	prompt := strings.TrimSpace(app.composer.Value())
+	if prompt == "" {
+		return ActionNone
+	}
+	if strings.HasPrefix(prompt, "/") {
+		app.composer.Reset()
+		app.picker_idx = 0
+		app.notice = app.executeSlashCommand(prompt)
+		return ActionNone
+	}
+	app.composer.Reset()
+	app.picker_idx = 0
+	app.notice = ""
+	app.scroll_lines = 0
+	app.turn_started = time.Now()
+	app.anim.Reset()
+	go func() {
+		_ = app.engine.SendPrompt(context.Background(), prompt)
+	}()
+	return ActionSubmit
+}
+
+func (app *App) activeSuggestions() ([]string, string) {
+	if query, _, ok := ActiveAtQuery(app.composer.Runes(), app.composer.Cursor()); ok {
+		return FilterFiles(app.files_cache, query, mention_popup_max), "mention"
+	}
+	specs := FilterSlashCommands(app.composer.Value())
+	if len(specs) == 0 {
+		return nil, ""
+	}
+	items := make([]string, len(specs))
+	for idx, spec := range specs {
+		items[idx] = fmt.Sprintf("%-10s %s", spec.Name, spec.Description)
+	}
+	return items, "slash"
+}
+
+func (app *App) applyCompletion() {
+	if query, start, ok := ActiveAtQuery(app.composer.Runes(), app.composer.Cursor()); ok {
+		matches := FilterFiles(app.files_cache, query, mention_popup_max)
+		if len(matches) == 0 {
+			return
+		}
+		idx := min(app.picker_idx, len(matches)-1)
+		app.composer.ReplaceRange(start, app.composer.Cursor(), "@"+matches[idx]+" ")
+		app.picker_idx = 0
+		return
+	}
+	specs := FilterSlashCommands(app.composer.Value())
+	if len(specs) == 0 {
+		return
+	}
+	idx := min(app.picker_idx, len(specs)-1)
+	app.composer.Reset()
+	app.composer.InsertString(specs[idx].Name + " ")
+	app.picker_idx = 0
 }
 
 type frameGeometry struct {
@@ -137,11 +267,12 @@ type frameGeometry struct {
 	chat_width    int
 	chat_inner    int
 	chat_height   int
+	popup_height  int
 	status_height int
 	frame         engine.LayoutFrame
 }
 
-func (app *App) computeGeometry(snap engine.StateSnapshot) frameGeometry {
+func (app *App) computeGeometry(snap engine.StateSnapshot, popup_rows int) frameGeometry {
 	app.frame_seq++
 	show_sidebar := snap.SidebarOpen && app.width >= sidebar_min_total_cols
 	sidebar_width := 0
@@ -155,41 +286,36 @@ func (app *App) computeGeometry(snap engine.StateSnapshot) frameGeometry {
 		// Always leave 1 blank gap row above the animation line.
 		anim_height = 2
 	}
-	chat_height := max(3, app.height-status_bar_rows_height-composer_rows_height-anim_height)
+	reserved := status_bar_rows_height + composer_rows_height + anim_height + popup_rows
+	chat_height := max(3, app.height-reserved)
 
 	rects := []engine.LayoutRect{
 		{Name: "chat", X: 0, Y: 0, Width: uint32(chat_width), Height: uint32(chat_height)},
 		{
-			Name:   "composer",
-			X:      0,
-			Y:      uint32(chat_height + anim_height),
-			Width:  uint32(chat_width),
-			Height: uint32(composer_rows_height),
+			Name: "composer", X: 0, Y: uint32(chat_height + anim_height + popup_rows),
+			Width: uint32(chat_width), Height: uint32(composer_rows_height),
 		},
 		{
-			Name:   "status_bar",
-			X:      0,
-			Y:      uint32(app.height - status_bar_rows_height),
-			Width:  uint32(app.width),
-			Height: uint32(status_bar_rows_height),
+			Name: "status_bar", X: 0, Y: uint32(app.height - status_bar_rows_height),
+			Width: uint32(app.width), Height: uint32(status_bar_rows_height),
 		},
+	}
+	if popup_rows > 0 {
+		rects = append(rects, engine.LayoutRect{
+			Name: "popup", X: uint32(chat_margin_cols), Y: uint32(chat_height + anim_height),
+			Width: uint32(chat_inner), Height: uint32(popup_rows),
+		})
 	}
 	if anim_height > 0 {
 		rects = append(rects, engine.LayoutRect{
-			Name:   "animation",
-			X:      uint32(chat_margin_cols),
-			Y:      uint32(chat_height + 1),
-			Width:  uint32(chat_inner),
-			Height: 1,
+			Name: "animation", X: uint32(chat_margin_cols), Y: uint32(chat_height + 1),
+			Width: uint32(chat_inner), Height: 1,
 		})
 	}
 	if show_sidebar {
 		rects = append(rects, engine.LayoutRect{
-			Name:   "sidebar",
-			X:      uint32(chat_width),
-			Y:      0,
-			Width:  uint32(sidebar_width),
-			Height: uint32(app.height - status_bar_rows_height),
+			Name: "sidebar", X: uint32(chat_width), Y: 0,
+			Width: uint32(sidebar_width), Height: uint32(app.height - status_bar_rows_height),
 		})
 	}
 	return frameGeometry{
@@ -198,6 +324,7 @@ func (app *App) computeGeometry(snap engine.StateSnapshot) frameGeometry {
 		chat_width:    chat_width,
 		chat_inner:    chat_inner,
 		chat_height:   chat_height,
+		popup_height:  popup_rows,
 		status_height: status_bar_rows_height,
 		frame: engine.LayoutFrame{
 			Sequence: app.frame_seq,
@@ -210,17 +337,24 @@ func (app *App) computeGeometry(snap engine.StateSnapshot) frameGeometry {
 
 func (app *App) RenderFrame() (string, engine.LayoutFrame) {
 	snap := app.engine.Snapshot()
-	geom := app.computeGeometry(snap)
+	suggestions, popup_kind := app.activeSuggestions()
+	popup_rows := len(suggestions)
+	if popup_rows == 0 && app.notice != "" {
+		popup_rows = 1
+	}
+	geom := app.computeGeometry(snap, popup_rows)
 	app.engine.SetLayoutFrame(geom.frame)
 
 	chat_lines := app.renderChatViewport(snap, geom.chat_width, geom.chat_inner, geom.chat_height)
 	anim_lines := app.renderAnimLines(snap, geom.chat_width, geom.chat_inner)
+	popup_lines := app.renderPopupLines(suggestions, popup_kind, geom.chat_width, geom.chat_inner)
 	comp_lines := app.renderComposerLines(geom.chat_width, geom.chat_inner)
 
 	body_rows := app.height - geom.status_height
 	left_pane := make([]string, 0, body_rows)
 	left_pane = append(left_pane, chat_lines...)
 	left_pane = append(left_pane, anim_lines...)
+	left_pane = append(left_pane, popup_lines...)
 	left_pane = append(left_pane, comp_lines...)
 	for len(left_pane) < body_rows {
 		left_pane = append(left_pane, strings.Repeat(" ", geom.chat_width))
@@ -236,7 +370,51 @@ func (app *App) RenderFrame() (string, engine.LayoutFrame) {
 		screen = append(screen, left_pane[:body_rows]...)
 	}
 	screen = append(screen, app.renderStatusBar(snap))
+
+	plain := make([]string, len(screen))
+	for idx, row := range screen {
+		plain[idx] = StripANSI(row)
+	}
+	app.last_plain = plain
 	return strings.Join(screen, "\r\n"), geom.frame
+}
+
+func (app *App) renderPopupLines(
+	suggestions []string,
+	kind string,
+	chat_width int,
+	chat_inner int,
+) []string {
+	margin := strings.Repeat(" ", chat_margin_cols)
+	if len(suggestions) == 0 {
+		if app.notice == "" {
+			return nil
+		}
+		msg := fgText(app.palette.AccentBright, truncatePlain(app.notice, chat_inner))
+		return []string{fitVisible(margin+msg+margin, chat_width)}
+	}
+	selected := min(app.picker_idx, len(suggestions)-1)
+	item_prefix := ""
+	if kind == "mention" {
+		item_prefix = "@"
+	}
+	rows := make([]string, len(suggestions))
+	for idx, item := range suggestions {
+		prefix := "  "
+		fg := app.palette.Muted
+		if idx == selected {
+			prefix = "› "
+			fg = app.palette.AccentBright
+		}
+		label := prefix + item_prefix + item
+		trimmed := truncatePlain(label, chat_inner)
+		pad := max(0, chat_inner-len([]rune(trimmed)))
+		rows[idx] = fitVisible(
+			margin+fgBgText(fg, app.palette.Surface, trimmed+strings.Repeat(" ", pad))+margin,
+			chat_width,
+		)
+	}
+	return rows
 }
 
 func (app *App) renderChatViewport(

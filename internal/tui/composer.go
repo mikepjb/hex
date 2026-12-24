@@ -15,6 +15,22 @@ func (c *Composer) Cursor() int {
 	return c.cursor
 }
 
+func (c *Composer) Runes() []rune {
+	return c.runes
+}
+
+func (c *Composer) ReplaceRange(start int, end int, replacement string) {
+	start = max(0, min(start, len(c.runes)))
+	end = max(start, min(end, len(c.runes)))
+	rep := []rune(replacement)
+	updated := make([]rune, 0, start+len(rep)+(len(c.runes)-end))
+	updated = append(updated, c.runes[:start]...)
+	updated = append(updated, rep...)
+	updated = append(updated, c.runes[end:]...)
+	c.runes = updated
+	c.cursor = start + len(rep)
+}
+
 func (c *Composer) Reset() {
 	c.runes = nil
 	c.cursor = 0
