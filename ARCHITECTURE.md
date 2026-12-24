@@ -52,18 +52,6 @@
 - cli - for starting the server, for running a prompt in the background or
   scheduling/checking list of tasks.
 
-## Language
-
-- Go is a strong contender, we've already go LSPs planned to integrate with
-  their own implementations and it's easily fast enough so going for hard-core
-  tiger style may be too much.
-
-- Zig is THE language to write an application using tiger style, I think it
-  could be amazing but will be harder to get going.
-
-- Rust, not my favourite language but it's probably going to get benefits from
-  both zig/go's columns of pros/cons.
-
 ## Implementation Detail
 
 - JSON/server API, in addition to a TUI we want something an agent can query and
