@@ -1,0 +1,100 @@
+package tools
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"hex/internal/provider"
+)
+
+func TestFileToolsReadWriteEditAndDiff(t *testing.T) {
+	work_dir := t.TempDir()
+	reg, err := NewRegistry(work_dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	write_res := reg.Execute(context.Background(), provider.ToolCall{
+		ID:        "1",
+		Name:      "write",
+		Arguments: `{"path":"hello.go","content":"package main\n\nvar x = 1\n"}`,
+	})
+	if write_res.IsError || !write_res.Mutated || !strings.Contains(write_res.Diff, "+var x = 1") {
+		t.Fatalf("unexpected write result: %+v", write_res)
+	}
+
+	edit_res := reg.Execute(context.Background(), provider.ToolCall{
+		ID:        "2",
+		Name:      "edit",
+		Arguments: `{"path":"hello.go","old_string":"var x = 1","new_string":"var x = 2"}`,
+	})
+	if edit_res.IsError || !edit_res.Mutated ||
+		!strings.Contains(edit_res.Diff, "-var x = 1") ||
+		!strings.Contains(edit_res.Diff, "+var x = 2") {
+		t.Fatalf("unexpected edit result: %+v", edit_res)
+	}
+
+	read_res := reg.Execute(context.Background(), provider.ToolCall{
+		ID:        "3",
+		Name:      "read",
+		Arguments: `{"path":"hello.go"}`,
+	})
+	if read_res.IsError || !strings.Contains(read_res.Output, "var x = 2") {
+		t.Fatalf("unexpected read result: %+v", read_res)
+	}
+}
+
+func TestSearchBashAndTodoTools(t *testing.T) {
+	work_dir := t.TempDir()
+	alpha_path := filepath.Join(work_dir, "alpha.go")
+	if err := os.WriteFile(alpha_path, []byte("hello needle\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := NewRegistry(work_dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	glob_res := reg.Execute(context.Background(), provider.ToolCall{
+		Name:      "glob",
+		Arguments: `{"pattern":"*.go"}`,
+	})
+	if glob_res.IsError || !strings.Contains(glob_res.Output, "alpha.go") {
+		t.Fatalf("unexpected glob result: %+v", glob_res)
+	}
+
+	grep_res := reg.Execute(context.Background(), provider.ToolCall{
+		Name:      "grep",
+		Arguments: `{"pattern":"needle"}`,
+	})
+	if grep_res.IsError || !strings.Contains(grep_res.Output, "needle") {
+		t.Fatalf("unexpected grep result: %+v", grep_res)
+	}
+
+	bash_ok := reg.Execute(context.Background(), provider.ToolCall{
+		Name:      "bash",
+		Arguments: `{"command":"echo sandbox-ok"}`,
+	})
+	if bash_ok.IsError || strings.TrimSpace(bash_ok.Output) != "sandbox-ok" {
+		t.Fatalf("unexpected bash result: %+v", bash_ok)
+	}
+
+	bash_blocked := reg.Execute(context.Background(), provider.ToolCall{
+		Name:      "bash",
+		Arguments: `{"command":"rm -rf /"}`,
+	})
+	if !bash_blocked.IsError {
+		t.Fatalf("expected destructive bash command refused: %+v", bash_blocked)
+	}
+
+	todo_res := reg.Execute(context.Background(), provider.ToolCall{
+		Name:      "todo",
+		Arguments: `{"items":[{"content":"build step 6","status":"in_progress"}]}`,
+	})
+	if todo_res.IsError || len(reg.Todos()) != 1 || reg.Todos()[0].Content != "build step 6" {
+		t.Fatalf("unexpected todo result: %+v, items=%+v", todo_res, reg.Todos())
+	}
+}

@@ -12,7 +12,9 @@ import (
 	"hex/internal/config"
 	"hex/internal/engine"
 	"hex/internal/provider"
+	"hex/internal/sandbox"
 	"hex/internal/server"
+	"hex/internal/tools"
 	"hex/internal/tui"
 	"hex/internal/verify"
 )
@@ -30,6 +32,8 @@ func run(args []string) int {
 		return runServe(args[1:])
 	case "__verify":
 		return runVerify()
+	case "__sandbox":
+		return runSandboxHelper(args[1:])
 	default:
 		fmt.Fprintf(os.Stderr, "hex: unknown command %q\n", args[0])
 		return 2
@@ -180,12 +184,19 @@ func buildRuntime(data_dir string) (*engine.Engine, *auth.Vault, string, error) 
 		return nil, nil, "", err
 	}
 
+	executable, _ := os.Executable()
+	registry, err := tools.NewRegistry(work_dir, executable)
+	if err != nil {
+		return nil, nil, "", err
+	}
+
 	eng := engine.New(engine.Options{
 		ProviderName:     choice.Provider,
 		ModelName:        choice.Model,
 		SystemPrompt:     cfg.SystemPrompt,
 		WorkDir:          work_dir,
 		Client:           client,
+		Tools:            registry,
 		Store:            engine.NewSessionStore(data_dir),
 		ContextTokensMax: uint64(cfg.ContextTokensMax),
 		ToolRoundsMax:    cfg.ToolRoundsMax,
@@ -194,6 +205,29 @@ func buildRuntime(data_dir string) (*engine.Engine, *auth.Vault, string, error) 
 		},
 	})
 	return eng, vault, cfg.AccentColor, nil
+}
+
+func runSandboxHelper(args []string) int {
+	fs := flag.NewFlagSet("__sandbox", flag.ContinueOnError)
+	work_dir := fs.String("workdir", "", "workspace directory")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	rest := fs.Args()
+	if *work_dir == "" || len(rest) == 0 {
+		fmt.Fprintln(os.Stderr, "hex __sandbox: workdir and command are required")
+		return 2
+	}
+	policy, err := sandbox.DefaultPolicy(*work_dir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "hex __sandbox: %v\n", err)
+		return 1
+	}
+	if err := sandbox.RunHelper(policy, rest[0]); err != nil {
+		fmt.Fprintf(os.Stderr, "hex __sandbox: %v\n", err)
+		return 1
+	}
+	return 0
 }
 
 func runVerify() int {
