@@ -1,0 +1,212 @@
+package provider
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"hex/internal/config"
+)
+
+func TestOpenAICompatStreamThinkingTextToolsUsageAndRetry(t *testing.T) {
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			t.Errorf("unexpected path %q", r.URL.Path)
+		}
+		if r.Header.Get("Authorization") != "Bearer sk-test-secret" {
+			t.Errorf("missing expected auth header")
+		}
+		if attempts.Add(1) == 1 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		var body compatRequest
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request failed: %v", err)
+		}
+		if body.StreamOptions == nil || !body.StreamOptions.IncludeUsage {
+			t.Errorf("expected stream_options.include_usage=true")
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, strings.Join([]string{
+			`data: {"choices":[{"delta":{"reasoning_content":"plan "}}]}`,
+			"",
+			`data: {"choices":[{"delta":{"content":"hello "}}]}`,
+			"",
+			`data: {"choices":[{"delta":{"content":"world"}}]}`,
+			"",
+			`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1",` +
+				`"function":{"name":"read","arguments":"{\"path\":"}}]}}]}`,
+			"",
+			`data: {"choices":[{"delta":{"tool_calls":[{"index":0,` +
+				`"function":{"arguments":"\"a.go\"}"}}]}}]}`,
+			"",
+			`data: {"choices":[],"usage":{"prompt_tokens":1000,` +
+				`"completion_tokens":500,"total_tokens":1500}}`,
+			"",
+			`data: [DONE]`,
+			"",
+		}, "\n"))
+	}))
+	defer server.Close()
+
+	client, err := NewOpenAICompatClient(server.URL+"/v1", "sk-test-secret", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.policy = retryPolicy{attempts: 2, delay_ms: 1, delay_ms_max: 5}
+
+	var events []Event
+	result, err := client.Stream(context.Background(), Request{
+		Model:        "claude-sonnet-4",
+		SystemPrompt: "be concise",
+		Messages:     []Message{{Role: RoleUser, Content: "hi"}},
+	}, func(ev Event) { events = append(events, ev) })
+	if err != nil {
+		t.Fatalf("Stream failed: %v", err)
+	}
+	if result.Thinking != "plan " || result.Content != "hello world" {
+		t.Fatalf("unexpected text/thinking: %+v", result)
+	}
+	if len(result.ToolCalls) != 1 || result.ToolCalls[0].ID != "c1" ||
+		result.ToolCalls[0].Arguments != `{"path":"a.go"}` {
+		t.Fatalf("unexpected tool calls: %+v", result.ToolCalls)
+	}
+	if result.Usage.TotalTokens != 1500 || result.Usage.CostUSD <= 0 ||
+		len(events) == 0 || events[len(events)-1].Kind != EventDone {
+		t.Fatalf("unexpected usage=%+v events=%+v", result.Usage, events)
+	}
+}
+
+func TestOpenAIResponsesStreamAndUsage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/responses" {
+			t.Errorf("unexpected path %q", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, strings.Join([]string{
+			`data: {"type":"response.reasoning_summary_text.delta","delta":"thinking..."}`,
+			"",
+			`data: {"type":"response.output_text.delta","delta":"done!"}`,
+			"",
+			`data: {"type":"response.output_item.added","output_index":0,` +
+				`"item":{"id":"it1","type":"function_call","call_id":"call_9","name":"bash"}}`,
+			"",
+			`data: {"type":"response.function_call_arguments.delta",` +
+				`"item_id":"it1","delta":"{\"cmd\":\"ls\"}"}`,
+			"",
+			`data: {"type":"response.completed","response":{"output":[],` +
+				`"usage":{"input_tokens":2000,"output_tokens":400,"total_tokens":2400}}}`,
+			"",
+		}, "\n"))
+	}))
+	defer server.Close()
+
+	client, err := NewClient(config.Provider{
+		BaseURL:  server.URL + "/v1",
+		Protocol: "openai-responses",
+	}, "sk-openai-secret", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := client.Stream(context.Background(), Request{
+		Model:    "luna",
+		Messages: []Message{{Role: RoleUser, Content: "run ls"}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Responses Stream failed: %v", err)
+	}
+	if result.Thinking != "thinking..." || result.Content != "done!" {
+		t.Fatalf("unexpected responses output: %+v", result)
+	}
+	if len(result.ToolCalls) != 1 || result.ToolCalls[0].ID != "call_9" ||
+		result.ToolCalls[0].Arguments != `{"cmd":"ls"}` {
+		t.Fatalf("unexpected responses tool calls: %+v", result.ToolCalls)
+	}
+	if result.Usage.InputTokens != 2000 || result.Usage.OutputTokens != 400 ||
+		result.Usage.CostUSD <= 0 {
+		t.Fatalf("unexpected responses usage: %+v", result.Usage)
+	}
+}
+
+func TestListModelsAndNoSecretLeakInError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			_, _ = fmt.Fprint(w, `{"data":[{"id":"gemini-2.5-pro"},{"id":"luna"}]}`)
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+
+	secret := "sk-super-secret-value-999"
+	client, err := NewOpenAICompatClient(server.URL+"/v1", secret, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.policy = retryPolicy{attempts: 1, delay_ms: 1, delay_ms_max: 1}
+
+	models, err := client.ListModels(context.Background())
+	if err != nil {
+		t.Fatalf("ListModels failed: %v", err)
+	}
+	if len(models) != 2 || models[0] != "gemini-2.5-pro" {
+		t.Fatalf("unexpected models: %v", models)
+	}
+
+	_, err = client.Stream(context.Background(), Request{
+		Model:    "luna",
+		Messages: []Message{{Role: RoleUser, Content: "hello"}},
+	}, nil)
+	if err == nil {
+		t.Fatal("expected HTTP 401 error")
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Fatalf("secret leaked in error message: %v", err)
+	}
+}
+
+func TestTrimMessagesPreservesSystemAndToolGroups(t *testing.T) {
+	long_text := strings.Repeat("word ", 80) // ~100 tokens
+	messages := []Message{
+		{Role: RoleSystem, Content: "sys"},
+		{Role: RoleUser, Content: long_text},
+		{
+			Role:      RoleAssistant,
+			ToolCalls: []ToolCall{{ID: "c1", Name: "read", Arguments: "{}"}},
+		},
+		{Role: RoleTool, ToolCallID: "c1", Content: long_text},
+		{Role: RoleUser, Content: "latest question"},
+	}
+
+	// Budget large enough for system + latest user only -> drops tool pair atomically.
+	trimmed := TrimMessages(messages, 30)
+	if len(trimmed) != 2 || trimmed[0].Role != RoleSystem ||
+		trimmed[1].Content != "latest question" {
+		t.Fatalf("unexpected trimmed messages: %+v", trimmed)
+	}
+}
+
+func TestFakeClient(t *testing.T) {
+	usage := &Usage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15}
+	fake := &FakeClient{
+		Models: []string{"fake-1"},
+		Turns: []FakeTurn{{
+			Events: []Event{
+				{Kind: EventTextDelta, Text: "ok"},
+				{Kind: EventUsage, Usage: usage},
+			},
+		}},
+	}
+	res, err := fake.Stream(context.Background(), Request{Model: "fake-1"}, nil)
+	if err != nil || res.Content != "ok" || res.Usage.TotalTokens != 15 {
+		t.Fatalf("unexpected fake result: %+v, err=%v", res, err)
+	}
+}

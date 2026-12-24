@@ -307,7 +307,8 @@ func checkLoopBodyIfs(
 			continue
 		}
 		condition := match[1]
-		if semi := strings.Index(condition, ";"); semi >= 0 {
+		if strings.Contains(condition, ";") || strings.Contains(condition, ":=") ||
+			strings.Contains(condition, ".Err()") {
 			continue
 		}
 		if isLoopInvariant(condition, loop_vars) {

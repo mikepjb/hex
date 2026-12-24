@@ -1,0 +1,271 @@
+package provider
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const (
+	http_response_bytes_max  uint64 = 1 << 20
+	stream_total_bytes_max   uint64 = 32 << 20
+	sse_event_bytes_max      uint32 = 1 << 20
+	tool_calls_max           uint32 = 32
+	tool_call_args_bytes_max uint32 = 64 << 10
+	model_id_bytes_max       uint32 = 256
+	retry_attempts_default   uint32 = 3
+	retry_delay_ms_base      uint32 = 250
+	retry_delay_ms_max       uint32 = 4_000
+	models_timeout_ms_max    uint32 = 10_000
+)
+
+type retryPolicy struct {
+	attempts     uint32
+	delay_ms     uint32
+	delay_ms_max uint32
+}
+
+func defaultRetryPolicy() retryPolicy {
+	return retryPolicy{
+		attempts:     retry_attempts_default,
+		delay_ms:     retry_delay_ms_base,
+		delay_ms_max: retry_delay_ms_max,
+	}
+}
+
+func NormalizeBaseURL(raw string) (string, error) {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	parsed, err := url.Parse(trimmed)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return "", errors.New("provider base URL must be a valid http or https URL")
+	}
+	return trimmed, nil
+}
+
+func doWithRetry(
+	ctx context.Context,
+	http_client *http.Client,
+	build_request func() (*http.Request, error),
+	policy retryPolicy,
+) (*http.Response, error) {
+	if http_client == nil {
+		http_client = &http.Client{}
+	}
+	delay_ms := policy.delay_ms
+	var last_err error
+
+	for attempt := uint32(0); attempt < policy.attempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		req, err := build_request()
+		if err != nil {
+			return nil, err
+		}
+		resp, err := http_client.Do(req)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			// Never include request headers or URLs with tokens in errors.
+			last_err = errors.New("provider HTTP request failed")
+			if errors.Is(err, syscall.ECONNREFUSED) || attempt+1 == policy.attempts {
+				return nil, last_err
+			}
+			wait := time.Duration(delay_ms) * time.Millisecond
+			if wait_err := sleepContext(ctx, wait); wait_err != nil {
+				return nil, wait_err
+			}
+			delay_ms = min(delay_ms*2, policy.delay_ms_max)
+			continue
+		}
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return resp, nil
+		}
+		status := resp.StatusCode
+		retry_after := parseRetryAfter(resp.Header)
+		_ = resp.Body.Close()
+
+		last_err = fmt.Errorf("provider API returned HTTP %d", status)
+		if !isRetryableStatus(status) || attempt+1 == policy.attempts {
+			return nil, last_err
+		}
+		wait := max(time.Duration(delay_ms)*time.Millisecond, retry_after)
+		if wait_err := sleepContext(ctx, wait); wait_err != nil {
+			return nil, wait_err
+		}
+		delay_ms = min(delay_ms*2, policy.delay_ms_max)
+	}
+	return nil, last_err
+}
+
+func isRetryableStatus(status int) bool {
+	switch status {
+	case http.StatusTooManyRequests,
+		http.StatusInternalServerError,
+		http.StatusBadGateway,
+		http.StatusServiceUnavailable,
+		http.StatusGatewayTimeout:
+		return true
+	default:
+		return false
+	}
+}
+
+func parseRetryAfter(header http.Header) time.Duration {
+	raw := strings.TrimSpace(header.Get("Retry-After"))
+	if raw == "" {
+		return 0
+	}
+	seconds, err := strconv.ParseUint(raw, 10, 32)
+	if err != nil || seconds > 30 {
+		return 0
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+func sleepContext(ctx context.Context, delay time.Duration) error {
+	if delay <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func readSSEEvents(
+	body io.Reader,
+	bytes_max uint64,
+	handle func(data string) error,
+) error {
+	limited := &io.LimitedReader{R: body, N: int64(bytes_max) + 1}
+	scanner := bufio.NewScanner(limited)
+	scanner.Buffer(make([]byte, 4096), int(sse_event_bytes_max))
+
+	var event_data strings.Builder
+	first_line := true
+
+	flush := func() (bool, error) {
+		if event_data.Len() == 0 {
+			return false, nil
+		}
+		payload := strings.TrimSpace(event_data.String())
+		event_data.Reset()
+		if payload == "" {
+			return false, nil
+		}
+		if payload == "[DONE]" {
+			return true, nil
+		}
+		return false, handle(payload)
+	}
+
+	for scanner.Scan() {
+		line := scanner.Text()
+		if first_line {
+			line = strings.TrimPrefix(line, "\ufeff")
+			first_line = false
+		}
+		if line == "" {
+			done, err := flush()
+			if err != nil {
+				return err
+			}
+			if done {
+				return nil
+			}
+			continue
+		}
+		field, value, ok := strings.Cut(line, ":")
+		if !ok || field != "data" {
+			continue
+		}
+		trimmed := strings.TrimPrefix(value, " ")
+		if uint32(event_data.Len()+len(trimmed)+1) > sse_event_bytes_max {
+			return errors.New("SSE event exceeds size limit")
+		}
+		event_data.WriteString(trimmed)
+		event_data.WriteByte('\n')
+	}
+	if err := scanner.Err(); err != nil {
+		return fmt.Errorf("read SSE stream: %w", err)
+	}
+	if limited.N == 0 {
+		return errors.New("SSE stream exceeded total byte limit")
+	}
+	_, err := flush()
+	return err
+}
+
+func listOpenAIModels(
+	ctx context.Context,
+	http_client *http.Client,
+	base_url string,
+	api_key string,
+	policy retryPolicy,
+) ([]string, error) {
+	timeout := time.Duration(models_timeout_ms_max) * time.Millisecond
+	run_ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	resp, err := doWithRetry(run_ctx, http_client, func() (*http.Request, error) {
+		req, req_err := http.NewRequestWithContext(
+			run_ctx,
+			http.MethodGet,
+			base_url+"/models",
+			nil,
+		)
+		if req_err != nil {
+			return nil, req_err
+		}
+		req.Header.Set("Accept", "application/json")
+		if api_key != "" {
+			req.Header.Set("Authorization", "Bearer "+api_key)
+		}
+		return req, nil
+	}, policy)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(http_response_bytes_max)+1))
+	if err != nil {
+		return nil, fmt.Errorf("read models response: %w", err)
+	}
+	if uint64(len(body)) > http_response_bytes_max {
+		return nil, errors.New("models response exceeds size limit")
+	}
+
+	var catalog struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &catalog); err != nil || catalog.Data == nil {
+		return nil, errors.New("invalid models catalog JSON")
+	}
+
+	ids := make([]string, 0, len(catalog.Data))
+	for _, entry := range catalog.Data {
+		id := strings.TrimSpace(entry.ID)
+		if id != "" && uint32(len(id)) <= model_id_bytes_max {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
