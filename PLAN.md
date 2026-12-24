@@ -159,3 +159,9 @@ internal/prompt/         AGENTS.md loading, orchestrator & subagent system promp
   4. Zig (`zig fmt --check`, `zig build test`, `std.zig.Ast`)
 - Optional persistent LSP sessions (`gopls`, `tsserver`, `jdtls`, `zls`) with
   one-shot fallback.
+
+### Step 11 — Extensible Project-Specific Verification Harness (Future)
+- Support per-project verification extensions so domain-critical repos (e.g. a
+  payments platform) can define custom release/invariant checks (domain tests,
+  contract checks, differential/property checks) that plug directly into Hex's
+  verification loop and report normalized diagnostics.

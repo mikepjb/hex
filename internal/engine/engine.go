@@ -414,7 +414,8 @@ func (eng *Engine) handleStreamEvent(event provider.Event) {
 		eng.notifyLocked("text_delta")
 	case provider.EventUsage:
 		if event.Usage != nil {
-			eng.recordUsageLocked(*event.Usage)
+			// Update live context token display only; totals are accumulated once at round end.
+			eng.session.Usage.ContextTokens = event.Usage.TotalTokens
 			eng.notifyLocked("usage")
 		}
 	}
