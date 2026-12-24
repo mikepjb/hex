@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -13,8 +15,8 @@ import (
 )
 
 const (
-	ansi_enter_alt_screen = "\x1b[?1049h\x1b[?25l"
-	ansi_exit_alt_screen  = "\x1b[?25h\x1b[?1049l"
+	ansi_enter_alt_screen = "\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1002h\x1b[?1006h"
+	ansi_exit_alt_screen  = "\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?25h\x1b[?1049l"
 	ansi_clear_home       = "\x1b[H"
 )
 
@@ -145,6 +147,9 @@ func parseInputBytes(data []byte) []KeyEvent {
 		case 0x15:
 			events = append(events, KeyEvent{Name: "ctrl+u"})
 			index++
+		case '\t':
+			events = append(events, KeyEvent{Name: "tab"})
+			index++
 		case '\r', '\n':
 			events = append(events, KeyEvent{Name: "enter"})
 			index++
@@ -170,7 +175,16 @@ func parseEscapeSeq(seq []byte) (KeyEvent, int) {
 		return KeyEvent{Name: "alt+enter"}, 2
 	}
 	if seq[1] == '[' && len(seq) >= 3 {
+		if seq[2] == '<' {
+			if ev, consumed, ok := parseSGRMouse(seq); ok {
+				return ev, consumed
+			}
+		}
 		switch seq[2] {
+		case 'A':
+			return KeyEvent{Name: "up"}, 3
+		case 'B':
+			return KeyEvent{Name: "down"}, 3
 		case 'D':
 			return KeyEvent{Name: "left"}, 3
 		case 'C':
@@ -190,4 +204,41 @@ func parseEscapeSeq(seq []byte) (KeyEvent, int) {
 		}
 	}
 	return KeyEvent{Name: "esc"}, 1
+}
+
+func parseSGRMouse(seq []byte) (KeyEvent, int, bool) {
+	end := -1
+	for idx := 3; idx < len(seq); idx++ {
+		if seq[idx] == 'M' || seq[idx] == 'm' {
+			end = idx
+			break
+		}
+	}
+	if end < 0 {
+		return KeyEvent{}, 0, false
+	}
+	parts := strings.Split(string(seq[3:end]), ";")
+	if len(parts) != 3 {
+		return KeyEvent{}, 0, false
+	}
+	btn, err1 := strconv.Atoi(parts[0])
+	col, err2 := strconv.Atoi(parts[1])
+	row, err3 := strconv.Atoi(parts[2])
+	if err1 != nil || err2 != nil || err3 != nil {
+		return KeyEvent{}, 0, false
+	}
+	kind := "press"
+	switch {
+	case btn == 64:
+		kind = "wheel_up"
+	case btn == 65:
+		kind = "wheel_down"
+	case seq[end] == 'm':
+		kind = "release"
+	case btn&32 != 0:
+		kind = "drag"
+	}
+	return KeyEvent{
+		Mouse: &MouseEvent{Kind: kind, Col: max(0, col-1), Row: max(0, row-1)},
+	}, end + 1, true
 }
