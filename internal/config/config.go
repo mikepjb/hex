@@ -1,0 +1,308 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+const (
+	file_bytes_max          int64  = 64 << 10
+	tool_rounds_default     uint32 = 128
+	tool_rounds_max         uint32 = 256
+	context_tokens_default  uint32 = 128_000
+	context_tokens_max      uint32 = 2_000_000
+	model_name_bytes_max    uint32 = 256
+	system_prompt_bytes_max uint32 = 64 << 10
+	accent_color_default    string = "#78a9ff"
+)
+
+type Provider struct {
+	BaseURL      string   `yaml:"base_url"`
+	APIKeyEnv    string   `yaml:"api_key_env,omitempty"`
+	Protocol     string   `yaml:"protocol,omitempty"`
+	AllowedHosts []string `yaml:"allowed_hosts,omitempty"`
+}
+
+func (provider Provider) IsAllowedOnHost(hostname string) bool {
+	if len(provider.AllowedHosts) == 0 {
+		return true
+	}
+	target := strings.ToLower(strings.TrimSpace(hostname))
+	if target == "" {
+		return false
+	}
+	for _, allowed := range provider.AllowedHosts {
+		if strings.ToLower(strings.TrimSpace(allowed)) == target {
+			return true
+		}
+	}
+	return false
+}
+
+type ModelChoice struct {
+	Provider string `yaml:"provider"`
+	Model    string `yaml:"model"`
+}
+
+func (choice *ModelChoice) UnmarshalYAML(node *yaml.Node) error {
+	switch node.Kind {
+	case yaml.ScalarNode:
+		var spec string
+		if err := node.Decode(&spec); err != nil {
+			return err
+		}
+		provider, model, ok := strings.Cut(strings.TrimSpace(spec), "/")
+		if !ok || provider == "" || model == "" {
+			return fmt.Errorf("model choice %q must be 'provider/model'", spec)
+		}
+		choice.Provider = strings.TrimSpace(provider)
+		choice.Model = strings.TrimSpace(model)
+		return nil
+	case yaml.MappingNode:
+		type rawModelChoice ModelChoice
+		var parsed rawModelChoice
+		if err := node.Decode(&parsed); err != nil {
+			return err
+		}
+		choice.Provider = strings.TrimSpace(parsed.Provider)
+		choice.Model = strings.TrimSpace(parsed.Model)
+		return nil
+	default:
+		return errors.New("model choice must be 'provider/model' or {provider, model}")
+	}
+}
+
+type Config struct {
+	Models           []ModelChoice       `yaml:"models,omitempty"`
+	SmallModels      []ModelChoice       `yaml:"small_models,omitempty"`
+	ToolRoundsMax    uint32              `yaml:"tool_rounds_max,omitempty"`
+	ContextTokensMax uint32              `yaml:"context_tokens_max,omitempty"`
+	SystemPrompt     string              `yaml:"system_prompt,omitempty"`
+	AccentColor      string              `yaml:"accent_color,omitempty"`
+	Providers        map[string]Provider `yaml:"providers"`
+}
+
+func Defaults() Config {
+	return Config{
+		Models: []ModelChoice{
+			{Provider: "llamacpp", Model: "local"},
+		},
+		ToolRoundsMax:    tool_rounds_default,
+		ContextTokensMax: context_tokens_default,
+		AccentColor:      accent_color_default,
+		Providers: map[string]Provider{
+			"llamacpp": {
+				BaseURL:  "http://127.0.0.1:7777/v1",
+				Protocol: "openai-compat",
+			},
+			"openai": {
+				BaseURL:   "https://api.openai.com/v1",
+				APIKeyEnv: "OPENAI_API_KEY",
+				Protocol:  "openai-responses",
+			},
+			"hyper": {
+				BaseURL:   "https://hyper.charm.land/v1",
+				APIKeyEnv: "HYPER_API_KEY",
+				Protocol:  "openai-compat",
+			},
+			"google": {
+				BaseURL:   "https://generativelanguage.googleapis.com/v1beta/openai",
+				APIKeyEnv: "GEMINI_API_KEY",
+				Protocol:  "openai-compat",
+			},
+		},
+	}
+}
+
+func Path(getenv func(string) string) (string, error) {
+	if getenv != nil {
+		if override := strings.TrimSpace(getenv("HEX_CONFIG")); override != "" {
+			return override, nil
+		}
+	}
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", fmt.Errorf("find user config directory: %w", err)
+	}
+	return filepath.Join(dir, "hex", "config.yaml"), nil
+}
+
+func DataDir(getenv func(string) string) (string, error) {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	if dir := strings.TrimSpace(getenv("HEX_DATA_DIR")); dir != "" {
+		return dir, nil
+	}
+	if dir := strings.TrimSpace(getenv("XDG_DATA_HOME")); dir != "" {
+		return filepath.Join(dir, "hex"), nil
+	}
+	home := strings.TrimSpace(getenv("HOME"))
+	if home == "" {
+		var err error
+		home, err = os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("find data directory: %w", err)
+		}
+	}
+	return filepath.Join(home, ".local", "share", "hex"), nil
+}
+
+func Load(path string) (Config, error) {
+	file, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return Defaults(), nil
+	}
+	if err != nil {
+		return Config{}, fmt.Errorf("open config: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > file_bytes_max {
+		return Config{}, errors.New("config must be a bounded regular file")
+	}
+
+	var parsed Config
+	decoder := yaml.NewDecoder(io.LimitReader(file, file_bytes_max+1))
+	decoder.KnownFields(true)
+	if err := decoder.Decode(&parsed); err != nil && !errors.Is(err, io.EOF) {
+		return Config{}, fmt.Errorf("invalid config YAML: %w", err)
+	}
+	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
+		return Config{}, errors.New("expected a single YAML config document")
+	}
+
+	applyDefaults(&parsed)
+	if err := parsed.Validate(); err != nil {
+		return Config{}, err
+	}
+	return parsed, nil
+}
+
+func applyDefaults(cfg *Config) {
+	defaults := Defaults()
+	if cfg.ToolRoundsMax == 0 {
+		cfg.ToolRoundsMax = defaults.ToolRoundsMax
+	}
+	if cfg.ContextTokensMax == 0 {
+		cfg.ContextTokensMax = defaults.ContextTokensMax
+	}
+	if strings.TrimSpace(cfg.AccentColor) == "" {
+		cfg.AccentColor = defaults.AccentColor
+	}
+	if len(cfg.Providers) == 0 {
+		cfg.Providers = defaults.Providers
+	}
+	if len(cfg.Models) == 0 {
+		cfg.Models = defaults.Models
+	}
+}
+
+func (cfg Config) Validate() error {
+	if len(cfg.Providers) == 0 {
+		return errors.New("config: at least one provider is required")
+	}
+	if cfg.ToolRoundsMax > tool_rounds_max {
+		return fmt.Errorf("config: tool_rounds_max exceeds %d", tool_rounds_max)
+	}
+	if cfg.ContextTokensMax > context_tokens_max {
+		return fmt.Errorf("config: context_tokens_max exceeds %d", context_tokens_max)
+	}
+	if uint32(len(cfg.SystemPrompt)) > system_prompt_bytes_max {
+		return fmt.Errorf("config: system_prompt exceeds %d bytes", system_prompt_bytes_max)
+	}
+	for name, provider := range cfg.Providers {
+		if err := validateProvider(name, provider); err != nil {
+			return err
+		}
+	}
+	if err := validateChoices("models", cfg.Models, cfg.Providers); err != nil {
+		return err
+	}
+	return validateChoices("small_models", cfg.SmallModels, cfg.Providers)
+}
+
+func validateProvider(name string, provider Provider) error {
+	if strings.TrimSpace(name) == "" {
+		return errors.New("config: provider name cannot be empty")
+	}
+	parsed_url, err := url.Parse(strings.TrimSpace(provider.BaseURL))
+	if err != nil || (parsed_url.Scheme != "http" && parsed_url.Scheme != "https") ||
+		parsed_url.Host == "" {
+		return fmt.Errorf("config: provider %q has invalid base_url", name)
+	}
+	valid_protocols := []string{"", "openai-compat", "openai-responses"}
+	if !slices.Contains(valid_protocols, provider.Protocol) {
+		return fmt.Errorf("config: provider %q has unknown protocol %q", name, provider.Protocol)
+	}
+	return nil
+}
+
+func validateChoices(
+	field string,
+	choices []ModelChoice,
+	providers map[string]Provider,
+) error {
+	for _, choice := range choices {
+		if _, ok := providers[choice.Provider]; !ok {
+			return fmt.Errorf("config: %s references unknown provider %q", field, choice.Provider)
+		}
+		if choice.Model == "" || uint32(len(choice.Model)) > model_name_bytes_max {
+			return fmt.Errorf("config: %s has invalid model name %q", field, choice.Model)
+		}
+	}
+	return nil
+}
+
+func (cfg Config) ProviderAllowed(name string, hostname string) bool {
+	provider, ok := cfg.Providers[name]
+	if !ok {
+		return false
+	}
+	return provider.IsAllowedOnHost(hostname)
+}
+
+func (cfg Config) ResolveModel(
+	hostname string,
+	available func(provider string) bool,
+) (ModelChoice, error) {
+	return cfg.resolveFromList(cfg.Models, hostname, available)
+}
+
+func (cfg Config) ResolveSmallModel(
+	hostname string,
+	available func(provider string) bool,
+) (ModelChoice, error) {
+	if len(cfg.SmallModels) > 0 {
+		if choice, err := cfg.resolveFromList(cfg.SmallModels, hostname, available); err == nil {
+			return choice, nil
+		}
+	}
+	return cfg.resolveFromList(cfg.Models, hostname, available)
+}
+
+func (cfg Config) resolveFromList(
+	choices []ModelChoice,
+	hostname string,
+	available func(provider string) bool,
+) (ModelChoice, error) {
+	for _, choice := range choices {
+		if !cfg.ProviderAllowed(choice.Provider, hostname) {
+			continue
+		}
+		if available != nil && !available(choice.Provider) {
+			continue
+		}
+		return choice, nil
+	}
+	return ModelChoice{}, fmt.Errorf("no allowed and available model found for host %q", hostname)
+}
