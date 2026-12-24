@@ -157,16 +157,40 @@ internal/prompt/         AGENTS.md loading, orchestrator & subagent system promp
   (`schedule_create`, `schedule_list`, `schedule_delete`).
 
 ### Step 10 — Language-Specific Verification Adapters & LSP (Deferred)
-- Add language adapters where generic `rg`/line checks are insufficient, in
-  order:
-  1. Go (`gofmt`, `go vet`, `go test`, `golangci-lint`, optional `go/analysis`)
-  2. TypeScript/JavaScript (`prettier`, `tsc`, ESLint)
-  3. Java (formatter, compiler, Checkstyle/Error Prone)
-  4. Zig (`zig fmt --check`, `zig build test`, `std.zig.Ast`)
+- Keep verification strictly tiered by latency so interactive turns stay fast:
+  - **Tier 0 (<50ms, in-process):** diff-scoped lexical/heuristic rules +
+    `diff-additions-max` (already implemented in `internal/verify`).
+  - **Tier 1 (<1-2s, changed files/packages only):** formatter + static
+    analysis/typecheck filtered to added lines and parsed into
+    `verify.Diagnostic` via a shared `Adapter` interface:
+    1. **Go:** `gofmt -l`, `go vet ./<changed_pkgs>`,
+       `golangci-lint run --new-from-rev=HEAD --output.json.path=stdout`, plus
+       optional `go/analysis` passes (`no-recursion`, `explicit-integer-width`).
+    2. **TypeScript/JavaScript:** `prettier --check`, `tsc --noEmit`,
+       `eslint --format json`.
+    3. **Java:** `google-java-format --dry-run`, targeted Maven/Gradle compile,
+       Checkstyle/Error Prone structured output.
+    4. **Zig:** `zig fmt --check`, `zig build test`, optional `std.zig.Ast`.
+  - **Tier 2 (targeted tests):** run affected package/module tests only with
+    strict timeout and output caps.
+- Project-config-first, Hex-defaults-fallback: respect existing repo linter
+  configs when present, fall back to Hex defaults otherwise, and skip
+  gracefully with a clear notice when a tool is not installed.
 - Optional persistent LSP sessions (`gopls`, `tsserver`, `jdtls`, `zls`) with
   one-shot fallback.
 
-### Step 11 — Extensible Project-Specific Verification Harness & Sandbox Allowlists (Future)
+### Step 11 — Self-Verification Server Upgrades (Future)
+- **TUI <-> Server bridge:** allow `hex` TUI to expose a control socket (or
+  attach directly to `hex serve`) so an LLM can inspect live TUI frames.
+- **Rolling frame history (`GET /frames`):** capture the last N frames with
+  structured rects, plain-text lines, and per-row visible widths to detect
+  layout jitter/overflow across frames without vision.
+- **TUI input/resize commands:** add `send_key`, `type_text`, and `resize`
+  commands to reproduce TUI rendering bugs directly over JSON.
+- **Verification & event ring buffer:** include the latest `verify.Report` and
+  recent engine/provider/tool events in `/state` (or `GET /events`).
+
+### Step 12 — Extensible Project-Specific Verification Harness & Sandbox Allowlists (Future)
 - Support per-project verification extensions so domain-critical repos (e.g. a
   payments platform) can define custom release/invariant checks (domain tests,
   contract checks, differential/property checks) that plug directly into Hex's
