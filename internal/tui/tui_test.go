@@ -27,14 +27,26 @@ func TestSparkAnimSmoothCrystalCycle(t *testing.T) {
 	}
 }
 
-func TestAppLayoutStabilityAndSidebarToggle(t *testing.T) {
+func TestAppLayoutStabilityMultilineCursorAndModals(t *testing.T) {
 	eng := engine.New(engine.Options{
 		ProviderName: "openai",
 		ModelName:    "luna",
 		WorkDir:      t.TempDir(),
+		ModelSwitcher: func(_ string, _ string) (provider.Client, error) {
+			return &provider.FakeClient{}, nil
+		},
 	})
 	app := NewApp(eng, "#78a9ff")
 	app.SetSize(120, 30)
+	app.SetModalInfo(ModalInfo{
+		ProfileName:  "work",
+		Orchestrator: "google/gemini-neon",
+		Subagent:     "openai/luna",
+		Models: []ModelOption{
+			{Provider: "google", Model: "gemini-neon"},
+			{Provider: "openai", Model: "sol"},
+		},
+	})
 
 	screen_a, frame_a := app.RenderFrame()
 	screen_b, frame_b := app.RenderFrame()
@@ -45,26 +57,39 @@ func TestAppLayoutStabilityAndSidebarToggle(t *testing.T) {
 		t.Fatalf("chat width drifted between frames: %+v vs %+v", frame_a.Rects, frame_b.Rects)
 	}
 
-	// Ctrl+O toggles sidebar and splits width cleanly without jank.
-	app.HandleKey(KeyEvent{Name: "ctrl+o"})
-	_, frame_side := app.RenderFrame()
-	var chat_w, side_w uint32
-	for _, rect := range frame_side.Rects {
-		switch rect.Name {
-		case "chat":
-			chat_w = rect.Width
-		case "sidebar":
-			side_w = rect.Width
-		}
+	// Ctrl+J inserts a newline and expands composer height; cursor tracks row/col and focus.
+	app.composer.InsertString("line1")
+	app.HandleKey(KeyEvent{Name: "ctrl+j"})
+	app.composer.InsertString("line2")
+	_, frame_multi := app.RenderFrame()
+	if app.composer.Value() != "line1\nline2" {
+		t.Fatalf("expected multiline value, got %q", app.composer.Value())
 	}
-	if side_w != uint32(sidebar_width_default) || chat_w+side_w != 120 {
-		t.Fatalf("unexpected sidebar split: chat=%d sidebar=%d", chat_w, side_w)
+	row, col, visible := app.CursorPosition()
+	if !visible || row <= 1 || col <= 3 {
+		t.Fatalf("expected visible cursor in multiline composer, got row=%d col=%d vis=%v",
+			row, col, visible)
 	}
+	app.HandleKey(KeyEvent{Name: "focus_out"})
+	if _, _, vis_out := app.CursorPosition(); vis_out {
+		t.Fatal("expected cursor hidden when unfocused")
+	}
+	app.HandleKey(KeyEvent{Name: "focus_in"})
 
-	// Engine snapshot must expose the published layout frame for JSON self-verification.
-	snap := eng.Snapshot()
-	if snap.Layout == nil || snap.Layout.Sequence != frame_side.Sequence {
-		t.Fatalf("engine snapshot missing latest layout frame: %+v", snap.Layout)
+	// Alt+M opens model modal; Down + Enter switches session model cleanly.
+	app.HandleKey(KeyEvent{Name: "alt+m"})
+	_, frame_modal := app.RenderFrame()
+	if eng.Snapshot().ActiveModal != ModalModels {
+		t.Fatalf("expected models modal open, got %q", eng.Snapshot().ActiveModal)
+	}
+	app.HandleKey(KeyEvent{Name: "down"})
+	app.HandleKey(KeyEvent{Name: "enter"})
+	if snap := eng.Snapshot(); snap.Session.Model != "sol" || snap.ActiveModal != "" {
+		t.Fatalf("expected model switched to sol and modal closed, got %+v", snap)
+	}
+	if eng.Snapshot().Layout == nil || eng.Snapshot().Layout.Sequence != frame_modal.Sequence {
+		t.Fatalf("engine snapshot missing latest layout frame: %+v (multi=%d)",
+			eng.Snapshot().Layout, frame_multi.Sequence)
 	}
 }
 

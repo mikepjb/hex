@@ -22,6 +22,9 @@ type SlashCommandSpec struct {
 
 var slash_commands = []SlashCommandSpec{
 	{Name: "/model", Usage: "/model <provider/model>", Description: "switch active session model"},
+	{Name: "/models", Usage: "/models", Description: "open model switcher modal (Alt+M)"},
+	{Name: "/settings", Usage: "/settings", Description: "open providers & settings modal (Alt+S)"},
+	{Name: "/tasks", Usage: "/tasks", Description: "open session tasks modal"},
 	{Name: "/skill", Usage: "/skill <name>", Description: "load reusable prompt skill"},
 	{Name: "/copy", Usage: "/copy [code]", Description: "copy last reply or code block"},
 	{Name: "/new", Usage: "/new", Description: "start a new session"},
@@ -55,57 +58,82 @@ func (app *App) executeSlashCommand(raw string) string {
 
 	switch name {
 	case "/model":
+		if arg == "" {
+			app.openModal(ModalModels)
+			return ""
+		}
 		return app.slashSwitchModel(arg)
+	case "/models":
+		app.openModal(ModalModels)
+		return ""
+	case "/settings":
+		app.openModal(ModalSettings)
+		return ""
+	case "/tasks":
+		app.openModal(ModalTasks)
+		return ""
 	case "/skill":
 		return app.slashLoadSkill(arg)
 	case "/copy":
 		return app.slashCopy(arg)
 	case "/new":
-		res, err := app.engine.DispatchCommand(context.Background(), engine.Command{
-			Action: "new_session",
-		})
-		if err != nil {
-			return "error: " + err.Error()
-		}
-		app.scroll_lines = 0
-		return "started new session " + res.State.Session.ID
+		return app.slashNewSession()
 	case "/sessions":
-		res, err := app.engine.DispatchCommand(context.Background(), engine.Command{
-			Action: "list_sessions",
-		})
-		if err != nil {
-			return "error: " + err.Error()
-		}
-		if len(res.Sessions) == 0 {
-			return "no saved sessions"
-		}
-		var parts []string
-		for idx, meta := range res.Sessions {
-			if idx >= 5 {
-				break
-			}
-			parts = append(parts, fmt.Sprintf("%s (%s)", meta.ID, truncatePlain(meta.Title, 24)))
-		}
-		return "sessions: " + strings.Join(parts, ", ")
+		return app.slashListSessions()
 	case "/load":
-		if arg == "" {
-			return "usage: /load <session_id>"
-		}
-		_, err := app.engine.DispatchCommand(context.Background(), engine.Command{
-			Action:    "load_session",
-			SessionID: arg,
-		})
-		if err != nil {
-			return "error: " + err.Error()
-		}
-		app.scroll_lines = 0
-		return "loaded session " + arg
+		return app.slashLoadSession(arg)
 	case "/help":
-		return "commands: /model /skill /copy /new /sessions /load | " +
-			"keys: Ctrl+O sidebar, Ctrl+E end, Ctrl+Z suspend, Esc cancel"
+		return "commands: /models /settings /tasks /skill /copy /new /sessions /load | " +
+			"keys: Ctrl+J newline, Alt+M models, Alt+S settings, Ctrl+Z suspend"
 	default:
 		return fmt.Sprintf("unknown command %q (try /help)", name)
 	}
+}
+
+func (app *App) slashNewSession() string {
+	res, err := app.engine.DispatchCommand(context.Background(), engine.Command{
+		Action: "new_session",
+	})
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	app.scroll_lines = 0
+	return "started new session " + res.State.Session.ID
+}
+
+func (app *App) slashListSessions() string {
+	res, err := app.engine.DispatchCommand(context.Background(), engine.Command{
+		Action: "list_sessions",
+	})
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	if len(res.Sessions) == 0 {
+		return "no saved sessions"
+	}
+	var parts []string
+	for idx, meta := range res.Sessions {
+		if idx >= 5 {
+			break
+		}
+		parts = append(parts, fmt.Sprintf("%s (%s)", meta.ID, truncatePlain(meta.Title, 24)))
+	}
+	return "sessions: " + strings.Join(parts, ", ")
+}
+
+func (app *App) slashLoadSession(session_id string) string {
+	if session_id == "" {
+		return "usage: /load <session_id>"
+	}
+	_, err := app.engine.DispatchCommand(context.Background(), engine.Command{
+		Action:    "load_session",
+		SessionID: session_id,
+	})
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	app.scroll_lines = 0
+	return "loaded session " + session_id
 }
 
 func (app *App) slashSwitchModel(spec string) string {

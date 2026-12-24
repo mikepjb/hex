@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -14,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -64,8 +66,22 @@ type envelope struct {
 	Ciphertext string `json:"ciphertext"`
 }
 
+type OAuthSession struct {
+	AccessToken  string    `json:"access_token"`
+	RefreshToken string    `json:"refresh_token"`
+	ClientID     string    `json:"client_id,omitempty"`
+	HostID       string    `json:"host_id,omitempty"`
+	Email        string    `json:"email,omitempty"`
+	ExpiresAt    time.Time `json:"expires_at"`
+}
+
+func (sess OAuthSession) Valid(now time.Time) bool {
+	return strings.TrimSpace(sess.AccessToken) != "" && sess.ExpiresAt.After(now.Add(time.Minute))
+}
+
 type payload struct {
-	Secrets map[string]string `json:"secrets"`
+	Secrets map[string]string       `json:"secrets,omitempty"`
+	OAuth   map[string]OAuthSession `json:"oauth,omitempty"`
 }
 
 type Vault struct {
@@ -74,6 +90,7 @@ type Vault struct {
 	params   KDFParams
 	unlocked bool
 	secrets  map[string]string
+	oauth    map[string]OAuthSession
 }
 
 func Path(config_path string, getenv func(string) string) string {
@@ -90,6 +107,7 @@ func NewVault(path string) *Vault {
 		path:    path,
 		params:  DefaultKDFParams(),
 		secrets: make(map[string]string),
+		oauth:   make(map[string]OAuthSession),
 	}
 }
 
@@ -111,7 +129,9 @@ func (vault *Vault) Lock() {
 	vault.mu.Lock()
 	defer vault.mu.Unlock()
 	clear(vault.secrets)
+	clear(vault.oauth)
 	vault.secrets = make(map[string]string)
+	vault.oauth = make(map[string]OAuthSession)
 	vault.unlocked = false
 }
 
@@ -126,17 +146,19 @@ func (vault *Vault) Unlock(passphrase []byte) error {
 	if !exists {
 		vault.mu.Lock()
 		vault.secrets = make(map[string]string)
+		vault.oauth = make(map[string]OAuthSession)
 		vault.unlocked = true
 		vault.mu.Unlock()
 		return nil
 	}
-	decrypted, err := decryptEnvelope(raw, passphrase)
+	decoded, err := decryptEnvelope(raw, passphrase)
 	if err != nil {
 		return err
 	}
 
 	vault.mu.Lock()
-	vault.secrets = decrypted
+	vault.secrets = decoded.Secrets
+	vault.oauth = decoded.OAuth
 	vault.unlocked = true
 	vault.mu.Unlock()
 	return nil
@@ -151,18 +173,93 @@ func (vault *Vault) Save(passphrase []byte) error {
 		vault.mu.RUnlock()
 		return ErrVaultLocked
 	}
-	snapshot := make(map[string]string, len(vault.secrets))
+	snap := payload{
+		Secrets: make(map[string]string, len(vault.secrets)),
+		OAuth:   make(map[string]OAuthSession, len(vault.oauth)),
+	}
 	for provider, secret := range vault.secrets {
-		snapshot[provider] = secret
+		snap.Secrets[provider] = secret
+	}
+	for provider, sess := range vault.oauth {
+		snap.OAuth[provider] = sess
 	}
 	params := vault.params
 	vault.mu.RUnlock()
 
-	raw, err := encryptEnvelope(snapshot, passphrase, params)
+	raw, err := encryptEnvelope(snap, passphrase, params)
 	if err != nil {
 		return err
 	}
 	return writeFileAtomic(vault.path, raw, vault_file_mode)
+}
+
+func (vault *Vault) SetOAuth(provider string, session OAuthSession) error {
+	name := strings.TrimSpace(provider)
+	if name == "" || strings.TrimSpace(session.AccessToken) == "" {
+		return errors.New("provider and access token must be non-empty")
+	}
+	vault.mu.Lock()
+	defer vault.mu.Unlock()
+	if !vault.unlocked {
+		return ErrVaultLocked
+	}
+	vault.oauth[name] = session
+	return nil
+}
+
+func (vault *Vault) GetOAuth(provider string) (OAuthSession, bool) {
+	vault.mu.RLock()
+	defer vault.mu.RUnlock()
+	if !vault.unlocked {
+		return OAuthSession{}, false
+	}
+	sess, ok := vault.oauth[strings.TrimSpace(provider)]
+	return sess, ok
+}
+
+func (vault *Vault) Status(provider string, env_var string, getenv func(string) string) string {
+	vault.mu.RLock()
+	unlocked := vault.unlocked
+	_, has_oauth := vault.oauth[provider]
+	_, has_key := vault.secrets[provider]
+	vault.mu.RUnlock()
+
+	if unlocked && has_oauth {
+		return "oauth"
+	}
+	if unlocked && has_key {
+		return "api_key"
+	}
+	if env_var != "" {
+		if getenv == nil {
+			getenv = os.Getenv
+		}
+		if strings.TrimSpace(getenv(env_var)) != "" {
+			return "env"
+		}
+	}
+	if !unlocked && vault.Exists() {
+		return "vault_locked"
+	}
+	return "none"
+}
+
+func (vault *Vault) ResolveBearer(
+	ctx context.Context,
+	provider string,
+	env_var string,
+	getenv func(string) string,
+) (string, bool) {
+	if sess, ok := vault.GetOAuth(provider); ok {
+		if sess.Valid(time.Now().UTC()) {
+			return sess.AccessToken, true
+		}
+		if refreshed, err := refreshProviderSession(ctx, provider, sess); err == nil {
+			_ = vault.SetOAuth(provider, refreshed)
+			return refreshed.AccessToken, true
+		}
+	}
+	return vault.Resolve(provider, env_var, getenv)
 }
 
 func (vault *Vault) Set(provider string, secret string) error {
@@ -230,11 +327,11 @@ func (vault *Vault) Resolve(
 }
 
 func encryptEnvelope(
-	secrets map[string]string,
+	data payload,
 	passphrase []byte,
 	params KDFParams,
 ) ([]byte, error) {
-	plaintext, err := json.Marshal(payload{Secrets: secrets})
+	plaintext, err := json.Marshal(data)
 	if err != nil {
 		return nil, fmt.Errorf("marshal auth payload: %w", err)
 	}
@@ -283,25 +380,25 @@ func encryptEnvelope(
 	return json.MarshalIndent(env, "", "  ")
 }
 
-func decryptEnvelope(raw []byte, passphrase []byte) (map[string]string, error) {
+func decryptEnvelope(raw []byte, passphrase []byte) (payload, error) {
 	var env envelope
 	if err := json.Unmarshal(raw, &env); err != nil {
-		return nil, fmt.Errorf("parse auth envelope: %w", err)
+		return payload{}, fmt.Errorf("parse auth envelope: %w", err)
 	}
 	if err := validateEnvelope(env); err != nil {
-		return nil, err
+		return payload{}, err
 	}
 	salt, err := base64.StdEncoding.DecodeString(env.Salt)
 	if err != nil {
-		return nil, ErrInvalidPassphrase
+		return payload{}, ErrInvalidPassphrase
 	}
 	nonce, err := base64.StdEncoding.DecodeString(env.Nonce)
 	if err != nil {
-		return nil, ErrInvalidPassphrase
+		return payload{}, ErrInvalidPassphrase
 	}
 	ciphertext, err := base64.StdEncoding.DecodeString(env.Ciphertext)
 	if err != nil {
-		return nil, ErrInvalidPassphrase
+		return payload{}, ErrInvalidPassphrase
 	}
 
 	key := argon2.IDKey(passphrase, salt, env.Time, env.MemoryKiB, env.Threads, key_bytes_len)
@@ -309,29 +406,32 @@ func decryptEnvelope(raw []byte, passphrase []byte) (map[string]string, error) {
 
 	block, err := aes.NewCipher(key)
 	if err != nil {
-		return nil, err
+		return payload{}, err
 	}
 	aead, err := cipher.NewGCM(block)
 	if err != nil {
-		return nil, err
+		return payload{}, err
 	}
 	if len(nonce) != aead.NonceSize() {
-		return nil, ErrInvalidPassphrase
+		return payload{}, ErrInvalidPassphrase
 	}
 	plaintext, err := aead.Open(nil, nonce, ciphertext, nil)
 	if err != nil {
-		return nil, ErrInvalidPassphrase
+		return payload{}, ErrInvalidPassphrase
 	}
 	defer clear(plaintext)
 
 	var decoded payload
 	if err := json.Unmarshal(plaintext, &decoded); err != nil {
-		return nil, fmt.Errorf("decode auth payload: %w", err)
+		return payload{}, fmt.Errorf("decode auth payload: %w", err)
 	}
 	if decoded.Secrets == nil {
 		decoded.Secrets = make(map[string]string)
 	}
-	return decoded.Secrets, nil
+	if decoded.OAuth == nil {
+		decoded.OAuth = make(map[string]OAuthSession)
+	}
+	return decoded, nil
 }
 
 func validateEnvelope(env envelope) error {

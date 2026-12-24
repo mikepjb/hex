@@ -95,6 +95,36 @@ func (c *Composer) MoveLineEnd() {
 	}
 }
 
+func (c *Composer) Lines() []string {
+	if len(c.runes) == 0 {
+		return []string{""}
+	}
+	var lines []string
+	start := 0
+	for idx, r := range c.runes {
+		if r == '\n' {
+			lines = append(lines, string(c.runes[start:idx]))
+			start = idx + 1
+		}
+	}
+	lines = append(lines, string(c.runes[start:]))
+	return lines
+}
+
+func (c *Composer) CursorLineCol() (int, int) {
+	line := 0
+	col := 0
+	for idx := 0; idx < c.cursor && idx < len(c.runes); idx++ {
+		if c.runes[idx] == '\n' {
+			line++
+			col = 0
+		} else {
+			col++
+		}
+	}
+	return line, col
+}
+
 func (c *Composer) ClearLine() {
 	c.runes = nil
 	c.cursor = 0

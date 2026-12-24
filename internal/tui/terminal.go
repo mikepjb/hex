@@ -15,9 +15,11 @@ import (
 )
 
 const (
-	ansi_enter_alt_screen = "\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1002h\x1b[?1006h"
-	ansi_exit_alt_screen  = "\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?25h\x1b[?1049l"
+	ansi_enter_alt_screen = "\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?1004h"
+	ansi_exit_alt_screen  = "\x1b[?1004l\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?25h\x1b[?1049l"
 	ansi_clear_home       = "\x1b[H"
+	ansi_hide_cursor      = "\x1b[?25l"
+	ansi_show_cursor      = "\x1b[?25h"
 )
 
 func RunTerminal(ctx context.Context, app *App) error {
@@ -50,25 +52,20 @@ func RunTerminal(ctx context.Context, app *App) error {
 	ticker := time.NewTicker(anim_frame_interval)
 	defer ticker.Stop()
 
-	draw := func() {
-		screen, _ := app.RenderFrame()
-		_, _ = os.Stdout.WriteString(ansi_clear_home + screen)
-	}
-	draw()
-
+	drawScreen(app)
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-winch:
 			updateTermSize(fd, app)
-			draw()
+			drawScreen(app)
 		case <-updates:
-			draw()
+			drawScreen(app)
 		case <-ticker.C:
 			app.Tick()
 			if app.engine.Snapshot().Streaming {
-				draw()
+				drawScreen(app)
 			}
 		case key, ok := <-keys:
 			if !ok {
@@ -83,9 +80,19 @@ func RunTerminal(ctx context.Context, app *App) error {
 				suspendTerminal(fd, old_state)
 				updateTermSize(fd, app)
 			}
-			draw()
+			drawScreen(app)
 		}
 	}
+}
+
+func drawScreen(app *App) {
+	screen, _ := app.RenderFrame()
+	row, col, visible := app.CursorPosition()
+	cursor_seq := ansi_hide_cursor
+	if visible {
+		cursor_seq = fmt.Sprintf("\x1b[%d;%dH%s", row, col, ansi_show_cursor)
+	}
+	_, _ = os.Stdout.WriteString(ansi_hide_cursor + ansi_clear_home + screen + cursor_seq)
 }
 
 func updateTermSize(fd int, app *App) {
@@ -150,8 +157,11 @@ func parseInputBytes(data []byte) []KeyEvent {
 		case '\t':
 			events = append(events, KeyEvent{Name: "tab"})
 			index++
-		case '\r', '\n':
+		case '\r':
 			events = append(events, KeyEvent{Name: "enter"})
+			index++
+		case '\n':
+			events = append(events, KeyEvent{Name: "ctrl+j"})
 			index++
 		case 0x7f, 0x08:
 			events = append(events, KeyEvent{Name: "backspace"})
@@ -174,6 +184,12 @@ func parseEscapeSeq(seq []byte) (KeyEvent, int) {
 	if seq[1] == '\r' || seq[1] == '\n' {
 		return KeyEvent{Name: "alt+enter"}, 2
 	}
+	if seq[1] == 'm' || seq[1] == 'M' {
+		return KeyEvent{Name: "alt+m"}, 2
+	}
+	if seq[1] == 's' || seq[1] == 'S' {
+		return KeyEvent{Name: "alt+s"}, 2
+	}
 	if seq[1] == '[' && len(seq) >= 3 {
 		if seq[2] == '<' {
 			if ev, consumed, ok := parseSGRMouse(seq); ok {
@@ -181,6 +197,10 @@ func parseEscapeSeq(seq []byte) (KeyEvent, int) {
 			}
 		}
 		switch seq[2] {
+		case 'I':
+			return KeyEvent{Name: "focus_in"}, 3
+		case 'O':
+			return KeyEvent{Name: "focus_out"}, 3
 		case 'A':
 			return KeyEvent{Name: "up"}, 3
 		case 'B':
