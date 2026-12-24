@@ -194,6 +194,8 @@ func (app *App) handleComposerKey(key KeyEvent) KeyAction {
 		app.openModal(ModalModels)
 	case "alt+s":
 		app.openModal(ModalSettings)
+	case "ctrl+/", "alt+h":
+		app.openModal(ModalHelp)
 	case "ctrl+a":
 		app.composer.MoveLineStart()
 	case "ctrl+e":
@@ -646,8 +648,7 @@ func (app *App) renderComposerLines(geom frameGeometry) []string {
 	max_text_cols := max(4, geom.chat_inner-2)
 
 	if app.composer.Value() == "" {
-		hint := "Ask Hex... (Enter send, Ctrl+J newline, Alt+M models, Alt+S settings)"
-		placeholder := fgText(app.palette.Dim, truncatePlain(hint, max_text_cols))
+		placeholder := fgText(app.palette.Dim, truncatePlain("Ask Hex...", max_text_cols))
 		prefix := boldFgText(app.palette.Accent, "› ")
 		out = append(out, fitVisible(margin+prefix+placeholder+margin, geom.chat_width))
 		app.cursor_row = geom.composer_y + 2

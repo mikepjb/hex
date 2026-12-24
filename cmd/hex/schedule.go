@@ -136,8 +136,12 @@ func runScheduleNow(data_dir string, store *schedule.Store, args []string) int {
 		fmt.Fprintf(os.Stderr, "hex schedule run: %v\n", err)
 		return 1
 	}
-	vault := auth.NewVault(auth.Path(cfg_path, os.Getenv))
-	sched := schedule.NewScheduler(store, "", makeJobExecutor(data_dir, vault))
+	auth_store, err := auth.Open(auth.Path(cfg_path, os.Getenv))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "hex schedule run: %v\n", err)
+		return 1
+	}
+	sched := schedule.NewScheduler(store, "", makeJobExecutor(data_dir, auth_store))
 	summary, err := sched.RunNow(ctx, job_id)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "hex schedule run: %v\n", err)
@@ -147,9 +151,9 @@ func runScheduleNow(data_dir string, store *schedule.Store, args []string) int {
 	return 0
 }
 
-func makeJobExecutor(data_dir string, vault *auth.Vault) schedule.JobExecutor {
+func makeJobExecutor(data_dir string, auth_store *auth.Store) schedule.JobExecutor {
 	return func(ctx context.Context, job schedule.Job, effective_profile string) (string, error) {
-		eng, _, _, err := buildRuntimeWithVault(data_dir, effective_profile, job.WorkDir, vault)
+		eng, _, _, err := buildRuntimeWithAuth(data_dir, effective_profile, job.WorkDir, auth_store)
 		if err != nil {
 			return "", err
 		}

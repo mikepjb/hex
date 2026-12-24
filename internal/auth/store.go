@@ -1,0 +1,283 @@
+package auth
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	auth_file_bytes_max int64 = 256 << 10
+	auth_file_mode            = 0o600
+	auth_dir_mode             = 0o700
+)
+
+type OAuthSession struct {
+	AccessToken  string    `json:"access_token"`
+	RefreshToken string    `json:"refresh_token"`
+	ClientID     string    `json:"client_id,omitempty"`
+	HostID       string    `json:"host_id,omitempty"`
+	Email        string    `json:"email,omitempty"`
+	ExpiresAt    time.Time `json:"expires_at"`
+}
+
+func (sess OAuthSession) Valid(now time.Time) bool {
+	return strings.TrimSpace(sess.AccessToken) != "" && sess.ExpiresAt.After(now.Add(time.Minute))
+}
+
+type diskPayload struct {
+	Secrets map[string]string       `json:"secrets,omitempty"`
+	OAuth   map[string]OAuthSession `json:"oauth,omitempty"`
+}
+
+type Store struct {
+	mu      sync.RWMutex
+	path    string
+	secrets map[string]string
+	oauth   map[string]OAuthSession
+}
+
+func Path(config_path string, getenv func(string) string) string {
+	if getenv != nil {
+		if override := strings.TrimSpace(getenv("HEX_AUTH_PATH")); override != "" {
+			return override
+		}
+	}
+	return filepath.Join(filepath.Dir(config_path), "auth.json")
+}
+
+func Open(path string) (*Store, error) {
+	store := &Store{
+		path:    path,
+		secrets: make(map[string]string),
+		oauth:   make(map[string]OAuthSession),
+	}
+	raw, exists, err := readBoundedRegularFile(path, auth_file_bytes_max)
+	if err != nil {
+		return nil, err
+	}
+	if !exists || len(strings.TrimSpace(string(raw))) == 0 {
+		return store, nil
+	}
+	var decoded diskPayload
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return nil, fmt.Errorf("parse auth store: %w", err)
+	}
+	if decoded.Secrets != nil {
+		store.secrets = decoded.Secrets
+	}
+	if decoded.OAuth != nil {
+		store.oauth = decoded.OAuth
+	}
+	return store, nil
+}
+
+func (store *Store) String() string   { return "[REDACTED]" }
+func (store *Store) GoString() string { return "[REDACTED]" }
+
+func (store *Store) Save() error {
+	store.mu.RLock()
+	snap := diskPayload{
+		Secrets: make(map[string]string, len(store.secrets)),
+		OAuth:   make(map[string]OAuthSession, len(store.oauth)),
+	}
+	for provider, secret := range store.secrets {
+		snap.Secrets[provider] = secret
+	}
+	for provider, sess := range store.oauth {
+		snap.OAuth[provider] = sess
+	}
+	store.mu.RUnlock()
+
+	raw, err := json.MarshalIndent(snap, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal auth store: %w", err)
+	}
+	return writeFileAtomic(store.path, raw, auth_file_mode)
+}
+
+func (store *Store) Set(provider string, secret string) error {
+	name := strings.TrimSpace(provider)
+	value := strings.TrimSpace(secret)
+	if name == "" || value == "" {
+		return errors.New("provider and secret must be non-empty")
+	}
+	store.mu.Lock()
+	store.secrets[name] = value
+	store.mu.Unlock()
+	return nil
+}
+
+func (store *Store) Delete(provider string) {
+	name := strings.TrimSpace(provider)
+	store.mu.Lock()
+	delete(store.secrets, name)
+	delete(store.oauth, name)
+	store.mu.Unlock()
+}
+
+func (store *Store) SetOAuth(provider string, session OAuthSession) error {
+	name := strings.TrimSpace(provider)
+	if name == "" || strings.TrimSpace(session.AccessToken) == "" {
+		return errors.New("provider and access token must be non-empty")
+	}
+	store.mu.Lock()
+	store.oauth[name] = session
+	store.mu.Unlock()
+	return nil
+}
+
+func (store *Store) GetOAuth(provider string) (OAuthSession, bool) {
+	store.mu.RLock()
+	defer store.mu.RUnlock()
+	sess, ok := store.oauth[strings.TrimSpace(provider)]
+	return sess, ok
+}
+
+func (store *Store) Providers() []string {
+	store.mu.RLock()
+	defer store.mu.RUnlock()
+	seen := make(map[string]bool, len(store.secrets)+len(store.oauth))
+	for name := range store.secrets {
+		seen[name] = true
+	}
+	for name := range store.oauth {
+		seen[name] = true
+	}
+	names := make([]string, 0, len(seen))
+	for name := range seen {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func (store *Store) Status(provider string, env_var string, getenv func(string) string) string {
+	store.mu.RLock()
+	_, has_oauth := store.oauth[provider]
+	_, has_key := store.secrets[provider]
+	store.mu.RUnlock()
+
+	if has_oauth {
+		return "oauth"
+	}
+	if has_key {
+		return "api_key"
+	}
+	if env_var != "" {
+		if getenv == nil {
+			getenv = os.Getenv
+		}
+		if strings.TrimSpace(getenv(env_var)) != "" {
+			return "env"
+		}
+	}
+	return "none"
+}
+
+func (store *Store) Resolve(
+	provider string,
+	env_var string,
+	getenv func(string) string,
+) (string, bool) {
+	store.mu.RLock()
+	secret, ok := store.secrets[provider]
+	store.mu.RUnlock()
+	if ok && secret != "" {
+		return secret, true
+	}
+	if env_var != "" {
+		if getenv == nil {
+			getenv = os.Getenv
+		}
+		if env_val := strings.TrimSpace(getenv(env_var)); env_val != "" {
+			return env_val, true
+		}
+	}
+	return "", false
+}
+
+func (store *Store) ResolveBearer(
+	ctx context.Context,
+	provider string,
+	env_var string,
+	getenv func(string) string,
+) (string, bool) {
+	if sess, ok := store.GetOAuth(provider); ok {
+		if sess.Valid(time.Now().UTC()) {
+			return sess.AccessToken, true
+		}
+		if refreshed, err := refreshProviderSession(ctx, provider, sess); err == nil {
+			_ = store.SetOAuth(provider, refreshed)
+			_ = store.Save()
+			return refreshed.AccessToken, true
+		}
+	}
+	return store.Resolve(provider, env_var, getenv)
+}
+
+func readBoundedRegularFile(path string, bytes_max int64) ([]byte, bool, error) {
+	file, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("open auth store: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > bytes_max {
+		return nil, false, errors.New("auth store must be a bounded regular file")
+	}
+	data, err := io.ReadAll(io.LimitReader(file, bytes_max+1))
+	if err != nil {
+		return nil, false, err
+	}
+	if int64(len(data)) > bytes_max {
+		return nil, false, errors.New("auth store exceeded maximum file size")
+	}
+	return data, true, nil
+}
+
+func writeFileAtomic(target_path string, data []byte, mode os.FileMode) error {
+	dir := filepath.Dir(target_path)
+	if err := os.MkdirAll(dir, auth_dir_mode); err != nil {
+		return fmt.Errorf("create directory %q: %w", dir, err)
+	}
+	temp, err := os.CreateTemp(dir, ".hex-auth-*")
+	if err != nil {
+		return err
+	}
+	temp_name := temp.Name()
+	success := false
+	defer func() {
+		if !success {
+			_ = os.Remove(temp_name)
+		}
+	}()
+	if err := temp.Chmod(mode); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if _, err := temp.Write(data); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if err := temp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(temp_name, target_path); err != nil {
+		return err
+	}
+	success = true
+	return nil
+}

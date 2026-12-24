@@ -14,8 +14,8 @@ Undone work, live-testing feedback, and future features.
     `Alt+M`, `Alt+S`).
 - [x] **Provider OAuth / device login & settings/model switcher modals**
   - Implemented Hyper device auth + OpenAI OAuth PKCE with token refresh in
-    `internal/auth` (`hex auth login|set|status|unlock`), plus `Alt+M` model
-    switcher and `Alt+S` settings/provider status modals.
+    `internal/auth` (`hex auth login|set|status` backed by `0600` `auth.json`),
+    plus `Alt+M` model switcher and `Alt+S` settings/provider status modals.
 - [x] **Usage & setup documentation**
   - Added single-page `USAGE.md` covering all Hex features.
 

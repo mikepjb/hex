@@ -12,6 +12,7 @@ const (
 	ModalModels   = "models"
 	ModalSettings = "settings"
 	ModalTasks    = "tasks"
+	ModalHelp     = "help"
 )
 
 type ModelOption struct {
@@ -99,7 +100,7 @@ func (app *App) activateModalItem(active string) {
 		}
 		target := todos[min(app.modal_idx, len(todos)-1)]
 		_ = app.engine.ToggleTodo(target.ID)
-	case ModalSettings:
+	case ModalSettings, ModalHelp:
 		app.closeModal()
 	}
 }
@@ -209,26 +210,51 @@ func (app *App) modalContent(snap engine.StateSnapshot) (string, []string) {
 			lines[idx] = fmt.Sprintf("%s%s %s", prefix, box, todo.Content)
 		}
 		return "Session Tasks", lines
+	case ModalHelp:
+		return helpModalContent()
 	default:
-		lines := []string{
-			fmt.Sprintf("Profile:      %s", snap.Session.Profile),
-			fmt.Sprintf("Orchestrator: %s", app.modal_info.Orchestrator),
-			fmt.Sprintf("Subagent:     %s", app.modal_info.Subagent),
-			fmt.Sprintf("Active:       %s/%s", snap.Session.Provider, snap.Session.Model),
-			"",
-			"Providers:",
-		}
-		for _, prov := range app.modal_info.Providers {
-			host_note := ""
-			if !prov.Allowed {
-				host_note = " (host restricted)"
-			}
-			lines = append(
-				lines,
-				fmt.Sprintf("  %-10s %-12s %s%s", prov.Name, prov.Auth, prov.BaseURL, host_note),
-			)
-		}
-		lines = append(lines, "", "Sign in: hex auth login hyper|openai | hex auth set <prov>")
-		return "Hex Settings & Providers", lines
+		return app.settingsModalContent(snap)
 	}
+}
+
+func helpModalContent() (string, []string) {
+	return "Keybindings & Slash Commands", []string{
+		"Enter             Send prompt / run slash command",
+		"Ctrl+J / Alt+Ent  Insert newline in composer",
+		"Alt+M             Switch session model (profile-scoped)",
+		"Alt+S             Settings & provider auth status",
+		"Ctrl+/ / Alt+H    Show this keybindings help",
+		"Tab / Up / Down   Autocomplete / commands & @ files",
+		"Ctrl+A / Ctrl+E   Start / end of line (Ctrl+U clear)",
+		"PgUp / PgDn       Scroll chat (or mouse wheel)",
+		"Mouse drag        Highlight & copy plain text",
+		"Esc               Cancel active turn / close modal",
+		"Ctrl+Z            Suspend to shell",
+		"Ctrl+C / Ctrl+Q   Quit",
+		"",
+		"Slash: /models /settings /tasks /skill /copy /new /sessions /load",
+	}
+}
+
+func (app *App) settingsModalContent(snap engine.StateSnapshot) (string, []string) {
+	lines := []string{
+		fmt.Sprintf("Profile:      %s", snap.Session.Profile),
+		fmt.Sprintf("Orchestrator: %s", app.modal_info.Orchestrator),
+		fmt.Sprintf("Subagent:     %s", app.modal_info.Subagent),
+		fmt.Sprintf("Active:       %s/%s", snap.Session.Provider, snap.Session.Model),
+		"",
+		"Providers:",
+	}
+	for _, prov := range app.modal_info.Providers {
+		host_note := ""
+		if !prov.Allowed {
+			host_note = " (host restricted)"
+		}
+		lines = append(
+			lines,
+			fmt.Sprintf("  %-10s %-12s %s%s", prov.Name, prov.Auth, prov.BaseURL, host_note),
+		)
+	}
+	lines = append(lines, "", "Sign in: hex auth login hyper|openai | hex auth set <prov>")
+	return "Hex Settings & Providers", lines
 }

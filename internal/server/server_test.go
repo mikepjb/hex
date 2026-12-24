@@ -6,16 +6,14 @@ import (
 	"testing"
 	"time"
 
-	"hex/internal/auth"
 	"hex/internal/engine"
 	"hex/internal/provider"
 )
 
-func TestUnixServerStateCommandsAndAuthVault(t *testing.T) {
+func TestUnixServerStateAndCommands(t *testing.T) {
 	temp_dir := t.TempDir()
 	socket_path := filepath.Join(temp_dir, "hex.sock")
 
-	vault := auth.NewVault(filepath.Join(temp_dir, "auth.enc"))
 	fake := &provider.FakeClient{
 		Turns: []provider.FakeTurn{{
 			Events: []provider.Event{
@@ -24,13 +22,14 @@ func TestUnixServerStateCommandsAndAuthVault(t *testing.T) {
 		}},
 	}
 	eng := engine.New(engine.Options{
+		ProfileName:  "work",
 		ProviderName: "fake",
 		ModelName:    "luna",
 		Client:       fake,
 		Store:        engine.NewSessionStore(temp_dir),
 	})
 
-	srv := New(eng, vault)
+	srv := New(eng)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -47,16 +46,8 @@ func TestUnixServerStateCommandsAndAuthVault(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if err != nil || !health.OK || health.AuthUnlocked {
+	if err != nil || !health.OK || health.DefaultProfile != "work" {
 		t.Fatalf("unexpected initial health: %+v, err=%v", health, err)
-	}
-
-	if err := client.UnlockAuth(ctx, "test-passphrase"); err != nil {
-		t.Fatalf("UnlockAuth failed: %v", err)
-	}
-	health, err = client.Health(ctx)
-	if err != nil || !health.AuthUnlocked {
-		t.Fatalf("expected auth unlocked, got %+v, err=%v", health, err)
 	}
 
 	cmd_res, err := client.SendCommand(ctx, engine.Command{

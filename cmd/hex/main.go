@@ -11,8 +11,6 @@ import (
 	"strings"
 	"syscall"
 
-	"golang.org/x/term"
-
 	"hex/internal/auth"
 	"hex/internal/config"
 	"hex/internal/engine"
@@ -62,24 +60,8 @@ func runTUI(args []string) int {
 		fmt.Fprintf(os.Stderr, "hex: %v\n", err)
 		return 1
 	}
-	cfg_path, err := config.Path(os.Getenv)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "hex: %v\n", err)
-		return 1
-	}
-	vault := auth.NewVault(auth.Path(cfg_path, os.Getenv))
-	if vault.Exists() && term.IsTerminal(int(os.Stdin.Fd())) {
-		pass, pass_err := promptSecret("Vault passphrase (Enter to skip): ")
-		if pass_err == nil && len(pass) > 0 {
-			if unlock_err := vault.Unlock(pass); unlock_err != nil {
-				fmt.Fprintf(os.Stderr, "hex: vault unlock failed: %v\n", unlock_err)
-			}
-			clear(pass)
-		}
-	}
-
 	work_dir, _ := os.Getwd()
-	eng, _, accent, modal_info, err := buildRuntimeFull(data_dir, *profile, work_dir, vault)
+	eng, _, accent, modal_info, err := buildRuntimeFull(data_dir, *profile, work_dir, nil)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "hex: %v\n", err)
 		return 1
@@ -127,10 +109,9 @@ func runServe(args []string) int {
 			return 1
 		}
 		fmt.Printf(
-			"hex daemon running (pid=%d profile=%s auth_unlocked=%v)\n",
+			"hex daemon running (pid=%d profile=%s)\n",
 			health.PID,
 			health.DefaultProfile,
-			health.AuthUnlocked,
 		)
 		return 0
 	}
@@ -168,7 +149,7 @@ func launchDaemon(data_dir string, listen string, profile string) int {
 }
 
 func runServeForeground(data_dir string, listen string, profile string) int {
-	eng, vault, _, err := buildRuntime(data_dir, profile)
+	eng, auth_store, _, err := buildRuntime(data_dir, profile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "hex serve: %v\n", err)
 		return 1
@@ -182,13 +163,13 @@ func runServeForeground(data_dir string, listen string, profile string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	srv := server.New(eng, vault)
+	srv := server.New(eng)
 	if sched_store, sched_err := schedule.OpenStore(data_dir); sched_err == nil {
 		default_profile := eng.Snapshot().Session.Profile
 		sched := schedule.NewScheduler(
 			sched_store,
 			default_profile,
-			makeJobExecutor(data_dir, vault),
+			makeJobExecutor(data_dir, auth_store),
 		)
 		srv.SetScheduler(sched_store, sched)
 		go sched.Start(ctx)
@@ -210,27 +191,27 @@ func runServeForeground(data_dir string, listen string, profile string) int {
 func buildRuntime(
 	data_dir string,
 	profile_name string,
-) (*engine.Engine, *auth.Vault, string, error) {
+) (*engine.Engine, *auth.Store, string, error) {
 	work_dir, _ := os.Getwd()
-	return buildRuntimeWithVault(data_dir, profile_name, work_dir, nil)
+	return buildRuntimeWithAuth(data_dir, profile_name, work_dir, nil)
 }
 
-func buildRuntimeWithVault(
+func buildRuntimeWithAuth(
 	data_dir string,
 	profile_name string,
 	work_dir string,
-	vault *auth.Vault,
-) (*engine.Engine, *auth.Vault, string, error) {
-	eng, resolved_vault, accent, _, err := buildRuntimeFull(data_dir, profile_name, work_dir, vault)
-	return eng, resolved_vault, accent, err
+	auth_store *auth.Store,
+) (*engine.Engine, *auth.Store, string, error) {
+	eng, resolved, accent, _, err := buildRuntimeFull(data_dir, profile_name, work_dir, auth_store)
+	return eng, resolved, accent, err
 }
 
 func buildRuntimeFull(
 	data_dir string,
 	profile_name string,
 	work_dir string,
-	vault *auth.Vault,
-) (*engine.Engine, *auth.Vault, string, tui.ModalInfo, error) {
+	auth_store *auth.Store,
+) (*engine.Engine, *auth.Store, string, tui.ModalInfo, error) {
 	cfg_path, err := config.Path(os.Getenv)
 	if err != nil {
 		return nil, nil, "", tui.ModalInfo{}, err
@@ -239,8 +220,11 @@ func buildRuntimeFull(
 	if err != nil {
 		return nil, nil, "", tui.ModalInfo{}, err
 	}
-	if vault == nil {
-		vault = auth.NewVault(auth.Path(cfg_path, os.Getenv))
+	if auth_store == nil {
+		auth_store, err = auth.Open(auth.Path(cfg_path, os.Getenv))
+		if err != nil {
+			return nil, nil, "", tui.ModalInfo{}, err
+		}
 	}
 	hostname, _ := os.Hostname()
 
@@ -248,7 +232,7 @@ func buildRuntimeFull(
 	if err != nil {
 		return nil, nil, "", tui.ModalInfo{}, err
 	}
-	buildClient := makeClientBuilder(cfg, vault, resolved_profile, hostname)
+	buildClient := makeClientBuilder(cfg, auth_store, resolved_profile, hostname)
 	orch_client, err := buildClient(resolved_profile.Orchestrator)
 	if err != nil {
 		return nil, nil, "", tui.ModalInfo{}, err
@@ -288,13 +272,13 @@ func buildRuntimeFull(
 		},
 	})
 	registry.SetTodoCallback(eng.SetTodos)
-	modal_info := buildModalInfo(cfg, vault, resolved_profile, hostname)
-	return eng, vault, cfg.AccentColor, modal_info, nil
+	modal_info := buildModalInfo(cfg, auth_store, resolved_profile, hostname)
+	return eng, auth_store, cfg.AccentColor, modal_info, nil
 }
 
 func buildModalInfo(
 	cfg config.Config,
-	vault *auth.Vault,
+	auth_store *auth.Store,
 	profile config.ResolvedProfile,
 	hostname string,
 ) tui.ModalInfo {
@@ -330,7 +314,7 @@ func buildModalInfo(
 		providers = append(providers, tui.ProviderStatus{
 			Name:    name,
 			BaseURL: prov.BaseURL,
-			Auth:    vault.Status(name, prov.APIKeyEnv, os.Getenv),
+			Auth:    auth_store.Status(name, prov.APIKeyEnv, os.Getenv),
 			Allowed: cfg.ProviderAllowed(name, hostname),
 		})
 	}
@@ -345,7 +329,7 @@ func buildModalInfo(
 
 func makeClientBuilder(
 	cfg config.Config,
-	vault *auth.Vault,
+	auth_store *auth.Store,
 	profile config.ResolvedProfile,
 	hostname string,
 ) func(config.ModelChoice) (provider.Client, error) {
@@ -354,7 +338,7 @@ func makeClientBuilder(
 			return nil, err
 		}
 		prov_cfg := cfg.Providers[choice.Provider]
-		token, _ := vault.ResolveBearer(
+		token, _ := auth_store.ResolveBearer(
 			context.Background(),
 			choice.Provider,
 			prov_cfg.APIKeyEnv,

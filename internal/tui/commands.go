@@ -83,8 +83,8 @@ func (app *App) executeSlashCommand(raw string) string {
 	case "/load":
 		return app.slashLoadSession(arg)
 	case "/help":
-		return "commands: /models /settings /tasks /skill /copy /new /sessions /load | " +
-			"keys: Ctrl+J newline, Alt+M models, Alt+S settings, Ctrl+Z suspend"
+		app.openModal(ModalHelp)
+		return ""
 	default:
 		return fmt.Sprintf("unknown command %q (try /help)", name)
 	}

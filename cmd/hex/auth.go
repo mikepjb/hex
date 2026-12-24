@@ -5,18 +5,18 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 
 	"golang.org/x/term"
 
 	"hex/internal/auth"
 	"hex/internal/config"
-	"hex/internal/server"
 )
 
 func runAuth(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: hex auth <login|set|status|unlock>")
+		fmt.Fprintln(os.Stderr, "usage: hex auth <login|set|status>")
 		return 2
 	}
 	cfg_path, err := config.Path(os.Getenv)
@@ -29,43 +29,35 @@ func runAuth(args []string) int {
 		fmt.Fprintf(os.Stderr, "hex auth: %v\n", err)
 		return 1
 	}
-	vault := auth.NewVault(auth.Path(cfg_path, os.Getenv))
+	store, err := auth.Open(auth.Path(cfg_path, os.Getenv))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "hex auth: %v\n", err)
+		return 1
+	}
 
 	switch args[0] {
 	case "login":
-		return runAuthLogin(vault, args[1:])
+		return runAuthLogin(store, args[1:])
 	case "set":
-		return runAuthSet(vault, args[1:])
+		return runAuthSet(store, args[1:])
 	case "status":
-		return runAuthStatus(cfg, vault)
-	case "unlock":
-		return runAuthUnlockDaemon()
+		return runAuthStatus(cfg, store)
 	default:
 		fmt.Fprintf(os.Stderr, "hex auth: unknown subcommand %q\n", args[0])
 		return 2
 	}
 }
 
-func runAuthLogin(vault *auth.Vault, args []string) int {
+func runAuthLogin(store *auth.Store, args []string) int {
 	if len(args) != 1 {
 		fmt.Fprintln(os.Stderr, "usage: hex auth login <hyper|openai>")
 		return 2
 	}
 	provider_name := strings.ToLower(strings.TrimSpace(args[0]))
-	passphrase, err := promptSecret("Vault passphrase: ")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "hex auth login: %v\n", err)
-		return 1
-	}
-	defer clear(passphrase)
-
-	if err := vault.Unlock(passphrase); err != nil {
-		fmt.Fprintf(os.Stderr, "hex auth login: unlock vault: %v\n", err)
-		return 1
-	}
-
 	ctx := context.Background()
+
 	var sess auth.OAuthSession
+	var err error
 	switch provider_name {
 	case "hyper":
 		sess, err = auth.SignInHyper(
@@ -94,35 +86,24 @@ func runAuthLogin(vault *auth.Vault, args []string) int {
 		fmt.Fprintf(os.Stderr, "hex auth login: %v\n", err)
 		return 1
 	}
-	if err := vault.SetOAuth(provider_name, sess); err != nil {
+	if err := store.SetOAuth(provider_name, sess); err != nil {
 		fmt.Fprintf(os.Stderr, "hex auth login: %v\n", err)
 		return 1
 	}
-	if err := vault.Save(passphrase); err != nil {
-		fmt.Fprintf(os.Stderr, "hex auth login: save vault: %v\n", err)
+	if err := store.Save(); err != nil {
+		fmt.Fprintf(os.Stderr, "hex auth login: save auth store: %v\n", err)
 		return 1
 	}
-	fmt.Printf("signed in to %s and saved to encrypted vault\n", provider_name)
+	fmt.Printf("signed in to %s\n", provider_name)
 	return 0
 }
 
-func runAuthSet(vault *auth.Vault, args []string) int {
+func runAuthSet(store *auth.Store, args []string) int {
 	if len(args) != 1 {
 		fmt.Fprintln(os.Stderr, "usage: hex auth set <provider>")
 		return 2
 	}
 	provider_name := strings.TrimSpace(args[0])
-	passphrase, err := promptSecret("Vault passphrase: ")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "hex auth set: %v\n", err)
-		return 1
-	}
-	defer clear(passphrase)
-
-	if err := vault.Unlock(passphrase); err != nil {
-		fmt.Fprintf(os.Stderr, "hex auth set: unlock vault: %v\n", err)
-		return 1
-	}
 	secret, err := promptSecret(fmt.Sprintf("API key for %s: ", provider_name))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "hex auth set: %v\n", err)
@@ -130,52 +111,29 @@ func runAuthSet(vault *auth.Vault, args []string) int {
 	}
 	defer clear(secret)
 
-	if err := vault.Set(provider_name, string(secret)); err != nil {
+	if err := store.Set(provider_name, string(secret)); err != nil {
 		fmt.Fprintf(os.Stderr, "hex auth set: %v\n", err)
 		return 1
 	}
-	if err := vault.Save(passphrase); err != nil {
-		fmt.Fprintf(os.Stderr, "hex auth set: save vault: %v\n", err)
+	if err := store.Save(); err != nil {
+		fmt.Fprintf(os.Stderr, "hex auth set: save auth store: %v\n", err)
 		return 1
 	}
-	fmt.Printf("saved encrypted API key for %s\n", provider_name)
+	fmt.Printf("saved API key for %s\n", provider_name)
 	return 0
 }
 
-func runAuthStatus(cfg config.Config, vault *auth.Vault) int {
-	if vault.Exists() && term.IsTerminal(int(os.Stdin.Fd())) {
-		pass, err := promptSecret("Vault passphrase (Enter to skip): ")
-		if err == nil && len(pass) > 0 {
-			_ = vault.Unlock(pass)
-			clear(pass)
-		}
+func runAuthStatus(cfg config.Config, store *auth.Store) int {
+	names := make([]string, 0, len(cfg.Providers))
+	for name := range cfg.Providers {
+		names = append(names, name)
 	}
-	for name, prov := range cfg.Providers {
-		status := vault.Status(name, prov.APIKeyEnv, os.Getenv)
-		fmt.Printf("%-12s %-14s %s\n", name, status, prov.BaseURL)
+	sort.Strings(names)
+	for _, name := range names {
+		prov := cfg.Providers[name]
+		status := store.Status(name, prov.APIKeyEnv, os.Getenv)
+		fmt.Printf("%-12s %-10s %s\n", name, status, prov.BaseURL)
 	}
-	return 0
-}
-
-func runAuthUnlockDaemon() int {
-	data_dir, err := config.DataDir(os.Getenv)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "hex auth unlock: %v\n", err)
-		return 1
-	}
-	passphrase, err := promptSecret("Vault passphrase: ")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "hex auth unlock: %v\n", err)
-		return 1
-	}
-	defer clear(passphrase)
-
-	client := server.NewUnixClient(server.SocketPath(data_dir))
-	if err := client.UnlockAuth(context.Background(), string(passphrase)); err != nil {
-		fmt.Fprintf(os.Stderr, "hex auth unlock: %v\n", err)
-		return 1
-	}
-	fmt.Println("hex daemon auth vault unlocked in memory")
 	return 0
 }
 
