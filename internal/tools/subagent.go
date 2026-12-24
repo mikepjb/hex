@@ -1,0 +1,206 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+
+	"hex/internal/engine"
+	"hex/internal/provider"
+)
+
+const subagent_rounds_max uint32 = 32
+
+type SubagentRequest struct {
+	Label  string `json:"label"`
+	Task   string `json:"task"`
+	Access string `json:"access"`
+	Model  string `json:"model,omitempty"`
+}
+
+type SubagentResult struct {
+	Report  string
+	Mutated bool
+	Usage   provider.Usage
+}
+
+type SubagentRunner func(ctx context.Context, req SubagentRequest) (SubagentResult, error)
+
+func delegateSubagentSpec() provider.ToolSpec {
+	return provider.ToolSpec{
+		Name: "delegate_subagent",
+		Description: "Run an isolated subagent with read or write access " +
+			"and receive its concise report.",
+		Parameters: json.RawMessage(
+			`{"type":"object","properties":{"label":{"type":"string"},` +
+				`"task":{"type":"string"},"access":{"type":"string","enum":["read","write"]},` +
+				`"model":{"type":"string"}},"required":["label","task"]}`,
+		),
+	}
+}
+
+func (reg *Registry) execDelegateSubagent(
+	ctx context.Context,
+	raw_args string,
+) engine.ToolExecution {
+	reg.mu.RLock()
+	runner := reg.subagent_run
+	reg.mu.RUnlock()
+	if runner == nil {
+		return toolError("delegate_subagent", errors.New("subagent runner is not configured"))
+	}
+	var req SubagentRequest
+	if err := json.Unmarshal([]byte(raw_args), &req); err != nil {
+		return toolError("delegate_subagent", err)
+	}
+	req.Label = strings.TrimSpace(req.Label)
+	req.Task = strings.TrimSpace(req.Task)
+	req.Access = strings.TrimSpace(req.Access)
+	if req.Access == "" {
+		req.Access = "read"
+	}
+	if req.Label == "" || req.Task == "" {
+		return toolError("delegate_subagent", errors.New("label and task are required"))
+	}
+	if req.Access != "read" && req.Access != "write" {
+		return toolError("delegate_subagent", fmt.Errorf("invalid access %q", req.Access))
+	}
+
+	res, err := runner(ctx, req)
+	if err != nil {
+		return toolError("subagent "+req.Label, err)
+	}
+	usage_copy := res.Usage
+	return engine.ToolExecution{
+		Output:     res.Report,
+		Summary:    fmt.Sprintf("subagent %s (%s)", req.Label, req.Access),
+		Mutated:    res.Mutated,
+		UsageDelta: &usage_copy,
+	}
+}
+
+// SubagentExecutor exposes a restricted subset of tools plus `report` and
+// never exposes `delegate_subagent`, enforcing non-recursive delegation.
+type SubagentExecutor struct {
+	base    *Registry
+	allow   map[string]bool
+	mu      sync.Mutex
+	report  string
+	mutated bool
+}
+
+func NewSubagentExecutor(base *Registry, access string) *SubagentExecutor {
+	allow := map[string]bool{
+		"read":   true,
+		"glob":   true,
+		"grep":   true,
+		"report": true,
+	}
+	if access == "write" {
+		allow["write"] = true
+		allow["edit"] = true
+		allow["bash"] = true
+	}
+	return &SubagentExecutor{base: base, allow: allow}
+}
+
+func (sub *SubagentExecutor) Specs() []provider.ToolSpec {
+	var specs []provider.ToolSpec
+	for _, spec := range sub.base.Specs() {
+		if sub.allow[spec.Name] {
+			specs = append(specs, spec)
+		}
+	}
+	specs = append(specs, provider.ToolSpec{
+		Name:        "report",
+		Description: "Return the final concise result of this subagent task.",
+		Parameters: json.RawMessage(
+			`{"type":"object","properties":{"summary":{"type":"string"}},"required":["summary"]}`,
+		),
+	})
+	return specs
+}
+
+func (sub *SubagentExecutor) Execute(
+	ctx context.Context,
+	call provider.ToolCall,
+) engine.ToolExecution {
+	if !sub.allow[call.Name] {
+		err := fmt.Errorf("tool %q is not permitted for this subagent", call.Name)
+		return toolError(call.Name, err)
+	}
+	if call.Name == "report" {
+		var args struct {
+			Summary string `json:"summary"`
+		}
+		if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil {
+			return toolError("report", err)
+		}
+		sub.mu.Lock()
+		sub.report = strings.TrimSpace(args.Summary)
+		sub.mu.Unlock()
+		return engine.ToolExecution{Output: "report recorded", Summary: "report"}
+	}
+	res := sub.base.Execute(ctx, call)
+	if res.Mutated {
+		sub.mu.Lock()
+		sub.mutated = true
+		sub.mu.Unlock()
+	}
+	return res
+}
+
+func (sub *SubagentExecutor) Report() (string, bool) {
+	sub.mu.Lock()
+	defer sub.mu.Unlock()
+	return sub.report, sub.mutated
+}
+
+func RunSubagent(
+	ctx context.Context,
+	base_tools *Registry,
+	client provider.Client,
+	provider_name string,
+	model_name string,
+	system_prompt string,
+	work_dir string,
+	req SubagentRequest,
+) (SubagentResult, error) {
+	sub_tools := NewSubagentExecutor(base_tools, req.Access)
+	sub_engine := engine.New(engine.Options{
+		ProviderName:  provider_name,
+		ModelName:     model_name,
+		SystemPrompt:  system_prompt,
+		WorkDir:       work_dir,
+		Client:        client,
+		Tools:         sub_tools,
+		ToolRoundsMax: subagent_rounds_max,
+	})
+	if err := sub_engine.SendPrompt(ctx, req.Task); err != nil {
+		return SubagentResult{}, err
+	}
+	snap := sub_engine.Snapshot()
+	report_text, mutated := sub_tools.Report()
+	if report_text == "" {
+		for idx := len(snap.Session.Entries) - 1; idx >= 0; idx-- {
+			entry := snap.Session.Entries[idx]
+			if entry.Kind == engine.EntryAssistant && strings.TrimSpace(entry.Content) != "" {
+				report_text = entry.Content
+				break
+			}
+		}
+	}
+	return SubagentResult{
+		Report:  report_text,
+		Mutated: mutated,
+		Usage: provider.Usage{
+			InputTokens:  snap.Session.Usage.TotalInputTokens,
+			OutputTokens: snap.Session.Usage.TotalOutputTokens,
+			TotalTokens:  snap.Session.Usage.ContextTokens,
+			CostUSD:      snap.Session.Usage.CostUSD,
+		},
+	}, nil
+}

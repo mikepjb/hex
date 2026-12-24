@@ -132,12 +132,17 @@ internal/prompt/         AGENTS.md loading, orchestrator & subagent system promp
   run diff-scoped checks (including `diff-additions-max`) and inject feedback
   directly into the next turn before returning to the user.
 
-### Step 7 — Orchestration, Subagents & Prompting
+### Step 7 — Profiles, Orchestration, Subagents & Prompting
+- Add named profiles (`default_profile`, `profiles.<name>` with `providers`,
+  optional `models`, single `orchestrator`, and single `subagent`) selectable
+  via `hex --profile <name>` and `hex serve --profile <name>`. Session model
+  switches remain session-local and never mutate config/profile defaults.
 - Load `~/.config/hex/AGENTS.md` and project `AGENTS.md` (deduplicated) along
   with lean orchestrator and subagent system prompts.
-- Implement `delegate_subagent` and `report` tools with model tier routing from
-  config precedence.
-- Sync the `todo` tool with the sidebar so humans can track or pick up tasks.
+- Implement `delegate_subagent` and `report` tools (no recursion; subagent
+  uses profile's `subagent` model and rolls usage into the parent session).
+- Sync `todo` items directly on `Session` and render them in the `Ctrl+O`
+  sidebar with manual status toggling.
 
 ### Step 8 — TUI Usability Polish
 - Clipboard copy for messages/code blocks and drag-to-highlight selection.
@@ -146,7 +151,8 @@ internal/prompt/         AGENTS.md loading, orchestrator & subagent system promp
 
 ### Step 9 — Background Scheduler (Daemon + CLI + Chat Tools)
 - Add directory-scoped scheduled sessions to `hex serve` (using in-memory
-  unlocked credentials).
+  unlocked credentials); each job defaults to the server's active profile
+  unless overridden on the job definition itself.
 - Expose both CLI (`hex schedule list|add|remove|run`) and chat tools
   (`schedule_create`, `schedule_list`, `schedule_delete`).
 

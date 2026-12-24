@@ -456,6 +456,27 @@ func (app *App) renderSidebar(snap engine.StateSnapshot, width int, height int) 
 		fgText(app.palette.Muted, "Model"),
 		fgText(app.palette.Accent, truncatePlain(snap.Session.Model, inner)),
 	}
+	if snap.Session.Profile != "" {
+		items = append(items,
+			"",
+			fgText(app.palette.Muted, "Profile"),
+			fgText(app.palette.Text, truncatePlain(snap.Session.Profile, inner)),
+		)
+	}
+	if len(snap.Session.Todos) > 0 {
+		items = append(items, "", fgText(app.palette.Muted, "Tasks"))
+		for _, todo := range snap.Session.Todos {
+			marker := fgText(app.palette.Dim, "[ ] ")
+			switch todo.Status {
+			case "done", "completed":
+				marker = fgText(app.palette.Success, "[✓] ")
+			case "in_progress":
+				marker = fgText(app.palette.AccentBright, "[●] ")
+			}
+			line := marker + fgText(app.palette.Text, truncatePlain(todo.Content, max(4, inner-4)))
+			items = append(items, line)
+		}
+	}
 	rows := make([]string, height)
 	for row := range height {
 		text := ""

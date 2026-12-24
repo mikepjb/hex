@@ -46,15 +46,23 @@ type SessionUsage struct {
 	CostUSD           float64 `json:"cost_usd"`
 }
 
+type TodoItem struct {
+	ID      string `json:"id"`
+	Content string `json:"content"`
+	Status  string `json:"status"`
+}
+
 type Session struct {
 	ID        string       `json:"id"`
 	Title     string       `json:"title"`
+	Profile   string       `json:"profile,omitempty"`
 	Provider  string       `json:"provider"`
 	Model     string       `json:"model"`
 	WorkDir   string       `json:"work_dir"`
 	CreatedAt time.Time    `json:"created_at"`
 	UpdatedAt time.Time    `json:"updated_at"`
 	Entries   []Entry      `json:"entries"`
+	Todos     []TodoItem   `json:"todos,omitempty"`
 	Usage     SessionUsage `json:"usage"`
 }
 
@@ -116,6 +124,9 @@ type Command struct {
 	Prompt    string       `json:"prompt,omitempty"`
 	SessionID string       `json:"session_id,omitempty"`
 	Modal     string       `json:"modal,omitempty"`
+	Provider  string       `json:"provider,omitempty"`
+	Model     string       `json:"model,omitempty"`
+	TodoID    string       `json:"todo_id,omitempty"`
 	Layout    *LayoutFrame `json:"layout,omitempty"`
 }
 
@@ -127,11 +138,12 @@ type CommandResult struct {
 }
 
 type ToolExecution struct {
-	Output  string
-	Summary string
-	Diff    string
-	Mutated bool
-	IsError bool
+	Output     string
+	Summary    string
+	Diff       string
+	Mutated    bool
+	IsError    bool
+	UsageDelta *provider.Usage
 }
 
 type ToolExecutor interface {

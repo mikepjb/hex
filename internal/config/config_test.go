@@ -131,3 +131,57 @@ func TestModelCachePersistAndRefreshAsync(t *testing.T) {
 		t.Fatalf("expected [luna sol], got %v", got)
 	}
 }
+
+func TestProfilesRestrictProvidersModelsAndRoles(t *testing.T) {
+	yaml_text := `
+default_profile: personal
+profiles:
+  personal:
+    providers: [hyper, openai, google]
+    orchestrator: hyper/claude-sonnet-4
+    subagent: openai/luna
+  work:
+    providers: [google, openai]
+    models: [google/gemini-neon, openai/sol, openai/luna]
+    orchestrator: google/gemini-neon
+    subagent: openai/luna
+providers:
+  hyper:
+    base_url: https://hyper.charm.land/v1
+    allowed_hosts: [mikepjb-laptop]
+  openai:
+    base_url: https://api.openai.com/v1
+    protocol: openai-responses
+  google:
+    base_url: https://generativelanguage.googleapis.com/v1beta/openai
+`
+	cfg_path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(cfg_path, []byte(yaml_text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(cfg_path)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+
+	work, err := cfg.ResolveProfile("work", "work-mac")
+	if err != nil {
+		t.Fatalf("ResolveProfile work failed: %v", err)
+	}
+	if work.Orchestrator.Model != "gemini-neon" || work.Subagent.Model != "luna" {
+		t.Fatalf("unexpected work profile models: %+v", work)
+	}
+	// Switching to openai/sol is allowed in work profile, hyper is rejected.
+	sol := ModelChoice{Provider: "openai", Model: "sol"}
+	if err := work.AllowChoice(sol, cfg, "work-mac"); err != nil {
+		t.Fatalf("expected openai/sol allowed: %v", err)
+	}
+	hyper := ModelChoice{Provider: "hyper", Model: "claude-sonnet-4"}
+	if err := work.AllowChoice(hyper, cfg, "mikepjb-laptop"); err == nil {
+		t.Fatal("expected hyper rejected in work profile")
+	}
+	// Personal profile using hyper is rejected on a disallowed host.
+	if _, err := cfg.ResolveProfile("", "work-mac"); err == nil {
+		t.Fatal("expected personal profile rejected on work-mac due to hyper allowed_hosts")
+	}
+}

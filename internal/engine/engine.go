@@ -12,12 +12,16 @@ import (
 	"hex/internal/provider"
 )
 
+type ModelSwitcherFunc func(provider_name string, model_name string) (provider.Client, error)
+
 type Options struct {
+	ProfileName      string
 	ProviderName     string
 	ModelName        string
 	SystemPrompt     string
 	WorkDir          string
 	Client           provider.Client
+	ModelSwitcher    ModelSwitcherFunc
 	Tools            ToolExecutor
 	Verifier         VerifierFunc
 	Store            *SessionStore
@@ -28,6 +32,7 @@ type Options struct {
 type Engine struct {
 	mu              sync.RWMutex
 	client          provider.Client
+	model_switcher  ModelSwitcherFunc
 	tools           ToolExecutor
 	verifier        VerifierFunc
 	store           *SessionStore
@@ -63,6 +68,7 @@ func New(options Options) *Engine {
 	now := time.Now().UTC()
 	return &Engine{
 		client:          options.Client,
+		model_switcher:  options.ModelSwitcher,
 		tools:           options.Tools,
 		verifier:        options.Verifier,
 		store:           options.Store,
@@ -73,6 +79,7 @@ func New(options Options) *Engine {
 		session: Session{
 			ID:        NewSessionID(),
 			Title:     "New session",
+			Profile:   options.ProfileName,
 			Provider:  options.ProviderName,
 			Model:     options.ModelName,
 			WorkDir:   options.WorkDir,
@@ -114,6 +121,7 @@ func (eng *Engine) Snapshot() StateSnapshot {
 func (eng *Engine) snapshotLocked() StateSnapshot {
 	session_copy := eng.session
 	session_copy.Entries = slices.Clone(eng.session.Entries)
+	session_copy.Todos = slices.Clone(eng.session.Todos)
 
 	var layout_copy *LayoutFrame
 	if eng.layout != nil {
@@ -163,32 +171,86 @@ func (eng *Engine) SetLayoutFrame(frame LayoutFrame) {
 	eng.mu.Unlock()
 }
 
+func (eng *Engine) SetTodos(items []TodoItem) {
+	eng.mu.Lock()
+	eng.session.Todos = slices.Clone(items)
+	eng.session.UpdatedAt = time.Now().UTC()
+	eng.notifyLocked("todos")
+	eng.mu.Unlock()
+	eng.persistSession()
+}
+
+func (eng *Engine) ToggleTodo(todo_id string) error {
+	eng.mu.Lock()
+	found := false
+	for idx := range eng.session.Todos {
+		if eng.session.Todos[idx].ID == todo_id {
+			found = true
+			if eng.session.Todos[idx].Status == "done" {
+				eng.session.Todos[idx].Status = "pending"
+			} else {
+				eng.session.Todos[idx].Status = "done"
+			}
+			break
+		}
+	}
+	if !found {
+		eng.mu.Unlock()
+		return fmt.Errorf("todo %q not found", todo_id)
+	}
+	eng.session.UpdatedAt = time.Now().UTC()
+	eng.notifyLocked("todos")
+	eng.mu.Unlock()
+	eng.persistSession()
+	return nil
+}
+
+// SwitchModel updates only the active session's model and provider client
+// without mutating config or profile defaults.
+func (eng *Engine) SwitchModel(provider_name string, model_name string) error {
+	eng.mu.Lock()
+	if eng.streaming {
+		eng.mu.Unlock()
+		return errors.New("cannot switch model while streaming")
+	}
+	switcher := eng.model_switcher
+	eng.mu.Unlock()
+
+	if switcher == nil {
+		return errors.New("model switching is not configured")
+	}
+	new_client, err := switcher(provider_name, model_name)
+	if err != nil {
+		return err
+	}
+	window := provider.LookupModelInfo(model_name).ContextWindow
+	if window == 0 {
+		window = context_tokens_default
+	}
+
+	eng.mu.Lock()
+	eng.client = new_client
+	eng.session.Provider = provider_name
+	eng.session.Model = model_name
+	eng.session.Usage.ContextWindow = window
+	eng.session.UpdatedAt = time.Now().UTC()
+	eng.notifyLocked("model")
+	eng.mu.Unlock()
+	eng.persistSession()
+	return nil
+}
+
 func (eng *Engine) DispatchCommand(ctx context.Context, cmd Command) (CommandResult, error) {
 	switch cmd.Action {
 	case "send_prompt":
-		if err := eng.SendPrompt(ctx, cmd.Prompt); err != nil {
-			return CommandResult{OK: false, Message: err.Error()}, err
-		}
-		snap := eng.Snapshot()
-		return CommandResult{OK: true, State: &snap}, nil
+		return eng.resultWithState(eng.SendPrompt(ctx, cmd.Prompt))
 	case "cancel":
 		eng.Cancel()
-		snap := eng.Snapshot()
-		return CommandResult{OK: true, State: &snap}, nil
+		return eng.resultWithState(nil)
 	case "close_modal":
-		eng.mu.Lock()
-		eng.active_modal = ""
-		eng.notifyLocked("modal")
-		snap := eng.snapshotLocked()
-		eng.mu.Unlock()
-		return CommandResult{OK: true, State: &snap}, nil
+		return eng.cmdSetModal("")
 	case "open_modal":
-		eng.mu.Lock()
-		eng.active_modal = strings.TrimSpace(cmd.Modal)
-		eng.notifyLocked("modal")
-		snap := eng.snapshotLocked()
-		eng.mu.Unlock()
-		return CommandResult{OK: true, State: &snap}, nil
+		return eng.cmdSetModal(strings.TrimSpace(cmd.Modal))
 	case "toggle_sidebar":
 		eng.mu.Lock()
 		eng.sidebar_open = !eng.sidebar_open
@@ -198,12 +260,14 @@ func (eng *Engine) DispatchCommand(ctx context.Context, cmd Command) (CommandRes
 		return CommandResult{OK: true, State: &snap}, nil
 	case "set_layout_frame":
 		if cmd.Layout == nil {
-			err := errors.New("missing layout")
-			return CommandResult{OK: false, Message: err.Error()}, err
+			return eng.resultWithState(errors.New("missing layout"))
 		}
 		eng.SetLayoutFrame(*cmd.Layout)
-		snap := eng.Snapshot()
-		return CommandResult{OK: true, State: &snap}, nil
+		return eng.resultWithState(nil)
+	case "switch_model":
+		return eng.resultWithState(eng.SwitchModel(cmd.Provider, cmd.Model))
+	case "toggle_todo":
+		return eng.resultWithState(eng.ToggleTodo(cmd.TodoID))
 	case "new_session":
 		return eng.cmdNewSession()
 	case "load_session":
@@ -211,9 +275,25 @@ func (eng *Engine) DispatchCommand(ctx context.Context, cmd Command) (CommandRes
 	case "list_sessions":
 		return eng.cmdListSessions()
 	default:
-		err := fmt.Errorf("unknown command action %q", cmd.Action)
+		return eng.resultWithState(fmt.Errorf("unknown command action %q", cmd.Action))
+	}
+}
+
+func (eng *Engine) resultWithState(err error) (CommandResult, error) {
+	if err != nil {
 		return CommandResult{OK: false, Message: err.Error()}, err
 	}
+	snap := eng.Snapshot()
+	return CommandResult{OK: true, State: &snap}, nil
+}
+
+func (eng *Engine) cmdSetModal(modal string) (CommandResult, error) {
+	eng.mu.Lock()
+	eng.active_modal = modal
+	eng.notifyLocked("modal")
+	snap := eng.snapshotLocked()
+	eng.mu.Unlock()
+	return CommandResult{OK: true, State: &snap}, nil
 }
 
 func (eng *Engine) cmdNewSession() (CommandResult, error) {
@@ -227,6 +307,7 @@ func (eng *Engine) cmdNewSession() (CommandResult, error) {
 	eng.session = Session{
 		ID:        NewSessionID(),
 		Title:     "New session",
+		Profile:   eng.session.Profile,
 		Provider:  eng.session.Provider,
 		Model:     eng.session.Model,
 		WorkDir:   eng.session.WorkDir,
@@ -455,6 +536,11 @@ func (eng *Engine) executeToolCalls(ctx context.Context, calls []provider.ToolCa
 				eng.active_tools[idx].Summary = summary
 				eng.active_tools[idx].Diff = exec_res.Diff
 			}
+		}
+		if exec_res.UsageDelta != nil {
+			eng.session.Usage.TotalInputTokens += exec_res.UsageDelta.InputTokens
+			eng.session.Usage.TotalOutputTokens += exec_res.UsageDelta.OutputTokens
+			eng.session.Usage.CostUSD += exec_res.UsageDelta.CostUSD
 		}
 		eng.appendEntryLocked(Entry{
 			Kind:       EntryTool,

@@ -81,6 +81,8 @@ func (choice *ModelChoice) UnmarshalYAML(node *yaml.Node) error {
 }
 
 type Config struct {
+	DefaultProfile   string              `yaml:"default_profile,omitempty"`
+	Profiles         map[string]Profile  `yaml:"profiles,omitempty"`
 	Models           []ModelChoice       `yaml:"models,omitempty"`
 	SmallModels      []ModelChoice       `yaml:"small_models,omitempty"`
 	ToolRoundsMax    uint32              `yaml:"tool_rounds_max,omitempty"`
@@ -202,7 +204,7 @@ func applyDefaults(cfg *Config) {
 	if len(cfg.Providers) == 0 {
 		cfg.Providers = defaults.Providers
 	}
-	if len(cfg.Models) == 0 {
+	if len(cfg.Models) == 0 && len(cfg.Profiles) == 0 {
 		cfg.Models = defaults.Models
 	}
 }
@@ -228,7 +230,10 @@ func (cfg Config) Validate() error {
 	if err := validateChoices("models", cfg.Models, cfg.Providers); err != nil {
 		return err
 	}
-	return validateChoices("small_models", cfg.SmallModels, cfg.Providers)
+	if err := validateChoices("small_models", cfg.SmallModels, cfg.Providers); err != nil {
+		return err
+	}
+	return cfg.validateProfiles()
 }
 
 func validateProvider(name string, provider Provider) error {
