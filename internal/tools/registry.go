@@ -11,6 +11,7 @@ import (
 	"hex/internal/engine"
 	"hex/internal/provider"
 	"hex/internal/sandbox"
+	"hex/internal/schedule"
 )
 
 const (
@@ -32,6 +33,7 @@ type Registry struct {
 	todos        []engine.TodoItem
 	on_todos     func([]engine.TodoItem)
 	subagent_run SubagentRunner
+	schedules    *schedule.Store
 }
 
 func NewRegistry(work_dir string, hex_exe string) (*Registry, error) {
@@ -57,6 +59,18 @@ func (reg *Registry) SetSubagentRunner(runner SubagentRunner) {
 	reg.mu.Unlock()
 }
 
+func (reg *Registry) SetScheduleStore(store *schedule.Store) {
+	reg.mu.Lock()
+	reg.schedules = store
+	reg.mu.Unlock()
+}
+
+func (reg *Registry) scheduleStore() *schedule.Store {
+	reg.mu.RLock()
+	defer reg.mu.RUnlock()
+	return reg.schedules
+}
+
 func (reg *Registry) Todos() []engine.TodoItem {
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()
@@ -67,9 +81,13 @@ func (reg *Registry) Specs() []provider.ToolSpec {
 	specs := coreToolSpecs()
 	reg.mu.RLock()
 	has_subagent := reg.subagent_run != nil
+	has_schedules := reg.schedules != nil
 	reg.mu.RUnlock()
 	if has_subagent {
 		specs = append(specs, delegateSubagentSpec())
+	}
+	if has_schedules {
+		specs = append(specs, scheduleToolSpecs()...)
 	}
 	return specs
 }
@@ -159,6 +177,12 @@ func (reg *Registry) Execute(ctx context.Context, call provider.ToolCall) engine
 		return reg.execTodo(call.Arguments)
 	case "delegate_subagent":
 		return reg.execDelegateSubagent(ctx, call.Arguments)
+	case "schedule_create":
+		return reg.execScheduleCreate(call.Arguments)
+	case "schedule_list":
+		return reg.execScheduleList()
+	case "schedule_delete":
+		return reg.execScheduleDelete(call.Arguments)
 	default:
 		return toolError(call.Name, fmt.Errorf("unknown tool %q", call.Name))
 	}

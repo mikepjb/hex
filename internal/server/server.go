@@ -16,6 +16,7 @@ import (
 
 	"hex/internal/auth"
 	"hex/internal/engine"
+	"hex/internal/schedule"
 )
 
 const (
@@ -37,6 +38,8 @@ type HealthResponse struct {
 type Server struct {
 	engine          *engine.Engine
 	vault           *auth.Vault
+	schedules       *schedule.Store
+	scheduler       *schedule.Scheduler
 	default_profile string
 	mux             *http.ServeMux
 }
@@ -53,7 +56,16 @@ func New(eng *engine.Engine, vault *auth.Vault) *Server {
 	srv.mux.HandleFunc("POST /command", srv.handleCommand)
 	srv.mux.HandleFunc("POST /auth/unlock", srv.handleAuthUnlock)
 	srv.mux.HandleFunc("POST /auth/lock", srv.handleAuthLock)
+	srv.mux.HandleFunc("GET /schedules", srv.handleScheduleList)
+	srv.mux.HandleFunc("POST /schedules", srv.handleScheduleAdd)
+	srv.mux.HandleFunc("DELETE /schedules/{id}", srv.handleScheduleDelete)
+	srv.mux.HandleFunc("POST /schedules/{id}/run", srv.handleScheduleRun)
 	return srv
+}
+
+func (srv *Server) SetScheduler(store *schedule.Store, sched *schedule.Scheduler) {
+	srv.schedules = store
+	srv.scheduler = sched
 }
 
 func (srv *Server) Handler() http.Handler {
@@ -180,6 +192,65 @@ func (srv *Server) handleAuthLock(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "auth_unlocked": false})
 }
 
+func (srv *Server) handleScheduleList(w http.ResponseWriter, _ *http.Request) {
+	if srv.schedules == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"jobs": []schedule.Job{}})
+		return
+	}
+	_ = srv.schedules.Reload()
+	writeJSON(w, http.StatusOK, map[string]any{"jobs": srv.schedules.List()})
+}
+
+func (srv *Server) handleScheduleAdd(w http.ResponseWriter, r *http.Request) {
+	if srv.schedules == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"ok": false, "message": "scheduler unavailable",
+		})
+		return
+	}
+	var job schedule.Job
+	if err := decodeBoundedJSON(r.Body, &job); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "message": err.Error()})
+		return
+	}
+	created, err := srv.schedules.Add(job)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": created})
+}
+
+func (srv *Server) handleScheduleDelete(w http.ResponseWriter, r *http.Request) {
+	if srv.schedules == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"ok": false, "message": "scheduler unavailable",
+		})
+		return
+	}
+	id := r.PathValue("id")
+	if err := srv.schedules.Delete(id); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (srv *Server) handleScheduleRun(w http.ResponseWriter, r *http.Request) {
+	if srv.scheduler == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"ok": false, "message": "scheduler unavailable",
+		})
+		return
+	}
+	summary, err := srv.scheduler.RunNow(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "summary": summary})
+}
+
 func validateLoopbackAddr(addr string) error {
 	host, _, err := net.SplitHostPort(strings.TrimSpace(addr))
 	if err != nil {
@@ -268,6 +339,22 @@ func (client *Client) SendCommand(
 	var result engine.CommandResult
 	err := client.doJSON(ctx, http.MethodPost, "/command", cmd, &result)
 	return result, err
+}
+
+func (client *Client) RunSchedule(ctx context.Context, id string) (string, error) {
+	var out struct {
+		OK      bool   `json:"ok"`
+		Summary string `json:"summary"`
+		Message string `json:"message"`
+	}
+	err := client.doJSON(ctx, http.MethodPost, "/schedules/"+id+"/run", nil, &out)
+	if err != nil {
+		return "", err
+	}
+	if !out.OK {
+		return "", errors.New(out.Message)
+	}
+	return out.Summary, nil
 }
 
 func (client *Client) UnlockAuth(ctx context.Context, passphrase string) error {

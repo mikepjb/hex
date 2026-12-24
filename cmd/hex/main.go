@@ -16,6 +16,7 @@ import (
 	"hex/internal/prompt"
 	"hex/internal/provider"
 	"hex/internal/sandbox"
+	"hex/internal/schedule"
 	"hex/internal/server"
 	"hex/internal/tools"
 	"hex/internal/tui"
@@ -33,6 +34,8 @@ func run(args []string) int {
 	switch args[0] {
 	case "serve":
 		return runServe(args[1:])
+	case "schedule":
+		return runSchedule(args[1:])
 	case "__verify":
 		return runVerify()
 	case "__sandbox":
@@ -157,6 +160,16 @@ func runServeForeground(data_dir string, listen string, profile string) int {
 	defer stop()
 
 	srv := server.New(eng, vault)
+	if sched_store, sched_err := schedule.OpenStore(data_dir); sched_err == nil {
+		default_profile := eng.Snapshot().Session.Profile
+		sched := schedule.NewScheduler(
+			sched_store,
+			default_profile,
+			makeJobExecutor(data_dir, vault),
+		)
+		srv.SetScheduler(sched_store, sched)
+		go sched.Start(ctx)
+	}
 	if listen != "" {
 		go func() {
 			if tcp_err := srv.ServeTCP(ctx, listen); tcp_err != nil {
@@ -175,6 +188,16 @@ func buildRuntime(
 	data_dir string,
 	profile_name string,
 ) (*engine.Engine, *auth.Vault, string, error) {
+	work_dir, _ := os.Getwd()
+	return buildRuntimeWithVault(data_dir, profile_name, work_dir, nil)
+}
+
+func buildRuntimeWithVault(
+	data_dir string,
+	profile_name string,
+	work_dir string,
+	vault *auth.Vault,
+) (*engine.Engine, *auth.Vault, string, error) {
 	cfg_path, err := config.Path(os.Getenv)
 	if err != nil {
 		return nil, nil, "", err
@@ -183,9 +206,10 @@ func buildRuntime(
 	if err != nil {
 		return nil, nil, "", err
 	}
-	vault := auth.NewVault(auth.Path(cfg_path, os.Getenv))
+	if vault == nil {
+		vault = auth.NewVault(auth.Path(cfg_path, os.Getenv))
+	}
 	hostname, _ := os.Hostname()
-	work_dir, _ := os.Getwd()
 
 	resolved_profile, err := cfg.ResolveProfile(profile_name, hostname)
 	if err != nil {
@@ -200,6 +224,9 @@ func buildRuntime(
 	registry, err := tools.NewRegistry(work_dir, executable)
 	if err != nil {
 		return nil, nil, "", err
+	}
+	if sched_store, sched_err := schedule.OpenStore(data_dir); sched_err == nil {
+		registry.SetScheduleStore(sched_store)
 	}
 
 	prompt_opts := prompt.Options{

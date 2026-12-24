@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"hex/internal/provider"
+	"hex/internal/schedule"
 )
 
 func TestFileToolsReadWriteEditAndDiff(t *testing.T) {
@@ -96,5 +97,43 @@ func TestSearchBashAndTodoTools(t *testing.T) {
 	})
 	if todo_res.IsError || len(reg.Todos()) != 1 || reg.Todos()[0].Content != "build step 6" {
 		t.Fatalf("unexpected todo result: %+v, items=%+v", todo_res, reg.Todos())
+	}
+}
+
+func TestScheduleChatTools(t *testing.T) {
+	work_dir := t.TempDir()
+	reg, err := NewRegistry(work_dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := schedule.OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg.SetScheduleStore(store)
+
+	create_res := reg.Execute(context.Background(), provider.ToolCall{
+		Name:      "schedule_create",
+		Arguments: `{"name":"scan","prompt":"check issues","every":"30m"}`,
+	})
+	if create_res.IsError || !strings.Contains(create_res.Output, "scan") {
+		t.Fatalf("unexpected schedule_create result: %+v", create_res)
+	}
+
+	list_res := reg.Execute(context.Background(), provider.ToolCall{
+		Name:      "schedule_list",
+		Arguments: `{}`,
+	})
+	if list_res.IsError || !strings.Contains(list_res.Output, "check issues") {
+		t.Fatalf("unexpected schedule_list result: %+v", list_res)
+	}
+
+	job_id := store.List()[0].ID
+	del_res := reg.Execute(context.Background(), provider.ToolCall{
+		Name:      "schedule_delete",
+		Arguments: `{"id":"` + job_id + `"}`,
+	})
+	if del_res.IsError || len(store.List()) != 0 {
+		t.Fatalf("unexpected schedule_delete result: %+v", del_res)
 	}
 }
