@@ -1,0 +1,147 @@
+package engine
+
+import (
+	"context"
+	"time"
+
+	"hex/internal/provider"
+	"hex/internal/verify"
+)
+
+const (
+	session_file_bytes_max int64  = 16 << 20
+	verify_rounds_max      uint32 = 3
+	tool_rounds_default    uint32 = 64
+	context_tokens_default uint64 = 128_000
+	subscriber_buffer_cap  uint32 = 64
+)
+
+type EntryKind string
+
+const (
+	EntryUser      EntryKind = "user"
+	EntryAssistant EntryKind = "assistant"
+	EntryTool      EntryKind = "tool"
+	EntryVerify    EntryKind = "verify"
+)
+
+type Entry struct {
+	Kind       EntryKind           `json:"kind"`
+	Content    string              `json:"content,omitempty"`
+	Thinking   string              `json:"thinking,omitempty"`
+	ToolCalls  []provider.ToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string              `json:"tool_call_id,omitempty"`
+	ToolName   string              `json:"tool_name,omitempty"`
+	Summary    string              `json:"summary,omitempty"`
+	Diff       string              `json:"diff,omitempty"`
+	IsError    bool                `json:"is_error,omitempty"`
+	Timestamp  time.Time           `json:"timestamp"`
+}
+
+type SessionUsage struct {
+	ContextTokens     uint64  `json:"context_tokens"`
+	ContextWindow     uint64  `json:"context_window"`
+	TotalInputTokens  uint64  `json:"total_input_tokens"`
+	TotalOutputTokens uint64  `json:"total_output_tokens"`
+	CostUSD           float64 `json:"cost_usd"`
+}
+
+type Session struct {
+	ID        string       `json:"id"`
+	Title     string       `json:"title"`
+	Provider  string       `json:"provider"`
+	Model     string       `json:"model"`
+	WorkDir   string       `json:"work_dir"`
+	CreatedAt time.Time    `json:"created_at"`
+	UpdatedAt time.Time    `json:"updated_at"`
+	Entries   []Entry      `json:"entries"`
+	Usage     SessionUsage `json:"usage"`
+}
+
+type SessionMeta struct {
+	ID        string    `json:"id"`
+	Title     string    `json:"title"`
+	Provider  string    `json:"provider"`
+	Model     string    `json:"model"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Entries   uint32    `json:"entries"`
+}
+
+type ToolStatus string
+
+const (
+	ToolRunning ToolStatus = "running"
+	ToolDone    ToolStatus = "done"
+	ToolFailed  ToolStatus = "failed"
+)
+
+type ToolActivity struct {
+	ID      string     `json:"id"`
+	Name    string     `json:"name"`
+	Summary string     `json:"summary"`
+	Preview string     `json:"preview,omitempty"`
+	Diff    string     `json:"diff,omitempty"`
+	Status  ToolStatus `json:"status"`
+}
+
+type LayoutRect struct {
+	Name   string `json:"name"`
+	X      uint32 `json:"x"`
+	Y      uint32 `json:"y"`
+	Width  uint32 `json:"width"`
+	Height uint32 `json:"height"`
+}
+
+type LayoutFrame struct {
+	Sequence uint64       `json:"sequence"`
+	Width    uint32       `json:"width"`
+	Height   uint32       `json:"height"`
+	Rects    []LayoutRect `json:"rects"`
+}
+
+type StateSnapshot struct {
+	Session      Session        `json:"session"`
+	Streaming    bool           `json:"streaming"`
+	LiveThinking string         `json:"live_thinking,omitempty"`
+	LiveContent  string         `json:"live_content,omitempty"`
+	ActiveTools  []ToolActivity `json:"active_tools,omitempty"`
+	ActiveModal  string         `json:"active_modal,omitempty"`
+	SidebarOpen  bool           `json:"sidebar_open"`
+	LastError    string         `json:"last_error,omitempty"`
+	Layout       *LayoutFrame   `json:"layout,omitempty"`
+}
+
+type Command struct {
+	Action    string       `json:"action"`
+	Prompt    string       `json:"prompt,omitempty"`
+	SessionID string       `json:"session_id,omitempty"`
+	Modal     string       `json:"modal,omitempty"`
+	Layout    *LayoutFrame `json:"layout,omitempty"`
+}
+
+type CommandResult struct {
+	OK       bool           `json:"ok"`
+	Message  string         `json:"message,omitempty"`
+	Sessions []SessionMeta  `json:"sessions,omitempty"`
+	State    *StateSnapshot `json:"state,omitempty"`
+}
+
+type ToolExecution struct {
+	Output  string
+	Summary string
+	Diff    string
+	Mutated bool
+	IsError bool
+}
+
+type ToolExecutor interface {
+	Specs() []provider.ToolSpec
+	Execute(ctx context.Context, call provider.ToolCall) ToolExecution
+}
+
+type VerifierFunc func(ctx context.Context, work_dir string) (verify.Report, error)
+
+type Update struct {
+	Kind  string        `json:"kind"`
+	State StateSnapshot `json:"state"`
+}

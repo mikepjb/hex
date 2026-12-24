@@ -1,0 +1,562 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"hex/internal/provider"
+)
+
+type Options struct {
+	ProviderName     string
+	ModelName        string
+	SystemPrompt     string
+	WorkDir          string
+	Client           provider.Client
+	Tools            ToolExecutor
+	Verifier         VerifierFunc
+	Store            *SessionStore
+	ContextTokensMax uint64
+	ToolRoundsMax    uint32
+}
+
+type Engine struct {
+	mu              sync.RWMutex
+	client          provider.Client
+	tools           ToolExecutor
+	verifier        VerifierFunc
+	store           *SessionStore
+	system_prompt   string
+	context_max     uint64
+	tool_rounds_max uint32
+	session         Session
+	streaming       bool
+	live_thinking   string
+	live_content    string
+	active_tools    []ToolActivity
+	active_modal    string
+	sidebar_open    bool
+	last_error      string
+	layout          *LayoutFrame
+	cancel_turn     context.CancelFunc
+	subscribers     map[uint64]chan Update
+	next_sub_id     uint64
+}
+
+func New(options Options) *Engine {
+	context_max := options.ContextTokensMax
+	if context_max == 0 {
+		context_max = provider.LookupModelInfo(options.ModelName).ContextWindow
+		if context_max == 0 {
+			context_max = context_tokens_default
+		}
+	}
+	tool_rounds := options.ToolRoundsMax
+	if tool_rounds == 0 {
+		tool_rounds = tool_rounds_default
+	}
+	now := time.Now().UTC()
+	return &Engine{
+		client:          options.Client,
+		tools:           options.Tools,
+		verifier:        options.Verifier,
+		store:           options.Store,
+		system_prompt:   options.SystemPrompt,
+		context_max:     context_max,
+		tool_rounds_max: tool_rounds,
+		subscribers:     make(map[uint64]chan Update),
+		session: Session{
+			ID:        NewSessionID(),
+			Title:     "New session",
+			Provider:  options.ProviderName,
+			Model:     options.ModelName,
+			WorkDir:   options.WorkDir,
+			CreatedAt: now,
+			UpdatedAt: now,
+			Usage: SessionUsage{
+				ContextWindow: context_max,
+			},
+		},
+	}
+}
+
+func (eng *Engine) Subscribe() (<-chan Update, func()) {
+	eng.mu.Lock()
+	defer eng.mu.Unlock()
+
+	sub_id := eng.next_sub_id
+	eng.next_sub_id++
+	ch := make(chan Update, subscriber_buffer_cap)
+	eng.subscribers[sub_id] = ch
+
+	unsubscribe := func() {
+		eng.mu.Lock()
+		if existing, ok := eng.subscribers[sub_id]; ok {
+			delete(eng.subscribers, sub_id)
+			close(existing)
+		}
+		eng.mu.Unlock()
+	}
+	return ch, unsubscribe
+}
+
+func (eng *Engine) Snapshot() StateSnapshot {
+	eng.mu.RLock()
+	defer eng.mu.RUnlock()
+	return eng.snapshotLocked()
+}
+
+func (eng *Engine) snapshotLocked() StateSnapshot {
+	session_copy := eng.session
+	session_copy.Entries = slices.Clone(eng.session.Entries)
+
+	var layout_copy *LayoutFrame
+	if eng.layout != nil {
+		frame := *eng.layout
+		frame.Rects = slices.Clone(eng.layout.Rects)
+		layout_copy = &frame
+	}
+	return StateSnapshot{
+		Session:      session_copy,
+		Streaming:    eng.streaming,
+		LiveThinking: eng.live_thinking,
+		LiveContent:  eng.live_content,
+		ActiveTools:  slices.Clone(eng.active_tools),
+		ActiveModal:  eng.active_modal,
+		SidebarOpen:  eng.sidebar_open,
+		LastError:    eng.last_error,
+		Layout:       layout_copy,
+	}
+}
+
+func (eng *Engine) notifyLocked(kind string) {
+	if len(eng.subscribers) == 0 {
+		return
+	}
+	update := Update{Kind: kind, State: eng.snapshotLocked()}
+	for _, ch := range eng.subscribers {
+		select {
+		case ch <- update:
+		default:
+		}
+	}
+}
+
+func (eng *Engine) Cancel() {
+	eng.mu.Lock()
+	cancel := eng.cancel_turn
+	eng.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (eng *Engine) SetLayoutFrame(frame LayoutFrame) {
+	eng.mu.Lock()
+	frame.Rects = slices.Clone(frame.Rects)
+	eng.layout = &frame
+	eng.mu.Unlock()
+}
+
+func (eng *Engine) DispatchCommand(ctx context.Context, cmd Command) (CommandResult, error) {
+	switch cmd.Action {
+	case "send_prompt":
+		if err := eng.SendPrompt(ctx, cmd.Prompt); err != nil {
+			return CommandResult{OK: false, Message: err.Error()}, err
+		}
+		snap := eng.Snapshot()
+		return CommandResult{OK: true, State: &snap}, nil
+	case "cancel":
+		eng.Cancel()
+		snap := eng.Snapshot()
+		return CommandResult{OK: true, State: &snap}, nil
+	case "close_modal":
+		eng.mu.Lock()
+		eng.active_modal = ""
+		eng.notifyLocked("modal")
+		snap := eng.snapshotLocked()
+		eng.mu.Unlock()
+		return CommandResult{OK: true, State: &snap}, nil
+	case "open_modal":
+		eng.mu.Lock()
+		eng.active_modal = strings.TrimSpace(cmd.Modal)
+		eng.notifyLocked("modal")
+		snap := eng.snapshotLocked()
+		eng.mu.Unlock()
+		return CommandResult{OK: true, State: &snap}, nil
+	case "toggle_sidebar":
+		eng.mu.Lock()
+		eng.sidebar_open = !eng.sidebar_open
+		eng.notifyLocked("sidebar")
+		snap := eng.snapshotLocked()
+		eng.mu.Unlock()
+		return CommandResult{OK: true, State: &snap}, nil
+	case "set_layout_frame":
+		if cmd.Layout == nil {
+			err := errors.New("missing layout")
+			return CommandResult{OK: false, Message: err.Error()}, err
+		}
+		eng.SetLayoutFrame(*cmd.Layout)
+		snap := eng.Snapshot()
+		return CommandResult{OK: true, State: &snap}, nil
+	case "new_session":
+		return eng.cmdNewSession()
+	case "load_session":
+		return eng.cmdLoadSession(cmd.SessionID)
+	case "list_sessions":
+		return eng.cmdListSessions()
+	default:
+		err := fmt.Errorf("unknown command action %q", cmd.Action)
+		return CommandResult{OK: false, Message: err.Error()}, err
+	}
+}
+
+func (eng *Engine) cmdNewSession() (CommandResult, error) {
+	eng.mu.Lock()
+	if eng.streaming {
+		eng.mu.Unlock()
+		return CommandResult{OK: false, Message: "cannot switch session while streaming"},
+			errors.New("cannot switch session while streaming")
+	}
+	now := time.Now().UTC()
+	eng.session = Session{
+		ID:        NewSessionID(),
+		Title:     "New session",
+		Provider:  eng.session.Provider,
+		Model:     eng.session.Model,
+		WorkDir:   eng.session.WorkDir,
+		CreatedAt: now,
+		UpdatedAt: now,
+		Usage:     SessionUsage{ContextWindow: eng.context_max},
+	}
+	eng.last_error = ""
+	eng.notifyLocked("session")
+	snap := eng.snapshotLocked()
+	eng.mu.Unlock()
+	return CommandResult{OK: true, State: &snap}, nil
+}
+
+func (eng *Engine) cmdLoadSession(session_id string) (CommandResult, error) {
+	if eng.store == nil {
+		return CommandResult{OK: false, Message: "session store unavailable"},
+			errors.New("session store unavailable")
+	}
+	loaded, err := eng.store.Load(session_id)
+	if err != nil {
+		return CommandResult{OK: false, Message: err.Error()}, err
+	}
+	eng.mu.Lock()
+	if eng.streaming {
+		eng.mu.Unlock()
+		return CommandResult{OK: false, Message: "cannot load session while streaming"},
+			errors.New("cannot load session while streaming")
+	}
+	eng.session = loaded
+	eng.last_error = ""
+	eng.notifyLocked("session")
+	snap := eng.snapshotLocked()
+	eng.mu.Unlock()
+	return CommandResult{OK: true, State: &snap}, nil
+}
+
+func (eng *Engine) cmdListSessions() (CommandResult, error) {
+	if eng.store == nil {
+		return CommandResult{OK: true}, nil
+	}
+	list, err := eng.store.List()
+	if err != nil {
+		return CommandResult{OK: false, Message: err.Error()}, err
+	}
+	return CommandResult{OK: true, Sessions: list}, nil
+}
+
+func (eng *Engine) SendPrompt(ctx context.Context, prompt string) error {
+	trimmed := strings.TrimSpace(prompt)
+	if trimmed == "" {
+		return errors.New("prompt cannot be empty")
+	}
+	if eng.client == nil {
+		return errors.New("no provider client configured")
+	}
+
+	turn_ctx, cancel := context.WithCancel(ctx)
+	eng.mu.Lock()
+	if eng.streaming {
+		eng.mu.Unlock()
+		cancel()
+		return errors.New("a turn is already in progress")
+	}
+	eng.streaming = true
+	eng.cancel_turn = cancel
+	eng.last_error = ""
+	eng.live_thinking = ""
+	eng.live_content = ""
+	eng.active_tools = nil
+
+	if len(eng.session.Entries) == 0 {
+		eng.session.Title = summarizeTitle(trimmed)
+	}
+	eng.appendEntryLocked(Entry{
+		Kind:      EntryUser,
+		Content:   trimmed,
+		Timestamp: time.Now().UTC(),
+	})
+	eng.mu.Unlock()
+
+	defer func() {
+		cancel()
+		eng.mu.Lock()
+		eng.streaming = false
+		eng.cancel_turn = nil
+		eng.live_thinking = ""
+		eng.live_content = ""
+		eng.active_tools = nil
+		eng.notifyLocked("turn_end")
+		eng.mu.Unlock()
+		eng.persistSession()
+	}()
+
+	return eng.runTurnLoop(turn_ctx)
+}
+
+func (eng *Engine) runTurnLoop(ctx context.Context) error {
+	mutated_any := false
+	verify_rounds := uint32(0)
+
+	for round := uint32(0); round < eng.tool_rounds_max; round++ {
+		result, err := eng.streamOneRound(ctx)
+		if err != nil {
+			eng.setLastError(err.Error())
+			return err
+		}
+
+		eng.mu.Lock()
+		eng.appendEntryLocked(Entry{
+			Kind:      EntryAssistant,
+			Content:   result.Content,
+			Thinking:  result.Thinking,
+			ToolCalls: result.ToolCalls,
+			Timestamp: time.Now().UTC(),
+		})
+		eng.recordUsageLocked(result.Usage)
+		eng.live_thinking = ""
+		eng.live_content = ""
+		eng.notifyLocked("assistant_entry")
+		eng.mu.Unlock()
+
+		if len(result.ToolCalls) > 0 && eng.tools != nil {
+			if eng.executeToolCalls(ctx, result.ToolCalls) {
+				mutated_any = true
+			}
+			continue
+		}
+
+		if mutated_any && eng.verifier != nil && verify_rounds < verify_rounds_max {
+			feedback, should_retry := eng.runPostTurnVerify(ctx)
+			mutated_any = false
+			if should_retry {
+				verify_rounds++
+				eng.mu.Lock()
+				eng.appendEntryLocked(Entry{
+					Kind:      EntryVerify,
+					Content:   feedback,
+					Timestamp: time.Now().UTC(),
+				})
+				eng.notifyLocked("verify_feedback")
+				eng.mu.Unlock()
+				continue
+			}
+		}
+		return nil
+	}
+	return fmt.Errorf("exceeded maximum tool rounds (%d)", eng.tool_rounds_max)
+}
+
+func (eng *Engine) streamOneRound(ctx context.Context) (provider.Result, error) {
+	eng.mu.RLock()
+	messages := buildProviderMessages(eng.session.Entries)
+	messages = provider.TrimMessages(messages, eng.context_max)
+	model_name := eng.session.Model
+	sys_prompt := eng.system_prompt
+	eng.mu.RUnlock()
+
+	var specs []provider.ToolSpec
+	if eng.tools != nil {
+		specs = eng.tools.Specs()
+	}
+
+	req := provider.Request{
+		Model:        model_name,
+		SystemPrompt: sys_prompt,
+		Messages:     messages,
+		Tools:        specs,
+	}
+	return eng.client.Stream(ctx, req, func(event provider.Event) {
+		eng.handleStreamEvent(event)
+	})
+}
+
+func (eng *Engine) handleStreamEvent(event provider.Event) {
+	eng.mu.Lock()
+	defer eng.mu.Unlock()
+
+	switch event.Kind {
+	case provider.EventThinkingDelta:
+		eng.live_thinking += event.Text
+		eng.notifyLocked("thinking_delta")
+	case provider.EventTextDelta:
+		eng.live_content += event.Text
+		eng.notifyLocked("text_delta")
+	case provider.EventUsage:
+		if event.Usage != nil {
+			eng.recordUsageLocked(*event.Usage)
+			eng.notifyLocked("usage")
+		}
+	}
+}
+
+func (eng *Engine) executeToolCalls(ctx context.Context, calls []provider.ToolCall) bool {
+	mutated := false
+	for _, call := range calls {
+		activity := ToolActivity{
+			ID:      call.ID,
+			Name:    call.Name,
+			Summary: call.Name,
+			Status:  ToolRunning,
+		}
+		eng.mu.Lock()
+		eng.active_tools = append(eng.active_tools, activity)
+		eng.notifyLocked("tool_start")
+		eng.mu.Unlock()
+
+		exec_res := eng.tools.Execute(ctx, call)
+		if exec_res.Mutated {
+			mutated = true
+		}
+		status := ToolDone
+		if exec_res.IsError {
+			status = ToolFailed
+		}
+		summary := exec_res.Summary
+		if summary == "" {
+			summary = call.Name
+		}
+
+		eng.mu.Lock()
+		for idx := range eng.active_tools {
+			if eng.active_tools[idx].ID == call.ID {
+				eng.active_tools[idx].Status = status
+				eng.active_tools[idx].Summary = summary
+				eng.active_tools[idx].Diff = exec_res.Diff
+			}
+		}
+		eng.appendEntryLocked(Entry{
+			Kind:       EntryTool,
+			ToolCallID: call.ID,
+			ToolName:   call.Name,
+			Summary:    summary,
+			Content:    exec_res.Output,
+			Diff:       exec_res.Diff,
+			IsError:    exec_res.IsError,
+			Timestamp:  time.Now().UTC(),
+		})
+		eng.notifyLocked("tool_done")
+		eng.mu.Unlock()
+	}
+	return mutated
+}
+
+func (eng *Engine) runPostTurnVerify(ctx context.Context) (string, bool) {
+	eng.mu.RLock()
+	work_dir := eng.session.WorkDir
+	eng.mu.RUnlock()
+
+	report, err := eng.verifier(ctx, work_dir)
+	if err != nil {
+		return fmt.Sprintf("Verification failed to run: %v", err), false
+	}
+	if len(report.Diagnostics) == 0 {
+		return "", false
+	}
+	var lines []string
+	lines = append(lines, "Verification found issues in your changes:")
+	for _, diag := range report.Diagnostics {
+		lines = append(lines, "- "+diag.Format())
+	}
+	return strings.Join(lines, "\n"), report.HasErrors()
+}
+
+func (eng *Engine) appendEntryLocked(entry Entry) {
+	eng.session.Entries = append(eng.session.Entries, entry)
+	eng.session.UpdatedAt = entry.Timestamp
+}
+
+func (eng *Engine) recordUsageLocked(usage provider.Usage) {
+	if usage.TotalTokens == 0 {
+		estimated := provider.EstimateTotalTokens(buildProviderMessages(eng.session.Entries))
+		eng.session.Usage.ContextTokens = estimated
+		return
+	}
+	eng.session.Usage.ContextTokens = usage.TotalTokens
+	eng.session.Usage.TotalInputTokens += usage.InputTokens
+	eng.session.Usage.TotalOutputTokens += usage.OutputTokens
+	eng.session.Usage.CostUSD += usage.CostUSD
+}
+
+func (eng *Engine) setLastError(msg string) {
+	eng.mu.Lock()
+	eng.last_error = msg
+	eng.notifyLocked("error")
+	eng.mu.Unlock()
+}
+
+func (eng *Engine) persistSession() {
+	if eng.store == nil {
+		return
+	}
+	eng.mu.RLock()
+	snapshot := eng.session
+	snapshot.Entries = slices.Clone(eng.session.Entries)
+	eng.mu.RUnlock()
+	_ = eng.store.Save(snapshot)
+}
+
+func buildProviderMessages(entries []Entry) []provider.Message {
+	messages := make([]provider.Message, 0, len(entries))
+	for _, entry := range entries {
+		switch entry.Kind {
+		case EntryUser, EntryVerify:
+			messages = append(messages, provider.Message{
+				Role:    provider.RoleUser,
+				Content: entry.Content,
+			})
+		case EntryAssistant:
+			messages = append(messages, provider.Message{
+				Role:      provider.RoleAssistant,
+				Content:   entry.Content,
+				Thinking:  entry.Thinking,
+				ToolCalls: entry.ToolCalls,
+			})
+		case EntryTool:
+			messages = append(messages, provider.Message{
+				Role:       provider.RoleTool,
+				ToolCallID: entry.ToolCallID,
+				Content:    entry.Content,
+			})
+		}
+	}
+	return messages
+}
+
+func summarizeTitle(prompt string) string {
+	first_line, _, _ := strings.Cut(strings.TrimSpace(prompt), "\n")
+	if len(first_line) > 60 {
+		return first_line[:57] + "..."
+	}
+	return first_line
+}

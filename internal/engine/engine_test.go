@@ -1,0 +1,147 @@
+package engine
+
+import (
+	"context"
+	"testing"
+
+	"hex/internal/provider"
+	"hex/internal/verify"
+)
+
+type stubToolExecutor struct {
+	calls []provider.ToolCall
+}
+
+func (stub *stubToolExecutor) Specs() []provider.ToolSpec {
+	return []provider.ToolSpec{{Name: "edit", Description: "edit file"}}
+}
+
+func (stub *stubToolExecutor) Execute(_ context.Context, call provider.ToolCall) ToolExecution {
+	stub.calls = append(stub.calls, call)
+	return ToolExecution{
+		Output:  "edited a.go",
+		Summary: "edit a.go",
+		Diff:    "--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-old\n+new",
+		Mutated: true,
+	}
+}
+
+func newFakeEditTurns() *provider.FakeClient {
+	return &provider.FakeClient{
+		Turns: []provider.FakeTurn{
+			{
+				Events: []provider.Event{
+					{Kind: provider.EventThinkingDelta, Text: "editing file"},
+					{Kind: provider.EventToolCall, ToolCall: &provider.ToolCall{
+						ID: "c1", Name: "edit", Arguments: `{"path":"a.go"}`,
+					}},
+					{Kind: provider.EventUsage, Usage: &provider.Usage{
+						InputTokens: 100, OutputTokens: 50, TotalTokens: 150, CostUSD: 0.01,
+					}},
+				},
+			},
+			{
+				Events: []provider.Event{
+					{Kind: provider.EventTextDelta, Text: "made edit"},
+					{Kind: provider.EventUsage, Usage: &provider.Usage{
+						InputTokens: 200, OutputTokens: 40, TotalTokens: 240, CostUSD: 0.02,
+					}},
+				},
+			},
+			{
+				Events: []provider.Event{
+					{Kind: provider.EventTextDelta, Text: "fixed line length"},
+				},
+			},
+		},
+	}
+}
+
+func TestEngineToolLoopVerifyFeedbackAndSessionResume(t *testing.T) {
+	store := NewSessionStore(t.TempDir())
+	tools := &stubToolExecutor{}
+	verify_calls := 0
+
+	eng := New(Options{
+		ProviderName: "fake",
+		ModelName:    "luna",
+		WorkDir:      t.TempDir(),
+		Client:       newFakeEditTurns(),
+		Tools:        tools,
+		Store:        store,
+		Verifier: func(_ context.Context, _ string) (verify.Report, error) {
+			verify_calls++
+			if verify_calls == 1 {
+				return verify.Report{
+					Diagnostics: []verify.Diagnostic{{
+						Path: "a.go", LineStart: 1, Column: 101,
+						Severity: verify.SeverityError, Rule: "line-length-max",
+						Message: "line is 110 columns (max 100)",
+					}},
+				}, nil
+			}
+			return verify.Report{}, nil
+		},
+	})
+
+	if err := eng.SendPrompt(context.Background(), "update a.go"); err != nil {
+		t.Fatalf("SendPrompt failed: %v", err)
+	}
+	if len(tools.calls) != 1 || verify_calls != 1 {
+		t.Fatalf("expected 1 tool call and 1 verify run, got tools=%d verify=%d",
+			len(tools.calls), verify_calls)
+	}
+
+	snap := eng.Snapshot()
+	if snap.Session.Usage.CostUSD <= 0 || snap.Session.Usage.ContextTokens == 0 {
+		t.Fatalf("expected populated usage metrics, got %+v", snap.Session.Usage)
+	}
+
+	reloaded, err := store.Load(snap.Session.ID)
+	if err != nil {
+		t.Fatalf("reload session failed: %v", err)
+	}
+	found_tool_diff := false
+	found_verify := false
+	for _, entry := range reloaded.Entries {
+		if entry.Kind == EntryTool && entry.Diff != "" && entry.Summary == "edit a.go" {
+			found_tool_diff = true
+		}
+		if entry.Kind == EntryVerify {
+			found_verify = true
+		}
+	}
+	if !found_tool_diff || !found_verify {
+		t.Fatalf("expected persisted tool diff and verify entry, got %+v", reloaded.Entries)
+	}
+}
+
+func TestEngineDispatchCommandsAndLayoutFrame(t *testing.T) {
+	eng := New(Options{ProviderName: "fake", ModelName: "luna"})
+
+	res, err := eng.DispatchCommand(context.Background(), Command{
+		Action: "open_modal",
+		Modal:  "sessions",
+	})
+	if err != nil || !res.OK || res.State.ActiveModal != "sessions" {
+		t.Fatalf("open_modal failed: %+v, err=%v", res, err)
+	}
+
+	res, err = eng.DispatchCommand(context.Background(), Command{
+		Action: "set_layout_frame",
+		Layout: &LayoutFrame{
+			Sequence: 1,
+			Width:    120,
+			Height:   40,
+			Rects:    []LayoutRect{{Name: "chat", X: 0, Y: 0, Width: 90, Height: 36}},
+		},
+	})
+	if err != nil || res.State.Layout == nil || len(res.State.Layout.Rects) != 1 {
+		t.Fatalf("set_layout_frame failed: %+v, err=%v", res, err)
+	}
+
+	res, err = eng.DispatchCommand(context.Background(), Command{Action: "close_modal"})
+	if err != nil || res.State.ActiveModal != "" {
+		t.Fatalf("close_modal failed: %+v, err=%v", res, err)
+	}
+}

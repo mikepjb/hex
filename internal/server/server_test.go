@@ -1,0 +1,91 @@
+package server
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"hex/internal/auth"
+	"hex/internal/engine"
+	"hex/internal/provider"
+)
+
+func TestUnixServerStateCommandsAndAuthVault(t *testing.T) {
+	temp_dir := t.TempDir()
+	socket_path := filepath.Join(temp_dir, "hex.sock")
+
+	vault := auth.NewVault(filepath.Join(temp_dir, "auth.enc"))
+	fake := &provider.FakeClient{
+		Turns: []provider.FakeTurn{{
+			Events: []provider.Event{
+				{Kind: provider.EventTextDelta, Text: "hello from daemon"},
+			},
+		}},
+	}
+	eng := engine.New(engine.Options{
+		ProviderName: "fake",
+		ModelName:    "luna",
+		Client:       fake,
+		Store:        engine.NewSessionStore(temp_dir),
+	})
+
+	srv := New(eng, vault)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	err_ch := make(chan error, 1)
+	go func() { err_ch <- srv.ServeUnix(ctx, socket_path) }()
+
+	client := NewUnixClient(socket_path)
+	var health HealthResponse
+	var err error
+	for range 30 {
+		health, err = client.Health(ctx)
+		if err == nil && health.OK {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err != nil || !health.OK || health.AuthUnlocked {
+		t.Fatalf("unexpected initial health: %+v, err=%v", health, err)
+	}
+
+	if err := client.UnlockAuth(ctx, "test-passphrase"); err != nil {
+		t.Fatalf("UnlockAuth failed: %v", err)
+	}
+	health, err = client.Health(ctx)
+	if err != nil || !health.AuthUnlocked {
+		t.Fatalf("expected auth unlocked, got %+v, err=%v", health, err)
+	}
+
+	cmd_res, err := client.SendCommand(ctx, engine.Command{
+		Action: "send_prompt",
+		Prompt: "ping",
+	})
+	if err != nil || !cmd_res.OK || len(cmd_res.State.Session.Entries) != 2 {
+		t.Fatalf("send_prompt command failed: %+v, err=%v", cmd_res, err)
+	}
+
+	snap, err := client.State(ctx)
+	if err != nil || snap.Session.Entries[1].Content != "hello from daemon" {
+		t.Fatalf("unexpected state snapshot: %+v, err=%v", snap, err)
+	}
+
+	cancel()
+	if err := <-err_ch; err != nil {
+		t.Fatalf("ServeUnix returned error: %v", err)
+	}
+}
+
+func TestValidateLoopbackAddr(t *testing.T) {
+	if err := validateLoopbackAddr("127.0.0.1:8080"); err != nil {
+		t.Fatalf("expected 127.0.0.1 allowed: %v", err)
+	}
+	if err := validateLoopbackAddr("localhost:8080"); err != nil {
+		t.Fatalf("expected localhost allowed: %v", err)
+	}
+	if err := validateLoopbackAddr("0.0.0.0:8080"); err == nil {
+		t.Fatal("expected 0.0.0.0 to be rejected")
+	}
+}
