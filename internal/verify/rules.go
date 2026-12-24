@@ -1,0 +1,499 @@
+package verify
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"unicode/utf8"
+)
+
+var (
+	paired_abbrev_re = regexp.MustCompile(`\b(dest|dst)\b`)
+	func_start_re    = regexp.MustCompile(
+		`^\s*(export\s+)?(async\s+)?(pub\s+)?(func|function|fn)\b`,
+	)
+	loop_header_re = regexp.MustCompile(`^\s*(for|while)\b(.*)$`)
+	if_header_re   = regexp.MustCompile(`^\s*if\b(.*)$`)
+	ident_re       = regexp.MustCompile(`\b[A-Za-z_][A-Za-z0-9_]*\b`)
+)
+
+func Verify(ctx context.Context, options Options) (Report, error) {
+	options = normalizeOptions(options)
+	diff_result, err := CollectDiff(ctx, options)
+	if err != nil {
+		return Report{}, err
+	}
+
+	report := Report{AddedNonBlankLines: diff_result.AddedNonBlankLines}
+	if diff_result.AddedNonBlankLines > options.AdditionsMax {
+		report.Diagnostics = append(report.Diagnostics, Diagnostic{
+			Path:      ".",
+			LineStart: 1,
+			LineEnd:   1,
+			Column:    1,
+			Severity:  SeverityError,
+			Rule:      "diff-additions-max",
+			Message: fmt.Sprintf(
+				"added %d non-blank lines (max %d); split into reviewable blocks",
+				diff_result.AddedNonBlankLines,
+				options.AdditionsMax,
+			),
+		})
+	}
+
+	paths := sortedKeys(diff_result.RangesByPath)
+	for _, path := range paths {
+		if IsExcludedPath(path) {
+			continue
+		}
+		full_path := filepath.Join(options.WorkDir, path)
+		content, ok, read_err := readBoundedFile(full_path, file_bytes_max)
+		if read_err != nil {
+			return Report{}, read_err
+		}
+		if !ok {
+			continue
+		}
+		diags := CheckFile(path, content, diff_result.RangesByPath[path], options)
+		report.Diagnostics = append(report.Diagnostics, diags...)
+	}
+	return report, nil
+}
+
+func CheckFile(
+	path string,
+	content string,
+	ranges []LineRange,
+	options Options,
+) []Diagnostic {
+	options = normalizeOptions(options)
+	lines := strings.Split(content, "\n")
+	var diagnostics []Diagnostic
+
+	diagnostics = append(diagnostics, checkLineRules(path, lines, ranges, options)...)
+	if isCodeFile(path) {
+		diagnostics = append(diagnostics, checkFunctionLengths(path, lines, ranges, options)...)
+		diagnostics = append(diagnostics, checkLoopInvariantIfs(path, lines, ranges)...)
+	}
+	return diagnostics
+}
+
+func checkLineRules(
+	path string,
+	lines []string,
+	ranges []LineRange,
+	options Options,
+) []Diagnostic {
+	var diagnostics []Diagnostic
+	blank_run := uint32(0)
+
+	for index, line := range lines {
+		line_number := uint32(index + 1)
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			blank_run++
+		} else {
+			blank_run = 0
+		}
+		if !lineInRanges(line_number, ranges) {
+			continue
+		}
+		width := displayWidth(line)
+		if width > options.LineLengthMax {
+			diagnostics = append(diagnostics, Diagnostic{
+				Path:      path,
+				LineStart: line_number,
+				LineEnd:   line_number,
+				Column:    options.LineLengthMax + 1,
+				Severity:  SeverityError,
+				Rule:      "line-length-max",
+				Message: fmt.Sprintf(
+					"line is %d columns (max %d)",
+					width,
+					options.LineLengthMax,
+				),
+			})
+		}
+		if blank_run == 2 {
+			diagnostics = append(diagnostics, Diagnostic{
+				Path:      path,
+				LineStart: line_number,
+				LineEnd:   line_number,
+				Column:    1,
+				Severity:  SeverityWarning,
+				Rule:      "blank-line-hygiene",
+				Message:   "collapse consecutive blank lines into a single blank line",
+			})
+		}
+		if isCodeFile(path) && !isCommentLine(trimmed) {
+			code_only := stripStringsAndComments(line)
+			if paired_abbrev_re.MatchString(code_only) {
+				diagnostics = append(diagnostics, Diagnostic{
+					Path:      path,
+					LineStart: line_number,
+					LineEnd:   line_number,
+					Column:    1,
+					Severity:  SeverityWarning,
+					Rule:      "equal-length-paired-names",
+					Message:   "avoid 'dest'/'dst'; prefer equal-length 'source'/'target'",
+				})
+			}
+		}
+	}
+	return diagnostics
+}
+
+func checkFunctionLengths(
+	path string,
+	lines []string,
+	ranges []LineRange,
+	options Options,
+) []Diagnostic {
+	var diagnostics []Diagnostic
+	in_func := false
+	func_start := uint32(0)
+	brace_depth := 0
+	seen_open := false
+
+	for index, line := range lines {
+		line_number := uint32(index + 1)
+		if !in_func {
+			if func_start_re.MatchString(line) {
+				in_func = true
+				func_start = line_number
+				brace_depth = 0
+				seen_open = false
+			} else {
+				continue
+			}
+		}
+		opens, closes := countBraces(line)
+		if opens > 0 {
+			seen_open = true
+		}
+		brace_depth += opens - closes
+		if seen_open && brace_depth <= 0 {
+			span := line_number - func_start + 1
+			if span > options.FunctionLengthMax && rangeOverlaps(func_start, line_number, ranges) {
+				diagnostics = append(diagnostics, Diagnostic{
+					Path:      path,
+					LineStart: func_start,
+					LineEnd:   line_number,
+					Column:    1,
+					Severity:  SeverityWarning,
+					Rule:      "function-length-max",
+					Message: fmt.Sprintf(
+						"function spans %d lines (max %d)",
+						span,
+						options.FunctionLengthMax,
+					),
+				})
+			}
+			in_func = false
+		}
+	}
+	return diagnostics
+}
+
+func checkLoopInvariantIfs(path string, lines []string, ranges []LineRange) []Diagnostic {
+	var diagnostics []Diagnostic
+	for index := 0; index < len(lines); index++ {
+		trimmed := strings.TrimSpace(lines[index])
+		if isCommentLine(trimmed) {
+			continue
+		}
+		match := loop_header_re.FindStringSubmatch(lines[index])
+		if match == nil {
+			continue
+		}
+		loop_end, ok := findBlockEnd(lines, index)
+		if !ok {
+			continue
+		}
+		loop_vars := extractLoopVars(match[2])
+		collectBodyMutatedVars(lines[index+1:loop_end+1], loop_vars)
+		diagnostics = append(
+			diagnostics,
+			checkLoopBodyIfs(path, lines, index+1, loop_end, loop_vars, ranges)...,
+		)
+	}
+	return diagnostics
+}
+
+func findBlockEnd(lines []string, start int) (int, bool) {
+	depth := 0
+	seen_open := false
+	for index := start; index < len(lines); index++ {
+		opens, closes := countBraces(lines[index])
+		if opens > 0 {
+			seen_open = true
+		}
+		depth += opens - closes
+		if seen_open && depth <= 0 {
+			return index, true
+		}
+	}
+	return 0, false
+}
+
+func collectBodyMutatedVars(body_lines []string, loop_vars map[string]bool) {
+	for _, raw_line := range body_lines {
+		code := stripStringsAndComments(raw_line)
+		trimmed := strings.TrimSpace(code)
+		if trimmed == "" {
+			continue
+		}
+		if match := if_header_re.FindStringSubmatch(code); match != nil {
+			if semi := strings.Index(match[1], ";"); semi >= 0 {
+				addAssignedIdents(match[1][:semi], loop_vars)
+			}
+			continue
+		}
+		addAssignedIdents(trimmed, loop_vars)
+	}
+}
+
+func addAssignedIdents(stmt string, target map[string]bool) {
+	for _, op := range []string{":=", "+=", "-=", "*=", "/=", "="} {
+		idx := strings.Index(stmt, op)
+		if idx <= 0 {
+			continue
+		}
+		// Skip equality/comparison operators such as ==, !=, <=, >=.
+		if op == "=" {
+			prev := stmt[idx-1]
+			next_is_eq := idx+1 < len(stmt) && stmt[idx+1] == '='
+			if prev == '=' || prev == '!' || prev == '<' || prev == '>' || next_is_eq {
+				continue
+			}
+		}
+		lhs := stmt[:idx]
+		for _, ident := range ident_re.FindAllString(lhs, -1) {
+			if ident != "_" {
+				target[ident] = true
+			}
+		}
+		return
+	}
+	for _, suffix := range []string{"++", "--"} {
+		if idx := strings.Index(stmt, suffix); idx > 0 {
+			for _, ident := range ident_re.FindAllString(stmt[:idx], -1) {
+				target[ident] = true
+			}
+		}
+	}
+}
+
+func checkLoopBodyIfs(
+	path string,
+	lines []string,
+	start int,
+	end int,
+	loop_vars map[string]bool,
+	ranges []LineRange,
+) []Diagnostic {
+	var diagnostics []Diagnostic
+	for index := start; index <= end; index++ {
+		code := stripStringsAndComments(lines[index])
+		match := if_header_re.FindStringSubmatch(code)
+		if match == nil {
+			continue
+		}
+		line_number := uint32(index + 1)
+		if !lineInRanges(line_number, ranges) {
+			continue
+		}
+		condition := match[1]
+		if semi := strings.Index(condition, ";"); semi >= 0 {
+			continue
+		}
+		if isLoopInvariant(condition, loop_vars) {
+			diagnostics = append(diagnostics, Diagnostic{
+				Path:      path,
+				LineStart: line_number,
+				LineEnd:   line_number,
+				Column:    1,
+				Severity:  SeverityWarning,
+				Rule:      "hoist-loop-invariant-if",
+				Message:   "condition appears loop-invariant; consider hoisting",
+			})
+		}
+	}
+	return diagnostics
+}
+
+func stripStringsAndComments(line string) string {
+	var builder strings.Builder
+	in_quote := byte(0)
+	escaped := false
+
+	for index := 0; index < len(line); index++ {
+		char := line[index]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if char == '\\' && in_quote != 0 && in_quote != '`' {
+			escaped = true
+			continue
+		}
+		if in_quote != 0 {
+			if char == in_quote {
+				in_quote = 0
+			}
+			continue
+		}
+		if char == '"' || char == '\'' || char == '`' {
+			in_quote = char
+			continue
+		}
+		if char == '/' && index+1 < len(line) && line[index+1] == '/' {
+			break
+		}
+		builder.WriteByte(char)
+	}
+	return builder.String()
+}
+
+func extractLoopVars(header string) map[string]bool {
+	vars := map[string]bool{}
+	keywords := map[string]bool{
+		"range": true, "const": true, "let": true, "var": true,
+		"of": true, "in": true, "true": true, "false": true,
+	}
+	for _, token := range ident_re.FindAllString(header, -1) {
+		if token != "_" && !keywords[token] {
+			vars[token] = true
+		}
+	}
+	return vars
+}
+
+func isLoopInvariant(condition string, loop_vars map[string]bool) bool {
+	if len(loop_vars) == 0 {
+		return false
+	}
+	tokens := ident_re.FindAllString(condition, -1)
+	if len(tokens) == 0 {
+		return false
+	}
+	for _, token := range tokens {
+		if loop_vars[token] {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeOptions(options Options) Options {
+	if options.AdditionsMax == 0 {
+		options.AdditionsMax = addition_count_default
+	}
+	if options.LineLengthMax == 0 {
+		options.LineLengthMax = line_length_default
+	}
+	if options.FunctionLengthMax == 0 {
+		options.FunctionLengthMax = func_length_default
+	}
+	if options.TimeoutMsMax == 0 {
+		options.TimeoutMsMax = timeout_ms_default
+	}
+	return options
+}
+
+func displayWidth(line string) uint32 {
+	width := uint32(0)
+	for _, char := range line {
+		if char == '\t' {
+			width += tab_width_columns - (width % tab_width_columns)
+		} else if utf8.ValidRune(char) {
+			width++
+		}
+	}
+	return width
+}
+
+func countBraces(line string) (int, int) {
+	opens := 0
+	closes := 0
+	in_quote := byte(0)
+	escaped := false
+
+	for index := 0; index < len(line); index++ {
+		char := line[index]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if char == '\\' && in_quote != 0 {
+			escaped = true
+			continue
+		}
+		if in_quote != 0 {
+			if char == in_quote {
+				in_quote = 0
+			}
+			continue
+		}
+		if char == '"' || char == '\'' || char == '`' {
+			in_quote = char
+			continue
+		}
+		if char == '/' && index+1 < len(line) && line[index+1] == '/' {
+			break
+		}
+		switch char {
+		case '{':
+			opens++
+		case '}':
+			closes++
+		}
+	}
+	return opens, closes
+}
+
+func lineInRanges(line_number uint32, ranges []LineRange) bool {
+	for _, line_range := range ranges {
+		if line_number >= line_range.Start && line_number <= line_range.End {
+			return true
+		}
+	}
+	return false
+}
+
+func rangeOverlaps(start uint32, end uint32, ranges []LineRange) bool {
+	for _, line_range := range ranges {
+		if line_range.Start <= end && line_range.End >= start {
+			return true
+		}
+	}
+	return false
+}
+
+func isCodeFile(path string) bool {
+	ext := strings.ToLower(filepath.Ext(path))
+	switch ext {
+	case ".go", ".ts", ".tsx", ".js", ".jsx", ".java", ".zig":
+		return true
+	default:
+		return false
+	}
+}
+
+func isCommentLine(trimmed string) bool {
+	return strings.HasPrefix(trimmed, "//") ||
+		strings.HasPrefix(trimmed, "/*") ||
+		strings.HasPrefix(trimmed, "*")
+}
+
+func sortedKeys(ranges_by_path map[string][]LineRange) []string {
+	keys := make([]string, 0, len(ranges_by_path))
+	for key := range ranges_by_path {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}

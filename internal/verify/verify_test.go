@@ -1,0 +1,190 @@
+package verify
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestParseUnifiedDiffCountsAndExclusions(t *testing.T) {
+	diff_text := strings.Join([]string{
+		"diff --git a/main.go b/main.go",
+		"+++ b/main.go",
+		"@@ -1,3 +1,4 @@",
+		"-deleted_one",
+		"-deleted_two",
+		"+line_one",
+		"+",
+		"+   ",
+		"+line_two",
+		"diff --git a/vendor/lib.go b/vendor/lib.go",
+		"+++ b/vendor/lib.go",
+		"@@ -0,0 +1,2 @@",
+		"+ignored_vendor_one",
+		"+ignored_vendor_two",
+		"diff --git a/LICENSES/MIT.txt b/LICENSES/MIT.txt",
+		"+++ b/LICENSES/MIT.txt",
+		"@@ -0,0 +1 @@",
+		"+ignored_license",
+	}, "\n")
+
+	result, err := ParseUnifiedDiff(diff_text)
+	if err != nil {
+		t.Fatalf("ParseUnifiedDiff failed: %v", err)
+	}
+	if result.AddedNonBlankLines != 2 {
+		t.Fatalf("expected 2 added non-blank lines, got %d", result.AddedNonBlankLines)
+	}
+	ranges := result.RangesByPath["main.go"]
+	if len(ranges) != 1 || ranges[0].Start != 1 || ranges[0].End != 4 {
+		t.Fatalf("unexpected main.go ranges: %+v", ranges)
+	}
+}
+
+func TestCheckFileLineLengthAndTabWidth(t *testing.T) {
+	exact_100 := strings.Repeat("a", 100)
+	over_100 := strings.Repeat("a", 101)
+	tab_over := "\t" + strings.Repeat("b", 97) // 4 + 97 = 101 columns.
+	content := strings.Join([]string{exact_100, over_100, tab_over, over_100}, "\n")
+
+	// Only lines 1..3 are in the diff; line 4 is untouched and must be ignored.
+	diags := CheckFile("sample.go", content, []LineRange{{Start: 1, End: 3}}, DefaultOptions("."))
+	if len(diags) != 2 {
+		t.Fatalf("expected 2 diagnostics, got %d: %+v", len(diags), diags)
+	}
+	if diags[0].Rule != "line-length-max" || diags[0].LineStart != 2 {
+		t.Fatalf("unexpected first diagnostic: %+v", diags[0])
+	}
+	if diags[1].Rule != "line-length-max" || diags[1].LineStart != 3 {
+		t.Fatalf("unexpected second diagnostic: %+v", diags[1])
+	}
+}
+
+func TestCheckFileBlankLineHygieneAndPairedNames(t *testing.T) {
+	content := strings.Join([]string{
+		"package demo",
+		"",
+		"",
+		"func copyValue(src int, dest int) int { return src + dest }",
+		"func copyClean(source int, target int) int { return source + target }",
+	}, "\n")
+
+	diags := CheckFile("demo.go", content, []LineRange{{Start: 1, End: 5}}, DefaultOptions("."))
+	rules := map[string]bool{}
+	for _, diag := range diags {
+		rules[diag.Rule] = true
+	}
+	if !rules["blank-line-hygiene"] {
+		t.Fatalf("expected blank-line-hygiene diagnostic, got %+v", diags)
+	}
+	if !rules["equal-length-paired-names"] {
+		t.Fatalf("expected equal-length-paired-names diagnostic, got %+v", diags)
+	}
+}
+
+func TestCheckFileFunctionLengthMax(t *testing.T) {
+	var builder strings.Builder
+	builder.WriteString("package demo\nfunc longFunc() {\n")
+	for index := 0; index < 70; index++ {
+		builder.WriteString("\t_ = 1\n")
+	}
+	builder.WriteString("}\n")
+
+	// Touched inside the 72-line function -> should report warning.
+	diags := CheckFile(
+		"demo.go",
+		builder.String(),
+		[]LineRange{{Start: 10, End: 10}},
+		DefaultOptions("."),
+	)
+	if len(diags) != 1 || diags[0].Rule != "function-length-max" {
+		t.Fatalf("expected function-length-max warning, got %+v", diags)
+	}
+
+	// Untouched line outside function -> should report nothing.
+	untouched := CheckFile(
+		"demo.go",
+		builder.String(),
+		[]LineRange{{Start: 1, End: 1}},
+		DefaultOptions("."),
+	)
+	if len(untouched) != 0 {
+		t.Fatalf("expected no diagnostics for untouched function, got %+v", untouched)
+	}
+}
+
+func TestCheckFileHoistLoopInvariantIf(t *testing.T) {
+	content := strings.Join([]string{
+		"package demo",
+		"func process(items []int, enabled bool) {",
+		"\tfound := false",
+		"\tfor _, item := range items {",
+		"\t\tif enabled {",
+		"\t\t\t_ = item",
+		"\t\t}",
+		"\t\tif !found {",
+		"\t\t\tfound = item > 0",
+		"\t\t}",
+		"\t\tmsg := \"avoid dest in strings\"",
+		"\t\t_ = msg",
+		"\t}",
+		"}",
+	}, "\n")
+
+	diags := CheckFile("demo.go", content, []LineRange{{Start: 1, End: 14}}, DefaultOptions("."))
+	if len(diags) != 1 || diags[0].Rule != "hoist-loop-invariant-if" || diags[0].LineStart != 5 {
+		t.Fatalf("expected single hoist-loop-invariant-if on line 5, got %+v", diags)
+	}
+}
+
+func TestVerifyDiffAdditionsMaxInGitRepo(t *testing.T) {
+	repo_dir := t.TempDir()
+	runGit(t, repo_dir, "init")
+	runGit(t, repo_dir, "config", "user.email", "test@example.com")
+	runGit(t, repo_dir, "config", "user.name", "Test")
+
+	base_file := filepath.Join(repo_dir, "base.txt")
+	if err := os.WriteFile(base_file, []byte("init\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo_dir, "add", "base.txt")
+	runGit(t, repo_dir, "commit", "-m", "init")
+
+	// Add 5 non-blank lines and verify boundary at 4 vs 5.
+	added_file := filepath.Join(repo_dir, "added.go")
+	body := "package a\n\nconst a = 1\nconst b = 2\nconst c = 3\nconst d = 4\n"
+	if err := os.WriteFile(added_file, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	options := DefaultOptions(repo_dir)
+	options.AdditionsMax = 4
+	report, err := Verify(context.Background(), options)
+	if err != nil {
+		t.Fatalf("Verify failed: %v", err)
+	}
+	if report.AddedNonBlankLines != 5 || !report.HasErrors() {
+		t.Fatalf("expected 5 added lines with error, got %+v", report)
+	}
+
+	options.AdditionsMax = 5
+	report_ok, err := Verify(context.Background(), options)
+	if err != nil {
+		t.Fatalf("Verify failed: %v", err)
+	}
+	if report_ok.HasErrors() {
+		t.Fatalf("expected pass at exact boundary 5, got %+v", report_ok)
+	}
+}
+
+func runGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+	}
+}
