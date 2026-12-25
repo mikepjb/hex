@@ -189,3 +189,37 @@ func TestScreenDifferAndCompactToolTranscript(t *testing.T) {
 		t.Fatalf("expected 4 compact transcript lines, got %d: %q", len(lines), lines)
 	}
 }
+
+func TestComposerSoftWrapRowsAndCursor(t *testing.T) {
+	eng := engine.New(engine.Options{ProviderName: "fake", ModelName: "luna"})
+	app := NewApp(eng, "#78a9ff")
+	app.SetSize(40, 20)
+	app.composer.InsertString("hello world this is a long prompt that must wrap")
+	width := app.composerTextWidth()
+	rows := app.composer.VisualRows(width)
+	if len(rows) < 2 {
+		t.Fatalf("expected soft-wrapped rows, got %+v", rows)
+	}
+	for _, row := range rows {
+		if row.end-row.start > width {
+			t.Fatalf("row exceeds text width %d: %+v", width, row)
+		}
+	}
+
+	screen, _ := app.RenderFrame()
+	plain := strings.Split(StripANSI(screen), "\r\n")
+	if !strings.Contains(strings.Join(plain, "\n"), "must wrap") {
+		t.Fatal("expected wrapped composer text fully visible")
+	}
+	row, col, visible := app.CursorPosition()
+	if !visible || col < 1 || col > 40 {
+		t.Fatalf("cursor out of bounds: row=%d col=%d vis=%v", row, col, visible)
+	}
+
+	app.composer.MoveLineEnd()
+	app.HandleKey(KeyEvent{Name: "up"})
+	if app.composer.Cursor() >= len(app.composer.Runes()) {
+		t.Fatalf("up should move cursor to the previous wrapped row, cursor=%d",
+			app.composer.Cursor())
+	}
+}
