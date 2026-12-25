@@ -221,11 +221,9 @@ func (app *App) handleComposerKey(key KeyEvent) KeyAction {
 	case "right":
 		app.composer.MoveRight()
 	case "up":
-		if app.picker_idx > 0 {
-			app.picker_idx--
-		}
+		app.moveUp()
 	case "down":
-		app.picker_idx++
+		app.moveDown()
 	case "tab":
 		app.applyCompletion()
 	case "backspace":
@@ -249,6 +247,34 @@ func (app *App) handleComposerKey(key KeyEvent) KeyAction {
 		}
 	}
 	return ActionNone
+}
+
+// composerTextWidth mirrors the renderer's usable text width so soft wraps in
+// the composer match what is drawn on screen.
+func (app *App) composerTextWidth() int {
+	chat_inner := max(8, app.width-2*chat_margin_cols)
+	return max(4, chat_inner-2)
+}
+
+// moveUp prefers the active suggestion picker, then the previous wrapped
+// composer row so cursor movement follows what is on screen.
+func (app *App) moveUp() {
+	if items, _ := app.activeSuggestions(); len(items) > 0 {
+		if app.picker_idx > 0 {
+			app.picker_idx--
+		}
+		return
+	}
+	app.composer.MoveVisualUp(app.composerTextWidth())
+}
+
+// moveDown mirrors moveUp for downward movement.
+func (app *App) moveDown() {
+	if items, _ := app.activeSuggestions(); len(items) > 0 {
+		app.picker_idx++
+		return
+	}
+	app.composer.MoveVisualDown(app.composerTextWidth())
 }
 
 func (app *App) submitComposer() KeyAction {
@@ -393,7 +419,8 @@ func (app *App) RenderRows() ([]string, engine.LayoutFrame) {
 	if popup_rows == 0 && app.notice != "" {
 		popup_rows = 1
 	}
-	input_rows := min(max(1, len(app.composer.Lines())), composer_input_rows_max)
+	visual_rows := app.composer.VisualRows(app.composerTextWidth())
+	input_rows := min(max(1, len(visual_rows)), composer_input_rows_max)
 	geom := app.computeGeometry(snap, popup_rows, input_rows)
 
 	chat_lines := app.renderChatViewport(snap, geom.chat_width, geom.chat_inner, geom.chat_height)
@@ -691,14 +718,7 @@ func (app *App) renderComposerLines(geom frameGeometry) []string {
 	out := make([]string, 0, 1+geom.composer_rows)
 	out = append(out, fitVisible(margin+divider+margin, geom.chat_width))
 
-	all_lines := app.composer.Lines()
-	cur_line, cur_col := app.composer.CursorLineCol()
-	start_line := 0
-	if cur_line >= geom.composer_rows {
-		start_line = cur_line - geom.composer_rows + 1
-	}
 	max_text_cols := max(4, geom.chat_inner-2)
-
 	if app.composer.Value() == "" {
 		placeholder := fgText(app.palette.Dim, truncatePlain("Ask Hex...", max_text_cols))
 		prefix := boldFgText(app.palette.Accent, "› ")
@@ -708,20 +728,27 @@ func (app *App) renderComposerLines(geom frameGeometry) []string {
 		return out
 	}
 
+	rows := app.composer.VisualRows(max_text_cols)
+	cur_row, cur_col := app.composer.VisualCursor(rows)
+	start_row := 0
+	if cur_row >= geom.composer_rows {
+		start_row = cur_row - geom.composer_rows + 1
+	}
+	runes := app.composer.Runes()
 	for row := range geom.composer_rows {
-		line_idx := start_line + row
+		row_idx := start_row + row
 		prefix := "  "
-		if line_idx == 0 {
+		if row_idx == 0 {
 			prefix = boldFgText(app.palette.Accent, "› ")
 		}
 		text := ""
-		if line_idx < len(all_lines) {
-			text = fgText(app.palette.Text, truncatePlain(all_lines[line_idx], max_text_cols))
+		if row_idx < len(rows) {
+			text = fgText(app.palette.Text, string(runes[rows[row_idx].start:rows[row_idx].end]))
 		}
 		out = append(out, fitVisible(margin+prefix+text+margin, geom.chat_width))
 	}
 
-	visible_row := max(0, min(cur_line-start_line, geom.composer_rows-1))
+	visible_row := max(0, min(cur_row-start_row, geom.composer_rows-1))
 	app.cursor_row = geom.composer_y + 2 + visible_row
 	app.cursor_col = chat_margin_cols + 3 + min(cur_col, max_text_cols)
 	return out
