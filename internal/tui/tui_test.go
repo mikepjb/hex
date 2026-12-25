@@ -2,6 +2,8 @@ package tui
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -221,5 +223,50 @@ func TestComposerSoftWrapRowsAndCursor(t *testing.T) {
 	if app.composer.Cursor() >= len(app.composer.Runes()) {
 		t.Fatalf("up should move cursor to the previous wrapped row, cursor=%d",
 			app.composer.Cursor())
+	}
+}
+
+func TestInputHistoryNavigationDraftAndPersistence(t *testing.T) {
+	eng := engine.New(engine.Options{ProviderName: "fake", ModelName: "luna"})
+	app := NewApp(eng, "#78a9ff")
+	app.SetSize(100, 30)
+	app.history.Add("first prompt")
+	app.history.Add("second prompt")
+
+	app.composer.InsertString("draft in progress")
+	app.HandleKey(KeyEvent{Name: "up"})
+	if app.composer.Value() != "second prompt" {
+		t.Fatalf("up should recall newest prompt, got %q", app.composer.Value())
+	}
+	app.HandleKey(KeyEvent{Name: "ctrl+p"})
+	if app.composer.Value() != "first prompt" {
+		t.Fatalf("ctrl+p should recall older prompt, got %q", app.composer.Value())
+	}
+	app.HandleKey(KeyEvent{Name: "ctrl+n"})
+	app.HandleKey(KeyEvent{Name: "down"})
+	if app.composer.Value() != "draft in progress" {
+		t.Fatalf("down past newest should restore draft, got %q", app.composer.Value())
+	}
+
+	path := filepath.Join(t.TempDir(), "history.txt")
+	app.SetHistoryPath(path)
+	app.history.Add("repeat me")
+	app.history.Add("repeat me")
+	app.history.Add("multi\nline prompt")
+	if len(app.history.Entries()) != 2 {
+		t.Fatalf("expected consecutive duplicate dropped, got %+v", app.history.Entries())
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 history file, got %o", info.Mode().Perm())
+	}
+	reloaded := NewInputHistory(path)
+	reloaded.Reset()
+	entry, ok := reloaded.Previous("")
+	if !ok || entry != "multi\nline prompt" {
+		t.Fatalf("expected multi-line prompt round-trip, got %q ok=%v", entry, ok)
 	}
 }
