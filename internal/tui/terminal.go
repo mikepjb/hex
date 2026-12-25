@@ -233,6 +233,12 @@ func parseInputBytes(data []byte) []KeyEvent {
 		case 0x05:
 			events = append(events, KeyEvent{Name: "ctrl+e"})
 			index++
+		case 0x0e:
+			events = append(events, KeyEvent{Name: "ctrl+n"})
+			index++
+		case 0x10:
+			events = append(events, KeyEvent{Name: "ctrl+p"})
+			index++
 		case 0x15:
 			events = append(events, KeyEvent{Name: "ctrl+u"})
 			index++

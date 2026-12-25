@@ -113,6 +113,7 @@ func runTUI(args []string) int {
 
 	app := tui.NewApp(rt.engine, rt.accent)
 	app.SetModalInfo(rt.modalInfo())
+	app.SetHistoryPath(filepath.Join(data_dir, "history.txt"))
 	rt.refreshModelsAsync(ctx, app)
 	if err := tui.RunTerminal(ctx, app); err != nil {
 		fmt.Fprintf(os.Stderr, "hex: %v\n", err)

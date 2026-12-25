@@ -50,6 +50,7 @@ type App struct {
 	markdown       *MarkdownRenderer
 	anim           *SparkAnim
 	composer       Composer
+	history        *InputHistory
 	width          int
 	height         int
 	scroll_lines   int
@@ -83,6 +84,7 @@ func NewApp(eng *engine.Engine, accent string) *App {
 		palette:     palette,
 		markdown:    NewMarkdownRenderer(palette),
 		anim:        NewSparkAnim(uint64(time.Now().UnixNano()), accent),
+		history:     NewInputHistory(""),
 		width:       100,
 		height:      32,
 		git_branch:  detectGitBranch(work_dir),
@@ -108,6 +110,17 @@ func (app *App) SetCopyFunc(fn CopyFunc) {
 	if fn != nil {
 		app.copy_fn = fn
 	}
+}
+
+// SetHistoryPath points prompt history at a persisted file, loading any
+// existing entries from it.
+func (app *App) SetHistoryPath(path string) {
+	app.history = NewInputHistory(path)
+}
+
+// InputHistory exposes the composer's prompt history for inspection and tests.
+func (app *App) InputHistory() *InputHistory {
+	return app.history
 }
 
 func (app *App) SetFocused(focused bool) {
@@ -224,6 +237,10 @@ func (app *App) handleComposerKey(key KeyEvent) KeyAction {
 		app.moveUp()
 	case "down":
 		app.moveDown()
+	case "ctrl+p":
+		app.historyPrevious()
+	case "ctrl+n":
+		app.historyNext()
 	case "tab":
 		app.applyCompletion()
 	case "backspace":
@@ -257,7 +274,7 @@ func (app *App) composerTextWidth() int {
 }
 
 // moveUp prefers the active suggestion picker, then the previous wrapped
-// composer row so cursor movement follows what is on screen.
+// composer row, then prompt history.
 func (app *App) moveUp() {
 	if items, _ := app.activeSuggestions(); len(items) > 0 {
 		if app.picker_idx > 0 {
@@ -265,16 +282,44 @@ func (app *App) moveUp() {
 		}
 		return
 	}
-	app.composer.MoveVisualUp(app.composerTextWidth())
+	if app.composer.MoveVisualUp(app.composerTextWidth()) {
+		return
+	}
+	app.historyPrevious()
 }
 
-// moveDown mirrors moveUp for downward movement.
+// moveDown mirrors moveUp for newer prompts, restoring the draft at the end.
 func (app *App) moveDown() {
 	if items, _ := app.activeSuggestions(); len(items) > 0 {
 		app.picker_idx++
 		return
 	}
-	app.composer.MoveVisualDown(app.composerTextWidth())
+	if app.composer.MoveVisualDown(app.composerTextWidth()) {
+		return
+	}
+	app.historyNext()
+}
+
+func (app *App) historyPrevious() {
+	entry, ok := app.history.Previous(app.composer.Value())
+	if !ok {
+		return
+	}
+	app.setComposerValue(entry)
+}
+
+func (app *App) historyNext() {
+	entry, ok := app.history.Next()
+	if !ok {
+		return
+	}
+	app.setComposerValue(entry)
+}
+
+func (app *App) setComposerValue(value string) {
+	app.composer.Reset()
+	app.composer.InsertString(value)
+	app.picker_idx = 0
 }
 
 func (app *App) submitComposer() KeyAction {
@@ -288,6 +333,7 @@ func (app *App) submitComposer() KeyAction {
 		app.notice = app.executeSlashCommand(prompt)
 		return ActionNone
 	}
+	app.history.Add(prompt)
 	app.composer.Reset()
 	app.picker_idx = 0
 	app.notice = ""
