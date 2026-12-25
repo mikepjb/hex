@@ -520,23 +520,15 @@ func (eng *Engine) executeToolCalls(ctx context.Context, calls []provider.ToolCa
 		if exec_res.Mutated {
 			mutated = true
 		}
-		status := ToolDone
-		if exec_res.IsError {
-			status = ToolFailed
-		}
 		summary := exec_res.Summary
 		if summary == "" {
 			summary = call.Name
 		}
 
 		eng.mu.Lock()
-		for idx := range eng.active_tools {
-			if eng.active_tools[idx].ID == call.ID {
-				eng.active_tools[idx].Status = status
-				eng.active_tools[idx].Summary = summary
-				eng.active_tools[idx].Diff = exec_res.Diff
-			}
-		}
+		// Remove the finished tool from active_tools so it is not rendered twice
+		// alongside the persisted EntryTool appended right below.
+		eng.active_tools = removeToolActivity(eng.active_tools, call.ID)
 		if exec_res.UsageDelta != nil {
 			eng.session.Usage.TotalInputTokens += exec_res.UsageDelta.InputTokens
 			eng.session.Usage.TotalOutputTokens += exec_res.UsageDelta.OutputTokens
@@ -555,7 +547,17 @@ func (eng *Engine) executeToolCalls(ctx context.Context, calls []provider.ToolCa
 		eng.notifyLocked("tool_done")
 		eng.mu.Unlock()
 	}
+	eng.persistSession()
 	return mutated
+}
+
+func removeToolActivity(items []ToolActivity, call_id string) []ToolActivity {
+	for idx, item := range items {
+		if item.ID == call_id {
+			return append(items[:idx], items[idx+1:]...)
+		}
+	}
+	return items
 }
 
 func (eng *Engine) runPostTurnVerify(ctx context.Context) (string, bool) {

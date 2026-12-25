@@ -154,3 +154,38 @@ func TestComposerKeybindingsAndSuspend(t *testing.T) {
 		t.Fatalf("expected ActionSuspend for ctrl+z, got %v", action)
 	}
 }
+
+func TestScreenDifferAndCompactToolTranscript(t *testing.T) {
+	differ := &screenDiffer{}
+	rows := []string{"row-1", "row-2", "row-3"}
+	first := differ.BuildPatch(rows, 3, 5, true, true)
+	if !strings.Contains(first, ansi_sync_start) || !strings.Contains(first, ansi_sync_end) {
+		t.Fatalf("expected DEC synchronized update markers in first patch: %q", first)
+	}
+	if noop := differ.BuildPatch(rows, 3, 5, true, false); noop != "" {
+		t.Fatalf("expected empty patch for identical frame, got %q", noop)
+	}
+	rows[1] = "row-2-updated"
+	patch := differ.BuildPatch(rows, 3, 5, true, false)
+	if !strings.Contains(patch, "\x1b[2;1Hrow-2-updated") || strings.Contains(patch, "row-1") {
+		t.Fatalf("expected only dirty row 2 rewritten, got %q", patch)
+	}
+
+	eng := engine.New(engine.Options{ProviderName: "fake", ModelName: "luna"})
+	app := NewApp(eng, "#78a9ff")
+	snap := engine.StateSnapshot{
+		Session: engine.Session{
+			Entries: []engine.Entry{
+				{Kind: engine.EntryUser, Content: "inspect"},
+				{Kind: engine.EntryAssistant},
+				{Kind: engine.EntryTool, Summary: "read a.go"},
+				{Kind: engine.EntryTool, Summary: "read b.go"},
+			},
+		},
+	}
+	lines := app.renderTranscriptLines(snap, 80)
+	// Expect: "> inspect", "", "✓ read a.go", "✓ read b.go" (single-spaced tools, no empty spacer).
+	if len(lines) != 4 {
+		t.Fatalf("expected 4 compact transcript lines, got %d: %q", len(lines), lines)
+	}
+}

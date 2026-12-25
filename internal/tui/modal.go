@@ -36,7 +36,22 @@ type ModalInfo struct {
 }
 
 func (app *App) SetModalInfo(info ModalInfo) {
+	app.modal_mu.Lock()
 	app.modal_info = info
+	app.modal_mu.Unlock()
+}
+
+func (app *App) UpdateModalModels(models []ModelOption) {
+	app.modal_mu.Lock()
+	app.modal_info.Models = models
+	app.modal_mu.Unlock()
+	app.notifyRedraw()
+}
+
+func (app *App) getModalInfo() ModalInfo {
+	app.modal_mu.RLock()
+	defer app.modal_mu.RUnlock()
+	return app.modal_info
 }
 
 func (app *App) openModal(name string) {
@@ -80,7 +95,7 @@ func (app *App) handleModalKey(active string, key KeyEvent) bool {
 func (app *App) activateModalItem(active string) {
 	switch active {
 	case ModalModels:
-		opts := app.modal_info.Models
+		opts := app.getModalInfo().Models
 		if len(opts) == 0 {
 			app.closeModal()
 			return
@@ -112,12 +127,17 @@ func (app *App) renderModalOverlay(
 	if snap.ActiveModal == "" || len(screen) < 6 {
 		return screen, nil
 	}
-	title, body := app.modalContent(snap)
+	title, body, selected_row := app.modalContent(snap)
 	box_w := min(max(36, app.width-8), 72)
 	inner_w := box_w - 4
 	max_body := max(3, len(screen)-6)
 	if len(body) > max_body {
-		body = body[:max_body]
+		start := 0
+		if selected_row >= max_body {
+			start = selected_row - max_body + 1
+		}
+		end := min(len(body), start+max_body)
+		body = body[start:end]
 	}
 
 	box_lines := make([]string, 0, len(body)+4)
@@ -166,16 +186,18 @@ func (app *App) renderModalOverlay(
 	return screen, rect
 }
 
-func (app *App) modalContent(snap engine.StateSnapshot) (string, []string) {
+func (app *App) modalContent(snap engine.StateSnapshot) (string, []string, int) {
+	info := app.getModalInfo()
 	switch snap.ActiveModal {
 	case ModalModels:
-		opts := app.modal_info.Models
+		opts := info.Models
 		if len(opts) == 0 {
 			return "Switch Session Model", []string{
-				"No profile models listed. Use /model <provider/model>.",
-			}
+				"Loading models... (or use /model <provider/model>)",
+			}, 0
 		}
 		sel := min(app.modal_idx, len(opts)-1)
+		app.modal_idx = sel
 		lines := make([]string, len(opts))
 		for idx, opt := range opts {
 			prefix := "  "
@@ -188,12 +210,13 @@ func (app *App) modalContent(snap engine.StateSnapshot) (string, []string) {
 			}
 			lines[idx] = fmt.Sprintf("%s%s/%s%s", prefix, opt.Provider, opt.Model, active_tag)
 		}
-		return "Switch Session Model (session only)", lines
+		return fmt.Sprintf("Switch Session Model (%d available)", len(opts)), lines, sel
 	case ModalTasks:
 		if len(snap.Session.Todos) == 0 {
-			return "Session Tasks", []string{"No tasks in this session yet."}
+			return "Session Tasks", []string{"No tasks in this session yet."}, 0
 		}
 		sel := min(app.modal_idx, len(snap.Session.Todos)-1)
+		app.modal_idx = sel
 		lines := make([]string, len(snap.Session.Todos))
 		for idx, todo := range snap.Session.Todos {
 			prefix := "  "
@@ -209,11 +232,13 @@ func (app *App) modalContent(snap engine.StateSnapshot) (string, []string) {
 			}
 			lines[idx] = fmt.Sprintf("%s%s %s", prefix, box, todo.Content)
 		}
-		return "Session Tasks", lines
+		return "Session Tasks", lines, sel
 	case ModalHelp:
-		return helpModalContent()
+		title, lines := helpModalContent()
+		return title, lines, 0
 	default:
-		return app.settingsModalContent(snap)
+		title, lines := settingsModalContent(snap, info)
+		return title, lines, 0
 	}
 }
 
@@ -236,16 +261,16 @@ func helpModalContent() (string, []string) {
 	}
 }
 
-func (app *App) settingsModalContent(snap engine.StateSnapshot) (string, []string) {
+func settingsModalContent(snap engine.StateSnapshot, info ModalInfo) (string, []string) {
 	lines := []string{
 		fmt.Sprintf("Profile:      %s", snap.Session.Profile),
-		fmt.Sprintf("Orchestrator: %s", app.modal_info.Orchestrator),
-		fmt.Sprintf("Subagent:     %s", app.modal_info.Subagent),
+		fmt.Sprintf("Orchestrator: %s", info.Orchestrator),
+		fmt.Sprintf("Subagent:     %s", info.Subagent),
 		fmt.Sprintf("Active:       %s/%s", snap.Session.Provider, snap.Session.Model),
 		"",
 		"Providers:",
 	}
-	for _, prov := range app.modal_info.Providers {
+	for _, prov := range info.Providers {
 		host_note := ""
 		if !prov.Allowed {
 			host_note = " (host restricted)"
