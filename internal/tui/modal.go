@@ -76,11 +76,11 @@ func (app *App) handleModalKey(active string, key KeyEvent) bool {
 	switch key.Name {
 	case "esc":
 		app.closeModal()
-	case "up":
+	case "up", "ctrl+p", "ctrl+k":
 		if app.modal_idx > 0 {
 			app.modal_idx--
 		}
-	case "down":
+	case "down", "ctrl+n", "ctrl+j":
 		app.modal_idx++
 	case "enter":
 		app.activateModalItem(active)
@@ -250,7 +250,14 @@ func helpModalContent() (string, []string) {
 		"Alt+S             Settings & provider auth status",
 		"Ctrl+/ / Alt+H    Show this keybindings help",
 		"Tab / Up / Down   Autocomplete / commands & @ files",
-		"Ctrl+A / Ctrl+E   Start / end of line (Ctrl+U clear)",
+		"Up / Down / C-P/N Cycle prompt history (or move wrapped lines)",
+		"Ctrl+A / Ctrl+E   Start / end of line",
+		"Ctrl+U / Ctrl+K   Kill to line start / line end",
+		"Ctrl+W (Alt+BS)   Kill previous word (readline word)",
+		"Alt+B / Alt+F     Move back / forward one word",
+		"Alt+D             Kill word forward",
+		"Ctrl+Y            Yank last killed text",
+		"Ctrl+L / Ctrl+D   Redraw / delete char (quit when empty)",
 		"PgUp / PgDn       Scroll chat (or mouse wheel)",
 		"Mouse drag        Highlight & copy plain text",
 		"Esc               Cancel active turn / close modal",

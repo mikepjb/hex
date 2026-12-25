@@ -51,6 +51,7 @@ type App struct {
 	anim           *SparkAnim
 	composer       Composer
 	history        *InputHistory
+	kill_buffer    string
 	width          int
 	height         int
 	scroll_lines   int
@@ -85,6 +86,7 @@ func NewApp(eng *engine.Engine, accent string) *App {
 		markdown:    NewMarkdownRenderer(palette),
 		anim:        NewSparkAnim(uint64(time.Now().UnixNano()), accent),
 		history:     NewInputHistory(""),
+		kill_buffer: "",
 		width:       100,
 		height:      32,
 		git_branch:  detectGitBranch(work_dir),
@@ -212,23 +214,66 @@ func (app *App) HandleKey(key KeyEvent) KeyAction {
 }
 
 func (app *App) handleComposerKey(key KeyEvent) KeyAction {
-	switch key.Name {
+	if action, handled := app.handleComposerNamedKey(key.Name); handled {
+		return action
+	}
+	if key.Rune != 0 {
+		app.composer.Insert(key.Rune)
+		app.picker_idx = 0
+	}
+	return ActionNone
+}
+
+// handleComposerNamedKey dispatches non-printable keys and reports whether the
+// key was consumed so the caller can fall back to inserting a rune.
+func (app *App) handleComposerNamedKey(name string) (KeyAction, bool) {
+	switch name {
 	case "esc":
 		app.notice = ""
 		app.engine.Cancel()
-		return ActionCancel
+		return ActionCancel, true
+	case "enter":
+		return app.submitComposer(), true
+	case "ctrl+d":
+		if app.composer.Value() == "" {
+			return ActionQuit, true
+		}
+		app.composer.Delete()
+		return ActionNone, true
+	case "ctrl+l":
+		app.notice = ""
+		return ActionNone, true
 	case "alt+m":
 		app.openModal(ModalModels)
+		return ActionNone, true
 	case "alt+s":
 		app.openModal(ModalSettings)
+		return ActionNone, true
 	case "ctrl+/", "alt+h":
 		app.openModal(ModalHelp)
+		return ActionNone, true
+	}
+	if action, handled := app.handleComposerEditKey(name); handled {
+		return action, true
+	}
+	return ActionNone, false
+}
+
+// handleComposerEditKey handles cursor movement, kills, and panel scrolling.
+func (app *App) handleComposerEditKey(name string) (KeyAction, bool) {
+	switch name {
 	case "ctrl+a":
 		app.composer.MoveLineStart()
 	case "ctrl+e":
 		app.composer.MoveLineEnd()
-	case "ctrl+u":
-		app.composer.ClearLine()
+	case "ctrl+b":
+		app.composer.MoveLeft()
+	case "ctrl+f":
+		app.composer.MoveRight()
+	case "alt+b":
+		app.composer.MoveWordLeft()
+	case "alt+f":
+		app.composer.MoveWordRight()
 	case "left":
 		app.composer.MoveLeft()
 	case "right":
@@ -255,15 +300,40 @@ func (app *App) handleComposerKey(key KeyEvent) KeyAction {
 	case "ctrl+j", "alt+enter":
 		app.composer.Insert('\n')
 		app.picker_idx = 0
-	case "enter":
-		return app.submitComposer()
 	default:
-		if key.Rune != 0 {
-			app.composer.Insert(key.Rune)
-			app.picker_idx = 0
-		}
+		return app.handleComposerKillKey(name)
 	}
-	return ActionNone
+	return ActionNone, true
+}
+
+// handleComposerKillKey runs the readline kill/yank bindings against the kill
+// buffer so the main edit switch stays short.
+func (app *App) handleComposerKillKey(name string) (KeyAction, bool) {
+	switch name {
+	case "ctrl+u":
+		app.kill_buffer = app.composer.KillToLineStart()
+	case "ctrl+k":
+		app.kill_buffer = app.composer.KillToLineEnd()
+	case "ctrl+w":
+		app.kill_buffer = app.composer.KillWordBackward()
+	case "alt+backspace":
+		app.kill_buffer = app.composer.KillWordBackwardWord()
+	case "alt+d":
+		app.kill_buffer = app.composer.KillWordForward()
+	case "ctrl+y":
+		app.yankKillBuffer()
+	default:
+		return ActionNone, false
+	}
+	return ActionNone, true
+}
+
+func (app *App) yankKillBuffer() {
+	if app.kill_buffer == "" {
+		return
+	}
+	app.composer.InsertString(app.kill_buffer)
+	app.picker_idx = 0
 }
 
 // composerTextWidth mirrors the renderer's usable text width so soft wraps in

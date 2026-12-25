@@ -80,7 +80,14 @@ hex auth status          # show provider auth & endpoint status
 | `Alt+S` | Open settings & provider auth status modal |
 | `Ctrl+/` or `Alt+H` | Open keybindings & slash commands help modal |
 | `Tab` / `Up` / `Down` | Navigate & autocomplete `/` commands or `@file` mentions |
-| `Ctrl+A` / `Ctrl+E` / `Ctrl+U` | Line start / line end / clear input |
+| `Up` / `Down`, `Ctrl+P` / `Ctrl+N` | Cycle prompt history or move between input rows |
+| `Ctrl+A` / `Ctrl+E` | Line start / line end |
+| `Ctrl+U` / `Ctrl+K` | Kill to line start / kill to line end |
+| `Ctrl+W` / `Alt+Backspace` | Kill previous word (whitespace / readline word boundary) |
+| `Alt+B` / `Alt+F` | Move back / forward one word |
+| `Alt+D` | Kill word forward |
+| `Ctrl+Y` | Yank (paste) the last killed text |
+| `Ctrl+L` / `Ctrl+D` | Redraw screen / delete char (quits when input is empty) |
 | `PgUp` / `PgDn` / Mouse wheel | Scroll transcript |
 | Mouse drag + release | Highlight & copy plain text to clipboard |
 | `Esc` | Cancel active turn / close modal |

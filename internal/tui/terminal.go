@@ -206,66 +206,68 @@ func readKeyLoop(file *os.File, out chan<- KeyEvent) {
 	}
 }
 
+// control_key_names maps single-byte control codes to composer key names so the
+// byte loop stays a short lookup instead of one case per binding.
+var control_key_names = map[byte]string{
+	0x01: "ctrl+a",
+	0x02: "ctrl+b",
+	0x03: "ctrl+c",
+	0x04: "ctrl+d",
+	0x05: "ctrl+e",
+	0x06: "ctrl+f",
+	0x0b: "ctrl+k",
+	0x0c: "ctrl+l",
+	0x0e: "ctrl+n",
+	0x0f: "ctrl+o",
+	0x10: "ctrl+p",
+	0x11: "ctrl+q",
+	0x15: "ctrl+u",
+	0x17: "ctrl+w",
+	0x19: "ctrl+y",
+	0x1a: "ctrl+z",
+	0x1f: "ctrl+/",
+}
+
 func parseInputBytes(data []byte) []KeyEvent {
 	var events []KeyEvent
 	for index := 0; index < len(data); {
 		b := data[index]
-		switch b {
-		case 0x1b:
+		if b == 0x1b {
 			ev, consumed := parseEscapeSeq(data[index:])
 			events = append(events, ev)
 			index += consumed
-		case 0x03:
-			events = append(events, KeyEvent{Name: "ctrl+c"})
-			index++
-		case 0x11:
-			events = append(events, KeyEvent{Name: "ctrl+q"})
-			index++
-		case 0x1a:
-			events = append(events, KeyEvent{Name: "ctrl+z"})
-			index++
-		case 0x0f:
-			events = append(events, KeyEvent{Name: "ctrl+o"})
-			index++
-		case 0x01:
-			events = append(events, KeyEvent{Name: "ctrl+a"})
-			index++
-		case 0x05:
-			events = append(events, KeyEvent{Name: "ctrl+e"})
-			index++
-		case 0x0e:
-			events = append(events, KeyEvent{Name: "ctrl+n"})
-			index++
-		case 0x10:
-			events = append(events, KeyEvent{Name: "ctrl+p"})
-			index++
-		case 0x15:
-			events = append(events, KeyEvent{Name: "ctrl+u"})
-			index++
-		case 0x1f:
-			events = append(events, KeyEvent{Name: "ctrl+/"})
-			index++
-		case '\t':
-			events = append(events, KeyEvent{Name: "tab"})
-			index++
-		case '\r':
-			events = append(events, KeyEvent{Name: "enter"})
-			index++
-		case '\n':
-			events = append(events, KeyEvent{Name: "ctrl+j"})
-			index++
-		case 0x7f, 0x08:
-			events = append(events, KeyEvent{Name: "backspace"})
-			index++
-		default:
-			r, size := utf8.DecodeRune(data[index:])
-			if r != utf8.RuneError {
-				events = append(events, KeyEvent{Rune: r})
-			}
-			index += max(1, size)
+			continue
 		}
+		if name, ok := namedByteKey(b); ok {
+			events = append(events, KeyEvent{Name: name})
+			index++
+			continue
+		}
+		r, size := utf8.DecodeRune(data[index:])
+		if r != utf8.RuneError {
+			events = append(events, KeyEvent{Rune: r})
+		}
+		index += max(1, size)
 	}
 	return events
+}
+
+// namedByteKey resolves control bytes and common ASCII keys to key names.
+func namedByteKey(b byte) (string, bool) {
+	if name, ok := control_key_names[b]; ok {
+		return name, true
+	}
+	switch b {
+	case '\t':
+		return "tab", true
+	case '\r':
+		return "enter", true
+	case '\n':
+		return "ctrl+j", true
+	case 0x7f, 0x08:
+		return "backspace", true
+	}
+	return "", false
 }
 
 func parseEscapeSeq(seq []byte) (KeyEvent, int) {
@@ -275,14 +277,11 @@ func parseEscapeSeq(seq []byte) (KeyEvent, int) {
 	if seq[1] == '\r' || seq[1] == '\n' {
 		return KeyEvent{Name: "alt+enter"}, 2
 	}
-	if seq[1] == 'm' || seq[1] == 'M' {
-		return KeyEvent{Name: "alt+m"}, 2
+	if seq[1] == 0x7f || seq[1] == 0x08 {
+		return KeyEvent{Name: "alt+backspace"}, 2
 	}
-	if seq[1] == 's' || seq[1] == 'S' {
-		return KeyEvent{Name: "alt+s"}, 2
-	}
-	if seq[1] == 'h' || seq[1] == 'H' {
-		return KeyEvent{Name: "alt+h"}, 2
+	if name, ok := parseAltLetter(seq[1]); ok {
+		return KeyEvent{Name: name}, 2
 	}
 	if seq[1] == '[' && len(seq) >= 3 {
 		if seq[2] == '<' {
@@ -318,6 +317,26 @@ func parseEscapeSeq(seq []byte) (KeyEvent, int) {
 		}
 	}
 	return KeyEvent{Name: "esc"}, 1
+}
+
+// parseAltLetter maps ESC-prefixed letters to "alt+<letter>" bindings so
+// readline-style word moves (Alt+B, Alt+F, Alt+D) work without modifiers.
+func parseAltLetter(b byte) (string, bool) {
+	switch b {
+	case 'b', 'B':
+		return "alt+b", true
+	case 'f', 'F':
+		return "alt+f", true
+	case 'd', 'D':
+		return "alt+d", true
+	case 'm', 'M':
+		return "alt+m", true
+	case 's', 'S':
+		return "alt+s", true
+	case 'h', 'H':
+		return "alt+h", true
+	}
+	return "", false
 }
 
 func parseSGRMouse(seq []byte) (KeyEvent, int, bool) {

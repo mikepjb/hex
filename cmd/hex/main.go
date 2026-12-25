@@ -71,7 +71,11 @@ Chat Keybindings:
   Ctrl+/ / Alt+H    Show keybindings & slash commands modal
   Modal Up/Down     Ctrl+J/K or Ctrl+N/P move · type to fuzzy filter models
   Tab / Up / Down   Autocomplete / commands & @ file mentions
-  Ctrl+A / Ctrl+E   Start / end of line (Ctrl+U clear input)
+  Up / Down / C-P/N Cycle prompt history or move wrapped input lines
+  Ctrl+A / Ctrl+E   Start / end of line (Ctrl+U / Ctrl+K kill line)
+  Ctrl+W            Kill previous word (Alt+BS readline word, Alt+D forward)
+  Alt+B / Alt+F     Move back / forward one word; Ctrl+Y yanks last kill
+  Ctrl+L / Ctrl+D   Redraw screen / delete char (quit when input empty)
   PgUp / PgDn       Scroll chat (mouse wheel & drag-to-copy supported)
   Esc               Cancel active turn or close modal
   Ctrl+Z            Suspend to shell (fg to resume)

@@ -142,6 +142,59 @@ func (c *Composer) MoveWordRight() {
 	c.resetGoal()
 }
 
+// KillRange removes runes in [start, end), parks the cursor at start, and
+// returns the removed text so the caller can feed the kill buffer.
+func (c *Composer) KillRange(start int, end int) string {
+	start = max(0, min(start, len(c.runes)))
+	end = max(start, min(end, len(c.runes)))
+	killed := string(c.runes[start:end])
+	updated := make([]rune, 0, start+(len(c.runes)-end))
+	updated = append(updated, c.runes[:start]...)
+	updated = append(updated, c.runes[end:]...)
+	c.runes = updated
+	c.cursor = start
+	c.resetGoal()
+	return killed
+}
+
+// KillWordBackward implements bash Ctrl+W: kill back to the previous
+// whitespace boundary, not just the previous identifier boundary.
+func (c *Composer) KillWordBackward() string {
+	return c.KillRange(c.wordStartLeft(false), c.cursor)
+}
+
+// KillWordBackwardWord implements readline backward-kill-word (Alt+Backspace).
+func (c *Composer) KillWordBackwardWord() string {
+	return c.KillRange(c.wordStartLeft(true), c.cursor)
+}
+
+func (c *Composer) KillWordForward() string {
+	end := c.cursor
+	for end < len(c.runes) && isSpaceRune(c.runes[end]) {
+		end++
+	}
+	for end < len(c.runes) && isWordRune(c.runes[end]) {
+		end++
+	}
+	return c.KillRange(c.cursor, end)
+}
+
+func (c *Composer) KillToLineStart() string {
+	start := c.cursor
+	for start > 0 && c.runes[start-1] != '\n' {
+		start--
+	}
+	return c.KillRange(start, c.cursor)
+}
+
+func (c *Composer) KillToLineEnd() string {
+	end := c.cursor
+	for end < len(c.runes) && c.runes[end] != '\n' {
+		end++
+	}
+	return c.KillRange(c.cursor, end)
+}
+
 // VisualRows splits the buffer into soft-wrapped rows at the given text width,
 // preserving explicit newlines as row boundaries.
 func (c *Composer) VisualRows(width int) []composerRow {
@@ -271,10 +324,4 @@ func isWordRune(r rune) bool {
 
 func isSpaceRune(r rune) bool {
 	return r == ' ' || r == '\t' || r == '\n' || r == '\r'
-}
-
-func (c *Composer) ClearLine() {
-	c.runes = nil
-	c.cursor = 0
-	c.resetGoal()
 }
