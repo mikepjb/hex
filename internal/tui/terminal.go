@@ -17,7 +17,9 @@ import (
 const (
 	ansi_enter_alt_screen = "\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?1004h"
 	ansi_exit_alt_screen  = "\x1b[?1004l\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?25h\x1b[?1049l"
-	ansi_clear_home       = "\x1b[H"
+	ansi_sync_start       = "\x1b[?2026h"
+	ansi_sync_end         = "\x1b[?2026l"
+	ansi_clear_screen     = "\x1b[2J"
 	ansi_hide_cursor      = "\x1b[?25l"
 	ansi_show_cursor      = "\x1b[?25h"
 )
@@ -52,47 +54,127 @@ func RunTerminal(ctx context.Context, app *App) error {
 	ticker := time.NewTicker(anim_frame_interval)
 	defer ticker.Stop()
 
-	drawScreen(app)
+	differ := &screenDiffer{}
+	dirty := false
+	drawScreen(app, differ, true)
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-winch:
 			updateTermSize(fd, app)
-			drawScreen(app)
+			dirty = false
+			drawScreen(app, differ, true)
 		case <-updates:
-			drawScreen(app)
+			dirty = true
+		case <-app.redraw_ch:
+			dirty = true
 		case <-ticker.C:
-			app.Tick()
 			if app.engine.Snapshot().Streaming {
-				drawScreen(app)
+				app.Tick()
+				dirty = true
+			}
+			if dirty {
+				dirty = false
+				drawScreen(app, differ, false)
 			}
 		case key, ok := <-keys:
 			if !ok {
 				return nil
 			}
-			action := app.HandleKey(key)
-			if action == ActionQuit {
-				app.engine.Cancel()
+			done, force_full := handleTerminalKey(app, key, fd, old_state)
+			if done {
 				return nil
 			}
-			if action == ActionSuspend {
-				suspendTerminal(fd, old_state)
-				updateTermSize(fd, app)
-			}
-			drawScreen(app)
+			dirty = false
+			drawScreen(app, differ, force_full)
 		}
 	}
 }
 
-func drawScreen(app *App) {
-	screen, _ := app.RenderFrame()
-	row, col, visible := app.CursorPosition()
-	cursor_seq := ansi_hide_cursor
-	if visible {
-		cursor_seq = fmt.Sprintf("\x1b[%d;%dH%s", row, col, ansi_show_cursor)
+func handleTerminalKey(app *App, key KeyEvent, fd int, old_state *term.State) (bool, bool) {
+	action := app.HandleKey(key)
+	if action == ActionQuit {
+		app.engine.Cancel()
+		return true, false
 	}
-	_, _ = os.Stdout.WriteString(ansi_hide_cursor + ansi_clear_home + screen + cursor_seq)
+	if action == ActionSuspend {
+		suspendTerminal(fd, old_state)
+		updateTermSize(fd, app)
+		return false, true
+	}
+	return false, false
+}
+
+type screenDiffer struct {
+	prev_rows       []string
+	prev_cursor_row int
+	prev_cursor_col int
+	prev_cursor_vis bool
+}
+
+func (differ *screenDiffer) BuildPatch(
+	rows []string,
+	cursor_row int,
+	cursor_col int,
+	cursor_vis bool,
+	force_full bool,
+) string {
+	full := force_full || len(differ.prev_rows) != len(rows)
+	var b strings.Builder
+	any_row_changed := false
+	if full {
+		b.WriteString(ansi_sync_start)
+		b.WriteString(ansi_hide_cursor)
+		b.WriteString(ansi_clear_screen)
+		for idx, row := range rows {
+			fmt.Fprintf(&b, "\x1b[%d;1H%s", idx+1, row)
+		}
+		any_row_changed = len(rows) > 0
+	} else {
+		for idx, row := range rows {
+			if differ.prev_rows[idx] == row {
+				continue
+			}
+			if !any_row_changed {
+				b.WriteString(ansi_sync_start)
+				b.WriteString(ansi_hide_cursor)
+				any_row_changed = true
+			}
+			fmt.Fprintf(&b, "\x1b[%d;1H%s", idx+1, row)
+		}
+	}
+
+	cursor_changed := full ||
+		cursor_vis != differ.prev_cursor_vis ||
+		(cursor_vis && (cursor_row != differ.prev_cursor_row ||
+			cursor_col != differ.prev_cursor_col))
+	if !any_row_changed && !cursor_changed {
+		return ""
+	}
+	if !any_row_changed {
+		b.WriteString(ansi_sync_start)
+	}
+	if cursor_vis {
+		fmt.Fprintf(&b, "\x1b[%d;%dH%s", cursor_row, cursor_col, ansi_show_cursor)
+	} else {
+		b.WriteString(ansi_hide_cursor)
+	}
+	b.WriteString(ansi_sync_end)
+
+	differ.prev_rows = append(differ.prev_rows[:0], rows...)
+	differ.prev_cursor_row = cursor_row
+	differ.prev_cursor_col = cursor_col
+	differ.prev_cursor_vis = cursor_vis
+	return b.String()
+}
+
+func drawScreen(app *App, differ *screenDiffer, force_full bool) {
+	rows, _ := app.RenderRows()
+	row, col, visible := app.CursorPosition()
+	if patch := differ.BuildPatch(rows, row, col, visible, force_full); patch != "" {
+		_, _ = os.Stdout.WriteString(patch)
+	}
 }
 
 func updateTermSize(fd int, app *App) {

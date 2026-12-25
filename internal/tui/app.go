@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"hex/internal/engine"
@@ -67,8 +68,10 @@ type App struct {
 	focused        bool
 	cursor_row     int
 	cursor_col     int
+	modal_mu       sync.RWMutex
 	modal_info     ModalInfo
 	modal_idx      int
+	redraw_ch      chan struct{}
 }
 
 func NewApp(eng *engine.Engine, accent string) *App {
@@ -87,6 +90,17 @@ func NewApp(eng *engine.Engine, accent string) *App {
 		copy_fn:     CopyToClipboard,
 		files_cache: ScanWorkspaceFiles(work_dir),
 		focused:     true,
+		redraw_ch:   make(chan struct{}, 4),
+	}
+}
+
+func (app *App) notifyRedraw() {
+	if app.redraw_ch == nil {
+		return
+	}
+	select {
+	case app.redraw_ch <- struct{}{}:
+	default:
 	}
 }
 
@@ -368,6 +382,11 @@ func (app *App) computeGeometry(
 }
 
 func (app *App) RenderFrame() (string, engine.LayoutFrame) {
+	rows, frame := app.RenderRows()
+	return strings.Join(rows, "\r\n"), frame
+}
+
+func (app *App) RenderRows() ([]string, engine.LayoutFrame) {
 	snap := app.engine.Snapshot()
 	suggestions, popup_kind := app.activeSuggestions()
 	popup_rows := len(suggestions)
@@ -405,7 +424,7 @@ func (app *App) RenderFrame() (string, engine.LayoutFrame) {
 		plain[idx] = StripANSI(row)
 	}
 	app.last_plain = plain
-	return strings.Join(screen, "\r\n"), geom.frame
+	return screen, geom.frame
 }
 
 func (app *App) renderPopupLines(
@@ -475,25 +494,48 @@ func (app *App) renderChatViewport(
 
 func (app *App) renderTranscriptLines(snap engine.StateSnapshot, inner_width int) []string {
 	var lines []string
+	var prev_kind engine.EntryKind
 	for _, entry := range snap.Session.Entries {
-		lines = append(lines, app.renderEntry(entry, inner_width)...)
-		lines = append(lines, "")
+		rendered := app.renderEntry(entry, inner_width)
+		if len(rendered) == 0 {
+			continue
+		}
+		// Keep consecutive tool entries single-spaced; separate other blocks with 1 blank row.
+		if len(lines) > 0 && (prev_kind != engine.EntryTool || entry.Kind != engine.EntryTool) {
+			lines = append(lines, "")
+		}
+		lines = append(lines, rendered...)
+		prev_kind = entry.Kind
 	}
 	if snap.LiveThinking != "" {
+		if len(lines) > 0 {
+			lines = append(lines, "")
+		}
 		lines = append(lines, app.renderSurfaceBox(
 			"thinking",
 			snap.LiveThinking,
 			inner_width,
 			thinking_box_rows_max,
 		)...)
+		prev_kind = ""
 	}
 	for _, tool := range snap.ActiveTools {
+		if len(lines) > 0 && prev_kind != engine.EntryTool {
+			lines = append(lines, "")
+		}
 		lines = append(lines, app.renderActiveTool(tool, inner_width)...)
+		prev_kind = engine.EntryTool
 	}
 	if snap.LiveContent != "" {
+		if len(lines) > 0 {
+			lines = append(lines, "")
+		}
 		lines = append(lines, app.markdown.Render(snap.LiveContent, inner_width)...)
 	}
 	if snap.LastError != "" {
+		if len(lines) > 0 {
+			lines = append(lines, "")
+		}
 		lines = append(lines, fgText(app.palette.Failure, "error: "+snap.LastError))
 	}
 	return lines
@@ -535,7 +577,17 @@ func (app *App) renderEntry(entry engine.Entry, inner_width int) []string {
 			icon = fgText(app.palette.Failure, "✗")
 		}
 		summary := truncatePlain(entry.Summary, min(inner_width-3, tool_summary_cols_max))
-		return []string{icon + " " + fgText(app.palette.Muted, summary)}
+		out := []string{icon + " " + fgText(app.palette.Muted, summary)}
+		if entry.Diff != "" {
+			diff_lines := RenderDiffLines(entry.Diff, max(8, inner_width-2), app.palette)
+			if len(diff_lines) > tool_preview_rows_max {
+				diff_lines = diff_lines[:tool_preview_rows_max]
+			}
+			for _, dl := range diff_lines {
+				out = append(out, " "+dl)
+			}
+		}
+		return out
 	case engine.EntryVerify:
 		return app.renderSurfaceBox("verify", entry.Content, inner_width, thinking_box_rows_max)
 	default:

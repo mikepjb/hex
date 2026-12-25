@@ -29,6 +29,10 @@ func main() {
 }
 
 func run(args []string) int {
+	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help") {
+		printHelp()
+		return 0
+	}
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 		return runTUI(args)
 	}
@@ -44,15 +48,53 @@ func run(args []string) int {
 	case "__sandbox":
 		return runSandboxHelper(args[1:])
 	default:
-		fmt.Fprintf(os.Stderr, "hex: unknown command %q\n", args[0])
+		fmt.Fprintf(os.Stderr, "hex: unknown command %q (run 'hex --help')\n", args[0])
 		return 2
 	}
 }
 
+func printHelp() {
+	fmt.Print(`hex - minimal Go coding agent harness
+
+Usage:
+  hex [--profile <name>]                Start interactive chat TUI
+  hex auth <login|set|status>           Manage provider OAuth logins & API keys
+  hex serve [--profile <name>] [flags]  Start background daemon (--foreground, --listen, --status)
+  hex schedule <add|list|remove|run>    Manage scheduled background jobs
+  hex --help                            Show this help
+
+Chat Keybindings:
+  Enter             Send prompt / run slash command
+  Ctrl+J / Alt+Ent  Insert newline in multiline composer
+  Alt+M             Switch session model (filtered by active profile)
+  Alt+S             Settings & provider auth status modal
+  Ctrl+/ / Alt+H    Show keybindings & slash commands modal
+  Modal Up/Down     Ctrl+J/K or Ctrl+N/P move · type to fuzzy filter models
+  Tab / Up / Down   Autocomplete / commands & @ file mentions
+  Ctrl+A / Ctrl+E   Start / end of line (Ctrl+U clear input)
+  PgUp / PgDn       Scroll chat (mouse wheel & drag-to-copy supported)
+  Esc               Cancel active turn or close modal
+  Ctrl+Z            Suspend to shell (fg to resume)
+  Ctrl+C / Ctrl+Q   Quit
+
+Slash Commands:
+  /models  /settings  /tasks  /help  /skill <name>  /copy  /new  /sessions  /load <id>
+
+Config & Data:
+  ~/.config/hex/config.yaml   Profiles, providers, models, accent color
+  ~/.config/hex/auth.json     OAuth tokens & API keys (0600, sandbox-protected)
+  ~/.config/hex/models.yaml   Cached provider model catalogs
+`)
+}
+
 func runTUI(args []string) int {
 	fs := flag.NewFlagSet("hex", flag.ContinueOnError)
+	fs.Usage = printHelp
 	profile := fs.String("profile", "", "config profile name")
 	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
 		return 2
 	}
 	data_dir, err := config.DataDir(os.Getenv)
@@ -61,7 +103,7 @@ func runTUI(args []string) int {
 		return 1
 	}
 	work_dir, _ := os.Getwd()
-	eng, _, accent, modal_info, err := buildRuntimeFull(data_dir, *profile, work_dir, nil)
+	rt, err := buildRuntimeFull(data_dir, *profile, work_dir, nil)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "hex: %v\n", err)
 		return 1
@@ -69,8 +111,9 @@ func runTUI(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	app := tui.NewApp(eng, accent)
-	app.SetModalInfo(modal_info)
+	app := tui.NewApp(rt.engine, rt.accent)
+	app.SetModalInfo(rt.modalInfo())
+	rt.refreshModelsAsync(ctx, app)
 	if err := tui.RunTerminal(ctx, app); err != nil {
 		fmt.Fprintf(os.Stderr, "hex: %v\n", err)
 		return 1
@@ -196,14 +239,28 @@ func buildRuntime(
 	return buildRuntimeWithAuth(data_dir, profile_name, work_dir, nil)
 }
 
+type runtimeBundle struct {
+	engine      *engine.Engine
+	auth_store  *auth.Store
+	cfg         config.Config
+	profile     config.ResolvedProfile
+	cache       *config.ModelCache
+	hostname    string
+	accent      string
+	buildClient func(config.ModelChoice) (provider.Client, error)
+}
+
 func buildRuntimeWithAuth(
 	data_dir string,
 	profile_name string,
 	work_dir string,
 	auth_store *auth.Store,
 ) (*engine.Engine, *auth.Store, string, error) {
-	eng, resolved, accent, _, err := buildRuntimeFull(data_dir, profile_name, work_dir, auth_store)
-	return eng, resolved, accent, err
+	rt, err := buildRuntimeFull(data_dir, profile_name, work_dir, auth_store)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	return rt.engine, rt.auth_store, rt.accent, nil
 }
 
 func buildRuntimeFull(
@@ -211,47 +268,38 @@ func buildRuntimeFull(
 	profile_name string,
 	work_dir string,
 	auth_store *auth.Store,
-) (*engine.Engine, *auth.Store, string, tui.ModalInfo, error) {
+) (*runtimeBundle, error) {
 	cfg_path, err := config.Path(os.Getenv)
 	if err != nil {
-		return nil, nil, "", tui.ModalInfo{}, err
+		return nil, err
 	}
 	cfg, err := config.Load(cfg_path)
 	if err != nil {
-		return nil, nil, "", tui.ModalInfo{}, err
+		return nil, err
 	}
 	if auth_store == nil {
 		auth_store, err = auth.Open(auth.Path(cfg_path, os.Getenv))
 		if err != nil {
-			return nil, nil, "", tui.ModalInfo{}, err
+			return nil, err
 		}
 	}
+	cache, _ := config.LoadModelCache(config.CachePath(cfg_path))
 	hostname, _ := os.Hostname()
-
 	resolved_profile, err := cfg.ResolveProfile(profile_name, hostname)
 	if err != nil {
-		return nil, nil, "", tui.ModalInfo{}, err
+		return nil, err
 	}
 	buildClient := makeClientBuilder(cfg, auth_store, resolved_profile, hostname)
 	orch_client, err := buildClient(resolved_profile.Orchestrator)
 	if err != nil {
-		return nil, nil, "", tui.ModalInfo{}, err
+		return nil, err
 	}
-	executable, _ := os.Executable()
-	registry, err := tools.NewRegistry(work_dir, executable)
+	registry, prompt_opts, err := buildToolRegistry(
+		cfg_path, data_dir, work_dir, cfg.SystemPrompt, resolved_profile, buildClient,
+	)
 	if err != nil {
-		return nil, nil, "", tui.ModalInfo{}, err
+		return nil, err
 	}
-	if sched_store, sched_err := schedule.OpenStore(data_dir); sched_err == nil {
-		registry.SetScheduleStore(sched_store)
-	}
-
-	prompt_opts := prompt.Options{
-		ConfigDir:    filepath.Dir(cfg_path),
-		WorkDir:      work_dir,
-		CustomPrompt: cfg.SystemPrompt,
-	}
-	wireSubagentRunner(registry, resolved_profile, buildClient, prompt_opts, work_dir)
 
 	eng := engine.New(engine.Options{
 		ProfileName:      resolved_profile.Name,
@@ -272,16 +320,38 @@ func buildRuntimeFull(
 		},
 	})
 	registry.SetTodoCallback(eng.SetTodos)
-	modal_info := buildModalInfo(cfg, auth_store, resolved_profile, hostname)
-	return eng, auth_store, cfg.AccentColor, modal_info, nil
+	return &runtimeBundle{
+		engine: eng, auth_store: auth_store, cfg: cfg, profile: resolved_profile,
+		cache: cache, hostname: hostname, accent: cfg.AccentColor, buildClient: buildClient,
+	}, nil
 }
 
-func buildModalInfo(
-	cfg config.Config,
-	auth_store *auth.Store,
+func buildToolRegistry(
+	cfg_path string,
+	data_dir string,
+	work_dir string,
+	custom_prompt string,
 	profile config.ResolvedProfile,
-	hostname string,
-) tui.ModalInfo {
+	build_client func(config.ModelChoice) (provider.Client, error),
+) (*tools.Registry, prompt.Options, error) {
+	executable, _ := os.Executable()
+	registry, err := tools.NewRegistry(work_dir, executable)
+	if err != nil {
+		return nil, prompt.Options{}, err
+	}
+	if sched_store, sched_err := schedule.OpenStore(data_dir); sched_err == nil {
+		registry.SetScheduleStore(sched_store)
+	}
+	prompt_opts := prompt.Options{
+		ConfigDir:    filepath.Dir(cfg_path),
+		WorkDir:      work_dir,
+		CustomPrompt: custom_prompt,
+	}
+	wireSubagentRunner(registry, profile, build_client, prompt_opts, work_dir)
+	return registry, prompt_opts, nil
+}
+
+func (rt *runtimeBundle) allowedModels() []tui.ModelOption {
 	seen := map[string]bool{}
 	var models []tui.ModelOption
 	addModel := func(choice config.ModelChoice) {
@@ -289,42 +359,90 @@ func buildModalInfo(
 		if choice.Provider == "" || choice.Model == "" || seen[key] {
 			return
 		}
-		if profile.AllowChoice(choice, cfg, hostname) == nil {
+		if rt.profile.AllowChoice(choice, rt.cfg, rt.hostname) == nil {
 			seen[key] = true
 			models = append(models, tui.ModelOption{Provider: choice.Provider, Model: choice.Model})
 		}
 	}
-	addModel(profile.Orchestrator)
-	addModel(profile.Subagent)
-	for _, choice := range profile.Models {
+	addModel(rt.profile.Orchestrator)
+	addModel(rt.profile.Subagent)
+	for _, choice := range rt.profile.Models {
 		addModel(choice)
 	}
-	for _, choice := range cfg.Models {
+	for _, choice := range rt.cfg.Models {
 		addModel(choice)
 	}
+	if rt.cache != nil {
+		for _, prov_name := range sortedProviderNames(rt.cfg.Providers) {
+			for _, model_id := range rt.cache.Models(prov_name) {
+				addModel(config.ModelChoice{Provider: prov_name, Model: model_id})
+			}
+		}
+	}
+	return models
+}
 
-	names := make([]string, 0, len(cfg.Providers))
-	for name := range cfg.Providers {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+func (rt *runtimeBundle) modalInfo() tui.ModalInfo {
+	names := sortedProviderNames(rt.cfg.Providers)
 	providers := make([]tui.ProviderStatus, 0, len(names))
 	for _, name := range names {
-		prov := cfg.Providers[name]
+		prov := rt.cfg.Providers[name]
 		providers = append(providers, tui.ProviderStatus{
 			Name:    name,
 			BaseURL: prov.BaseURL,
-			Auth:    auth_store.Status(name, prov.APIKeyEnv, os.Getenv),
-			Allowed: cfg.ProviderAllowed(name, hostname),
+			Auth:    rt.auth_store.Status(name, prov.APIKeyEnv, os.Getenv),
+			Allowed: rt.cfg.ProviderAllowed(name, rt.hostname),
 		})
 	}
 	return tui.ModalInfo{
-		ProfileName:  profile.Name,
-		Orchestrator: profile.Orchestrator.Provider + "/" + profile.Orchestrator.Model,
-		Subagent:     profile.Subagent.Provider + "/" + profile.Subagent.Model,
-		Models:       models,
+		ProfileName:  rt.profile.Name,
+		Orchestrator: rt.profile.Orchestrator.Provider + "/" + rt.profile.Orchestrator.Model,
+		Subagent:     rt.profile.Subagent.Provider + "/" + rt.profile.Subagent.Model,
+		Models:       rt.allowedModels(),
 		Providers:    providers,
 	}
+}
+
+func (rt *runtimeBundle) refreshModelsAsync(ctx context.Context, app *tui.App) {
+	if rt.cache == nil {
+		return
+	}
+	for _, name := range sortedProviderNames(rt.cfg.Providers) {
+		prov_cfg := rt.cfg.Providers[name]
+		if !rt.cfg.ProviderAllowed(name, rt.hostname) {
+			continue
+		}
+		status := rt.auth_store.Status(name, prov_cfg.APIKeyEnv, os.Getenv)
+		if prov_cfg.APIKeyEnv != "" && status == "none" {
+			continue
+		}
+		prov_name := name
+		fetcher := func(fetch_ctx context.Context) ([]string, error) {
+			token, _ := rt.auth_store.ResolveBearer(
+				fetch_ctx, prov_name, prov_cfg.APIKeyEnv, os.Getenv,
+			)
+			client, err := provider.NewClient(prov_cfg, token, nil)
+			if err != nil {
+				return nil, err
+			}
+			return client.ListModels(fetch_ctx)
+		}
+		done := rt.cache.RefreshAsync(ctx, prov_name, fetcher)
+		go func() {
+			if err := <-done; err == nil {
+				app.UpdateModalModels(rt.allowedModels())
+			}
+		}()
+	}
+}
+
+func sortedProviderNames(providers map[string]config.Provider) []string {
+	names := make([]string, 0, len(providers))
+	for name := range providers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 func makeClientBuilder(
