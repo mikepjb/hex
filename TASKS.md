@@ -18,6 +18,11 @@ Undone work, live-testing feedback, and future features.
     plus `Alt+M` model switcher and `Alt+S` settings/provider status modals.
 - [x] **Usage & setup documentation**
   - Added single-page `USAGE.md` covering all Hex features.
+- [x] **Input history, soft-wrapping composer, and readline keybindings**
+  - `Up`/`Down` and `Ctrl+P`/`Ctrl+N` cycle persisted prompt history
+    (`<data_dir>/history.txt`) with draft preservation; the composer wraps by
+    terminal width instead of truncating, and bash/readline kills (`Ctrl+W`,
+    `Ctrl+U`, `Ctrl+K`, `Alt+D`, `Ctrl+Y`, `Alt+B`/`Alt+F`) work.
 
 ## 2. Self-Verification & LLM Debugging (`PLAN.md` Step 11)
 

@@ -270,3 +270,80 @@ func TestInputHistoryNavigationDraftAndPersistence(t *testing.T) {
 		t.Fatalf("expected multi-line prompt round-trip, got %q ok=%v", entry, ok)
 	}
 }
+
+func TestComposerKillYankAndWordMotion(t *testing.T) {
+	eng := engine.New(engine.Options{ProviderName: "fake", ModelName: "luna"})
+	app := NewApp(eng, "#78a9ff")
+	app.composer.InsertString("git commit -m message")
+	app.HandleKey(KeyEvent{Name: "ctrl+w"})
+	if app.composer.Value() != "git commit -m " {
+		t.Fatalf("ctrl+w should kill last word, got %q", app.composer.Value())
+	}
+	app.HandleKey(KeyEvent{Name: "ctrl+y"})
+	if app.composer.Value() != "git commit -m message" {
+		t.Fatalf("ctrl+y should yank killed word back, got %q", app.composer.Value())
+	}
+
+	app.composer.Reset()
+	app.composer.InsertString("alpha beta")
+	app.HandleKey(KeyEvent{Name: "ctrl+a"})
+	app.HandleKey(KeyEvent{Name: "alt+d"})
+	if app.composer.Value() != " beta" {
+		t.Fatalf("alt+d should kill forward word, got %q", app.composer.Value())
+	}
+	app.HandleKey(KeyEvent{Name: "alt+f"})
+	if app.composer.Cursor() != 5 {
+		t.Fatalf("alt+f should land after next word, got cursor %d", app.composer.Cursor())
+	}
+	app.HandleKey(KeyEvent{Name: "alt+b"})
+	if app.composer.Cursor() != 1 {
+		t.Fatalf("alt+b should return to word start, got cursor %d", app.composer.Cursor())
+	}
+
+	app.composer.Reset()
+	// Kill bindings stop at newlines instead of eating following lines.
+	app.composer.Reset()
+	app.composer.InsertString("first line\nsecond line")
+	app.composer.MoveLineStart()
+	app.composer.MoveLeft()
+	app.HandleKey(KeyEvent{Name: "alt+backspace"})
+	if app.composer.Value() != "first \nsecond line" {
+		t.Fatalf("alt+backspace should kill previous word, got %q", app.composer.Value())
+	}
+	app.HandleKey(KeyEvent{Name: "ctrl+k"})
+	if app.composer.Value() != "first \nsecond line" {
+		t.Fatalf("ctrl+k before newline should keep newline, got %q", app.composer.Value())
+	}
+	app.HandleKey(KeyEvent{Name: "ctrl+u"})
+	if app.composer.Value() != "\nsecond line" {
+		t.Fatalf("ctrl+u should clear to line start only, got %q", app.composer.Value())
+	}
+	app.composer.MoveLineEnd()
+	app.composer.MoveRight()
+	app.composer.MoveLineEnd()
+	app.composer.InsertString(" tail")
+	app.composer.MoveLineEnd()
+	app.HandleKey(KeyEvent{Name: "ctrl+w"})
+	if app.composer.Value() != "\nsecond line " {
+		t.Fatalf("ctrl+w should kill trailing word, got %q", app.composer.Value())
+	}
+}
+
+func TestTerminalParserReadlineKeys(t *testing.T) {
+	events := parseInputBytes([]byte{
+		0x02, 0x06, 0x0b, 0x0e, 0x10, 0x17, 0x19,
+		0x1b, 'b', 0x1b, 'f', 0x1b, 'd', 0x1b, 0x7f,
+	})
+	want := []string{
+		"ctrl+b", "ctrl+f", "ctrl+k", "ctrl+n", "ctrl+p", "ctrl+w", "ctrl+y",
+		"alt+b", "alt+f", "alt+d", "alt+backspace",
+	}
+	if len(events) != len(want) {
+		t.Fatalf("expected %d events, got %+v", len(want), events)
+	}
+	for idx, name := range want {
+		if events[idx].Name != name {
+			t.Fatalf("event %d: expected %q, got %q", idx, name, events[idx].Name)
+		}
+	}
+}
