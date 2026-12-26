@@ -23,6 +23,7 @@ type SlashCommandSpec struct {
 var slash_commands = []SlashCommandSpec{
 	{Name: "/model", Usage: "/model <provider/model>", Description: "switch active session model"},
 	{Name: "/models", Usage: "/models", Description: "open model switcher modal (Alt+M)"},
+	{Name: "/profiles", Usage: "/profiles", Description: "edit profile models (Alt+C)"},
 	{Name: "/settings", Usage: "/settings", Description: "open providers & settings modal (Alt+S)"},
 	{Name: "/tasks", Usage: "/tasks", Description: "open session tasks modal"},
 	{Name: "/skill", Usage: "/skill <name>", Description: "load reusable prompt skill"},
@@ -65,6 +66,9 @@ func (app *App) executeSlashCommand(raw string) string {
 		return app.slashSwitchModel(arg)
 	case "/models":
 		app.openModal(ModalModels)
+		return ""
+	case "/profiles":
+		app.startProfileWizard()
 		return ""
 	case "/settings":
 		app.openModal(ModalSettings)

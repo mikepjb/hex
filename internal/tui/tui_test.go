@@ -412,3 +412,109 @@ func TestSubagentTreeRenderCollapseExpandAndDiffStats(t *testing.T) {
 		t.Fatal("expected single left click to expand subagent block")
 	}
 }
+
+func TestParseInputChunkBuffersSplitSGRMouse(t *testing.T) {
+	full := []byte("\x1b[<64;10;20M\x1b[<65;1;1M\x1b[<64;5;6M")
+	split := len(full) - 3
+	events, pending := parseInputChunk(full[:split])
+	if len(events) != 2 || len(pending) == 0 {
+		t.Fatalf("expected 2 complete events and pending bytes, got %d events pending=%q",
+			len(events), pending)
+	}
+	events2, pending2 := parseInputChunk(append(pending, full[split:]...))
+	if len(events2) != 1 || len(pending2) != 0 {
+		t.Fatalf("expected completed wheel event, got %d events pending=%q",
+			len(events2), pending2)
+	}
+	if events2[0].Mouse == nil || events2[0].Mouse.Kind != "wheel_up" {
+		t.Fatalf("expected wheel_up, got %+v", events2[0].Mouse)
+	}
+	for _, ev := range append(events, events2...) {
+		if ev.Rune != 0 || ev.Name != "" {
+			t.Fatalf("mouse sequence leaked literal key event: %+v", ev)
+		}
+	}
+
+	prefix_events, prefix_pending := parseInputChunk([]byte("\x1b[<64;"))
+	if len(prefix_events) != 0 || string(prefix_pending) != "\x1b[<64;" {
+		t.Fatalf("expected incomplete CSI prefix buffered, got events=%+v pending=%q",
+			prefix_events, prefix_pending)
+	}
+}
+
+func TestProfileWizardFlowAndEscBack(t *testing.T) {
+	eng := engine.New(engine.Options{ProviderName: "fake", ModelName: "luna"})
+	app := NewApp(eng, "#78a9ff")
+	models := []ModelOption{
+		{Provider: "google", Model: "gemini-neon"},
+		{Provider: "openai", Model: "sol"},
+		{Provider: "openai", Model: "luna"},
+	}
+	var saved_profile string
+	var saved_orch, saved_sub ModelOption
+	app.SetModalInfo(ModalInfo{
+		Profiles: []ProfileOption{{
+			Name:         "work",
+			Orchestrator: "google/gemini-neon",
+			Subagent:     "openai/luna",
+			IsDefault:    true,
+			Models:       models,
+		}},
+		SaveProfileModels: func(
+			profile_name string,
+			orchestrator ModelOption,
+			subagent ModelOption,
+		) error {
+			saved_profile = profile_name
+			saved_orch = orchestrator
+			saved_sub = subagent
+			return nil
+		},
+		RefreshModalInfo: func() ModalInfo {
+			return ModalInfo{
+				Profiles: []ProfileOption{{
+					Name:         "work",
+					Orchestrator: "openai/sol",
+					Subagent:     "openai/sol",
+					Models:       models,
+				}},
+			}
+		},
+	})
+
+	app.HandleKey(KeyEvent{Name: "alt+c"})
+	if eng.Snapshot().ActiveModal != ModalProfiles {
+		t.Fatalf("expected profiles modal, got %q", eng.Snapshot().ActiveModal)
+	}
+	app.HandleKey(KeyEvent{Name: "enter"})
+	if app.profile_wizard.step != profile_step_orchestrator {
+		t.Fatalf("expected orchestrator step, got %d", app.profile_wizard.step)
+	}
+	app.HandleKey(KeyEvent{Name: "down"})
+	app.HandleKey(KeyEvent{Name: "enter"})
+	if app.profile_wizard.step != profile_step_subagent {
+		t.Fatalf("expected subagent step, got %d", app.profile_wizard.step)
+	}
+	// Esc backs up one step at a time before closing.
+	app.HandleKey(KeyEvent{Name: "esc"})
+	if app.profile_wizard.step != profile_step_orchestrator ||
+		eng.Snapshot().ActiveModal != ModalProfiles {
+		t.Fatal("expected esc to return to orchestrator step")
+	}
+	app.HandleKey(KeyEvent{Name: "enter"})
+	app.HandleKey(KeyEvent{Name: "up"})
+	app.HandleKey(KeyEvent{Name: "enter"})
+	if saved_profile != "work" || saved_orch != models[0] || saved_sub != models[1] {
+		t.Fatalf("unexpected saved profile: %q %+v %+v",
+			saved_profile, saved_orch, saved_sub)
+	}
+	if eng.Snapshot().ActiveModal != "" {
+		t.Fatalf("expected modal closed after save, got %q", eng.Snapshot().ActiveModal)
+	}
+	if got := app.getModalInfo().Profiles[0].Orchestrator; got != "openai/sol" {
+		t.Fatalf("expected refreshed modal info, got %q", got)
+	}
+	if app.notice == "" {
+		t.Fatal("expected confirmation notice after saving profile")
+	}
+}

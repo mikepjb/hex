@@ -3,8 +3,11 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 type Profile struct {
@@ -12,6 +15,14 @@ type Profile struct {
 	Models       []ModelChoice `yaml:"models,omitempty"`
 	Orchestrator ModelChoice   `yaml:"orchestrator"`
 	Subagent     ModelChoice   `yaml:"subagent,omitempty"`
+}
+
+type ProfileSummary struct {
+	Name         string
+	Orchestrator string
+	Subagent     string
+	IsDefault    bool
+	Models       []ModelChoice
 }
 
 type ResolvedProfile struct {
@@ -37,27 +48,23 @@ func (profile ResolvedProfile) AllowChoice(
 	cfg Config,
 	hostname string,
 ) error {
-	if !cfg.ProviderAllowed(choice.Provider, hostname) {
-		return fmt.Errorf(
-			"provider %q is not allowed on host %q",
-			choice.Provider,
-			hostname,
-		)
+	if err := profile.AllowProfileChoice(choice); err != nil {
+		return err
 	}
+	if !cfg.ProviderAllowed(choice.Provider, hostname) {
+		return fmt.Errorf("provider %q is not allowed on host %q", choice.Provider, hostname)
+	}
+	return nil
+}
+
+// AllowProfileChoice applies the profile-level provider and model allowlists
+// without the host dimension, so persisted edits stay valid on every host.
+func (profile ResolvedProfile) AllowProfileChoice(choice ModelChoice) error {
 	if len(profile.Providers) > 0 && !slices.Contains(profile.Providers, choice.Provider) {
-		return fmt.Errorf(
-			"provider %q is not allowed in profile %q",
-			choice.Provider,
-			profile.Name,
-		)
+		return fmt.Errorf("provider %q is not allowed in this profile", choice.Provider)
 	}
 	if len(profile.Models) > 0 && !slices.Contains(profile.Models, choice) {
-		return fmt.Errorf(
-			"model %q/%q is not allowed in profile %q",
-			choice.Provider,
-			choice.Model,
-			profile.Name,
-		)
+		return fmt.Errorf("model %q is not allowed in this profile", choice.Spec())
 	}
 	return nil
 }
@@ -169,4 +176,91 @@ func validateProfile(name string, profile Profile, providers map[string]Provider
 		}
 	}
 	return nil
+}
+
+// Save validates and atomically writes the config, so a profile edit can never
+// leave an unloadable config.yaml behind.
+func Save(path string, cfg Config) error {
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	data, err := yaml.Marshal(cfg)
+	if err != nil {
+		return fmt.Errorf("marshal config: %w", err)
+	}
+	return writeFileAtomic(path, data, config_file_mode)
+}
+
+// WithProfileModels returns a copy of the config with one profile's
+// orchestrator and subagent models replaced. The receiver is untouched, and
+// choices the profile itself forbids are rejected before anything is written.
+func (cfg Config) WithProfileModels(
+	profile_name string,
+	orchestrator ModelChoice,
+	subagent ModelChoice,
+) (Config, error) {
+	profile, ok := cfg.Profiles[profile_name]
+	if !ok {
+		return Config{}, fmt.Errorf("unknown profile %q", profile_name)
+	}
+	allowed := ResolvedProfile{Providers: profile.Providers, Models: profile.Models}
+	for _, choice := range []ModelChoice{orchestrator, subagent} {
+		if choice.Spec() == "" || allowed.AllowProfileChoice(choice) != nil {
+			return Config{}, fmt.Errorf(
+				"model %q is not allowed in profile %q",
+				choice.Spec(),
+				profile_name,
+			)
+		}
+	}
+	updated := make(map[string]Profile, len(cfg.Profiles))
+	for name, item := range cfg.Profiles {
+		updated[name] = item
+	}
+	profile.Orchestrator = orchestrator
+	profile.Subagent = subagent
+	updated[profile_name] = profile
+	result := cfg
+	result.Profiles = updated
+	return result, result.Validate()
+}
+
+// Catalog lists each profile with the models it uses now and every model it may
+// pick on this host, so pickers never offer a choice that cannot resolve.
+func (cfg Config) Catalog(hostname string) []ProfileSummary {
+	summaries := make([]ProfileSummary, 0, len(cfg.Profiles))
+	for _, name := range slices.Sorted(maps.Keys(cfg.Profiles)) {
+		profile := cfg.Profiles[name]
+		subagent := profile.Subagent
+		if subagent.Spec() == "" {
+			subagent = profile.Orchestrator
+		}
+		candidates := []ModelChoice{profile.Orchestrator, subagent}
+		if len(profile.Models) > 0 {
+			candidates = append(candidates, profile.Models...)
+		} else {
+			candidates = append(candidates, cfg.Models...)
+		}
+		resolved := ResolvedProfile{Providers: profile.Providers, Models: profile.Models}
+		models := make([]ModelChoice, 0, len(candidates))
+		seen := make(map[ModelChoice]bool, len(candidates))
+		for _, choice := range candidates {
+			if seen[choice] || choice.Spec() == "" {
+				continue
+			}
+			if resolved.AllowChoice(choice, cfg, hostname) != nil {
+				continue
+			}
+			seen[choice] = true
+			models = append(models, choice)
+		}
+		summaries = append(summaries, ProfileSummary{
+			Name:         name,
+			Orchestrator: profile.Orchestrator.Spec(),
+			Subagent:     subagent.Spec(),
+			IsDefault:    cfg.DefaultProfile == name,
+			Models:       models,
+		})
+	}
+	return summaries
 }

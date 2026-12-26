@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 
 	"hex/internal/auth"
@@ -249,12 +250,34 @@ func buildRuntime(
 type runtimeBundle struct {
 	engine      *engine.Engine
 	auth_store  *auth.Store
+	cfg_path    string
+	cfg_mu      sync.RWMutex
 	cfg         config.Config
 	profile     config.ResolvedProfile
 	cache       *config.ModelCache
 	hostname    string
 	accent      string
 	buildClient func(config.ModelChoice) (provider.Client, error)
+	subagent    *subagentModel
+}
+
+// subagentModel holds the live subagent choice so a profile edit made in the
+// TUI applies to delegations started afterwards.
+type subagentModel struct {
+	mu     sync.RWMutex
+	choice config.ModelChoice
+}
+
+func (model *subagentModel) set(choice config.ModelChoice) {
+	model.mu.Lock()
+	model.choice = choice
+	model.mu.Unlock()
+}
+
+func (model *subagentModel) get() config.ModelChoice {
+	model.mu.RLock()
+	defer model.mu.RUnlock()
+	return model.choice
 }
 
 func buildRuntimeWithAuth(
@@ -301,8 +324,9 @@ func buildRuntimeFull(
 	if err != nil {
 		return nil, err
 	}
+	subagent := &subagentModel{choice: resolved_profile.Subagent}
 	registry, prompt_opts, err := buildToolRegistry(
-		cfg_path, data_dir, work_dir, cfg.SystemPrompt, resolved_profile, buildClient,
+		cfg_path, data_dir, work_dir, cfg.SystemPrompt, buildClient, subagent,
 	)
 	if err != nil {
 		return nil, err
@@ -332,8 +356,9 @@ func buildRuntimeFull(
 		eng.AppendSubagentChild,
 	)
 	return &runtimeBundle{
-		engine: eng, auth_store: auth_store, cfg: cfg, profile: resolved_profile,
-		cache: cache, hostname: hostname, accent: cfg.AccentColor, buildClient: buildClient,
+		engine: eng, auth_store: auth_store, cfg_path: cfg_path, cfg: cfg,
+		profile: resolved_profile, cache: cache, hostname: hostname,
+		accent: cfg.AccentColor, buildClient: buildClient, subagent: subagent,
 	}, nil
 }
 
@@ -342,8 +367,8 @@ func buildToolRegistry(
 	data_dir string,
 	work_dir string,
 	custom_prompt string,
-	profile config.ResolvedProfile,
 	build_client func(config.ModelChoice) (provider.Client, error),
+	subagent *subagentModel,
 ) (*tools.Registry, prompt.Options, error) {
 	executable, _ := os.Executable()
 	registry, err := tools.NewRegistry(work_dir, executable)
@@ -358,11 +383,19 @@ func buildToolRegistry(
 		WorkDir:      work_dir,
 		CustomPrompt: custom_prompt,
 	}
-	wireSubagentRunner(registry, profile, build_client, prompt_opts, work_dir)
+	wireSubagentRunner(registry, build_client, prompt_opts, work_dir, subagent)
 	return registry, prompt_opts, nil
 }
 
 func (rt *runtimeBundle) allowedModels() []tui.ModelOption {
+	rt.cfg_mu.RLock()
+	defer rt.cfg_mu.RUnlock()
+	return rt.allowedModelsLocked()
+}
+
+// allowedModelsLocked is allowedModels for callers that already hold a read
+// lock on cfg_mu, avoiding a nested RLock that a pending writer could block.
+func (rt *runtimeBundle) allowedModelsLocked() []tui.ModelOption {
 	seen := map[string]bool{}
 	var models []tui.ModelOption
 	addModel := func(choice config.ModelChoice) {
@@ -394,6 +427,8 @@ func (rt *runtimeBundle) allowedModels() []tui.ModelOption {
 }
 
 func (rt *runtimeBundle) modalInfo() tui.ModalInfo {
+	rt.cfg_mu.RLock()
+	defer rt.cfg_mu.RUnlock()
 	names := sortedProviderNames(rt.cfg.Providers)
 	providers := make([]tui.ProviderStatus, 0, len(names))
 	for _, name := range names {
@@ -406,21 +441,85 @@ func (rt *runtimeBundle) modalInfo() tui.ModalInfo {
 		})
 	}
 	return tui.ModalInfo{
-		ProfileName:  rt.profile.Name,
-		Orchestrator: rt.profile.Orchestrator.Provider + "/" + rt.profile.Orchestrator.Model,
-		Subagent:     rt.profile.Subagent.Provider + "/" + rt.profile.Subagent.Model,
-		Models:       rt.allowedModels(),
-		Providers:    providers,
+		ProfileName:       rt.profile.Name,
+		Orchestrator:      rt.profile.Orchestrator.Spec(),
+		Subagent:          rt.profile.Subagent.Spec(),
+		Models:            rt.allowedModelsLocked(),
+		Providers:         providers,
+		Profiles:          rt.profileOptionsLocked(),
+		SaveProfileModels: rt.saveProfileModels,
+		RefreshModalInfo:  rt.modalInfo,
 	}
+}
+
+// profileOptionsLocked lists configured profiles with the models each allows
+// here; callers hold the cfg_mu read lock.
+func (rt *runtimeBundle) profileOptionsLocked() []tui.ProfileOption {
+	summaries := rt.cfg.Catalog(rt.hostname)
+	options := make([]tui.ProfileOption, 0, len(summaries))
+	for _, summary := range summaries {
+		models := make([]tui.ModelOption, 0, len(summary.Models))
+		for _, choice := range summary.Models {
+			models = append(models, tui.ModelOption{
+				Provider: choice.Provider,
+				Model:    choice.Model,
+			})
+		}
+		options = append(options, tui.ProfileOption{
+			Name:         summary.Name,
+			Orchestrator: summary.Orchestrator,
+			Subagent:     summary.Subagent,
+			IsDefault:    summary.IsDefault,
+			Models:       models,
+		})
+	}
+	return options
+}
+
+// saveProfileModels writes the wizard's picks to config.yaml and applies the
+// subagent model to later delegations when the active profile was edited.
+func (rt *runtimeBundle) saveProfileModels(
+	profile_name string,
+	orchestrator tui.ModelOption,
+	subagent tui.ModelOption,
+) error {
+	orchestrator_choice := config.ModelChoice{
+		Provider: orchestrator.Provider,
+		Model:    orchestrator.Model,
+	}
+	subagent_choice := config.ModelChoice{Provider: subagent.Provider, Model: subagent.Model}
+	rt.cfg_mu.Lock()
+	defer rt.cfg_mu.Unlock()
+	updated, err := rt.cfg.WithProfileModels(profile_name, orchestrator_choice, subagent_choice)
+	if err != nil {
+		return err
+	}
+	if err := config.Save(rt.cfg_path, updated); err != nil {
+		return err
+	}
+	rt.cfg = updated
+	if profile_name == rt.profile.Name {
+		rt.profile.Orchestrator = orchestrator_choice
+		rt.profile.Subagent = subagent_choice
+		rt.subagent.set(subagent_choice)
+	}
+	return nil
 }
 
 func (rt *runtimeBundle) refreshModelsAsync(ctx context.Context, app *tui.App) {
 	if rt.cache == nil {
 		return
 	}
-	for _, name := range sortedProviderNames(rt.cfg.Providers) {
-		prov_cfg := rt.cfg.Providers[name]
-		if !rt.cfg.ProviderAllowed(name, rt.hostname) {
+	rt.cfg_mu.RLock()
+	providers := rt.cfg.Providers
+	allowed := map[string]bool{}
+	for name := range providers {
+		allowed[name] = rt.cfg.ProviderAllowed(name, rt.hostname)
+	}
+	rt.cfg_mu.RUnlock()
+	for _, name := range sortedProviderNames(providers) {
+		prov_cfg := providers[name]
+		if !allowed[name] {
 			continue
 		}
 		status := rt.auth_store.Status(name, prov_cfg.APIKeyEnv, os.Getenv)
@@ -479,17 +578,17 @@ func makeClientBuilder(
 
 func wireSubagentRunner(
 	registry *tools.Registry,
-	profile config.ResolvedProfile,
 	build_client func(config.ModelChoice) (provider.Client, error),
 	prompt_opts prompt.Options,
 	work_dir string,
+	subagent *subagentModel,
 ) {
 	sub_prompt := prompt.BuildSubagentPrompt(prompt_opts)
 	registry.SetSubagentRunner(func(
 		ctx context.Context,
 		req tools.SubagentRequest,
 	) (tools.SubagentResult, error) {
-		choice := profile.Subagent
+		choice := subagent.get()
 		if req.Model != "" {
 			parsed, err := config.ParseModelSpec(req.Model)
 			if err != nil {

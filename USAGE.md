@@ -77,6 +77,7 @@ hex auth status          # show provider auth & endpoint status
 | `Enter` | Send prompt / run slash command |
 | `Ctrl+J` or `Alt+Enter` | Insert newline (composer grows up to 6 rows) |
 | `Alt+M` | Open session model switcher modal (filtered by profile) |
+| `Alt+C` | Edit a profile's orchestrator and subagent models (saved to config) |
 | `Alt+S` | Open settings & provider auth status modal |
 | `Ctrl+X` or left-click | Expand/collapse subagent child details & diffs |
 | `Ctrl+/` or `Alt+H` | Open keybindings & slash commands help modal |
@@ -98,6 +99,7 @@ hex auth status          # show provider auth & endpoint status
 | Slash Command | Effect |
 | --- | --- |
 | `/models` or `/model <p/m>` | Open model modal or switch active session model |
+| `/profiles` | Edit a profile's orchestrator/subagent models (`Alt+C`) |
 | `/settings` | Open profile & provider auth status modal |
 | `/tasks` | Open session todo list modal (`Enter`/`Space` toggles status) |
 | `/skill <name>` | Load `.hex/skills/<name>.md` or `~/.config/hex/skills/<name>.md` |

@@ -76,6 +76,7 @@ type App struct {
 	modal_mu          sync.RWMutex
 	modal_info        ModalInfo
 	modal_idx         int
+	profile_wizard    profileWizardState
 	redraw_ch         chan struct{}
 	subagent_expanded map[string]bool
 	subagent_spans    []subagentRowSpan
@@ -258,6 +259,9 @@ func (app *App) handleComposerNamedKey(name string) (KeyAction, bool) {
 		return ActionNone, true
 	case "alt+m":
 		app.openModal(ModalModels)
+		return ActionNone, true
+	case "alt+c":
+		app.startProfileWizard()
 		return ActionNone, true
 	case "alt+s":
 		app.openModal(ModalSettings)

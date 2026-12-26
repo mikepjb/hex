@@ -185,3 +185,93 @@ providers:
 		t.Fatal("expected personal profile rejected on work-mac due to hyper allowed_hosts")
 	}
 }
+
+func TestWithProfileModelsSaveAndCatalog(t *testing.T) {
+	yaml_text := `
+default_profile: personal
+profiles:
+  personal:
+    providers: [hyper, openai, google]
+    orchestrator: hyper/claude-sonnet-4
+    subagent: openai/luna
+  work:
+    providers: [google, openai]
+    models: [google/gemini-neon, openai/sol, openai/luna]
+    orchestrator: google/gemini-neon
+    subagent: openai/luna
+providers:
+  hyper:
+    base_url: https://hyper.charm.land/v1
+    allowed_hosts: [mikepjb-laptop]
+  openai:
+    base_url: https://api.openai.com/v1
+    protocol: openai-responses
+  google:
+    base_url: https://generativelanguage.googleapis.com/v1beta/openai
+`
+	cfg_path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(cfg_path, []byte(yaml_text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(cfg_path)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	sol := ModelChoice{Provider: "openai", Model: "sol"}
+	luna := ModelChoice{Provider: "openai", Model: "luna"}
+	updated, err := cfg.WithProfileModels("work", sol, luna)
+	if err != nil {
+		t.Fatalf("WithProfileModels failed: %v", err)
+	}
+	if cfg.Profiles["work"].Orchestrator.Model != "gemini-neon" {
+		t.Fatalf("expected original config untouched, got %+v", cfg.Profiles["work"])
+	}
+	if updated.Profiles["work"].Orchestrator != sol || updated.Profiles["work"].Subagent != luna {
+		t.Fatalf("unexpected updated work profile: %+v", updated.Profiles["work"])
+	}
+	if err := Save(cfg_path, updated); err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+	reloaded, err := Load(cfg_path)
+	if err != nil {
+		t.Fatalf("reload saved config failed: %v", err)
+	}
+	if reloaded.Profiles["work"].Orchestrator != sol {
+		t.Fatalf("saved orchestrator mismatch: %+v", reloaded.Profiles["work"])
+	}
+
+	hyper := ModelChoice{Provider: "hyper", Model: "claude-sonnet-4"}
+	if _, err := cfg.WithProfileModels("work", hyper, luna); err == nil {
+		t.Fatal("expected hyper rejected in work profile")
+	}
+	not_allowed := ModelChoice{Provider: "openai", Model: "not-in-list"}
+	if _, err := cfg.WithProfileModels("work", not_allowed, luna); err == nil {
+		t.Fatal("expected model outside profile.models rejected")
+	}
+
+	catalog := cfg.Catalog("work-mac")
+	var work_summary, personal_summary *ProfileSummary
+	for idx := range catalog {
+		switch catalog[idx].Name {
+		case "work":
+			work_summary = &catalog[idx]
+		case "personal":
+			personal_summary = &catalog[idx]
+		}
+	}
+	if work_summary == nil || personal_summary == nil {
+		t.Fatalf("expected work and personal catalog entries, got %+v", catalog)
+	}
+	gemini := ModelChoice{Provider: "google", Model: "gemini-neon"}
+	if !slices.Contains(work_summary.Models, sol) ||
+		!slices.Contains(work_summary.Models, luna) ||
+		!slices.Contains(work_summary.Models, gemini) {
+		t.Fatalf("expected allowed work models in catalog, got %+v", work_summary.Models)
+	}
+	if slices.Contains(work_summary.Models, hyper) {
+		t.Fatalf("hyper should not appear in work profile catalog: %+v", work_summary.Models)
+	}
+	if slices.Contains(personal_summary.Models, hyper) {
+		t.Fatalf("hyper should be filtered on work-mac host: %+v", personal_summary.Models)
+	}
+}
