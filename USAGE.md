@@ -133,13 +133,16 @@ hex auth status          # show provider auth & endpoint status
   `blank-line-hygiene`, `hoist-loop-invariant-if`) and feeds errors back before
   returning to you. The 300 is a reviewable block, not a ceiling to work around:
   work that needs more is split into sequential blocks, each handed back with
-  its `verify` count and numbered next steps. `write` and `edit` also check the
-  file they just mutated
-  and append any rule violations to their own output, so mistakes surface on
-  the edit that caused them. Every rule is a hard rule: any diagnostic fails
-  the tool call and must be fixed. The same verifier is callable on demand: the `verify` chat
-  tool mid-turn, `/verify` in the TUI, `hex verify` from the shell, or
-  `POST /command {"action":"verify"}` on the daemon API.
+  its `verify` count and numbered next steps. At 240 of 300 `verify` adds an
+  advisory nudge to hand off, so the agent can stop before the hard limit; the
+  advisory is guidance only and never fails a call. `write` and `edit` also
+  check the file they just mutated and append any rule violations to their own
+  output, so mistakes surface on the edit that caused them. Every rule is a hard
+  rule: any diagnostic fails the tool call and must be fixed. The same verifier
+  is callable on demand: the `verify` chat tool mid-turn (write subagents have it
+  too), `/verify` in the TUI, `hex verify` from the shell, or
+  `POST /command {"action":"verify"}` on the daemon API. Concurrent runs are
+  serialised so two subagents cannot verify one working tree at once.
 
 ## 6. Background Daemon & Scheduled Jobs
 

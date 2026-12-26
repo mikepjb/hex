@@ -199,6 +199,48 @@ func TestVerifyDiffAdditionsMaxInGitRepo(t *testing.T) {
 	if report_ok.HasDiagnostics() {
 		t.Fatalf("expected pass at exact boundary 5, got %+v", report_ok)
 	}
+	// 5 of 5 is inside the approach band, so the nudge shows without failing.
+	if report_ok.Advisory == "" {
+		t.Fatalf("expected an approach advisory at 5/5, got %+v", report_ok)
+	}
+
+	options.AdditionsMax = 40
+	quiet, err := Verify(context.Background(), options)
+	if err != nil {
+		t.Fatalf("Verify failed: %v", err)
+	}
+	if quiet.Advisory != "" {
+		t.Fatalf("expected no advisory well below budget, got %q", quiet.Advisory)
+	}
+}
+
+func TestAdditionsAdvisoryBand(t *testing.T) {
+	if got := additionsAdvisory(239, 300); got != "" {
+		t.Fatalf("expected no advisory at 239/300, got %q", got)
+	}
+	if got := additionsAdvisory(240, 300); !strings.Contains(got, "240/300") {
+		t.Fatalf("expected advisory at 240/300, got %q", got)
+	}
+	if got := additionsAdvisory(300, 300); got == "" {
+		t.Fatal("expected advisory at 300/300")
+	}
+	if got := additionsAdvisory(301, 300); got != "" {
+		t.Fatalf("over budget is the hard diagnostic, not an advisory: %q", got)
+	}
+}
+
+func TestFormatTextShowsAdvisoryBeforeDiagnostics(t *testing.T) {
+	report := Report{AddedNonBlankLines: 250, Advisory: "approaching the block budget"}
+	text := report.FormatText()
+	if !strings.Contains(text, "verify: approaching the block budget") {
+		t.Fatalf("expected advisory in report text, got:\n%s", text)
+	}
+	if !strings.Contains(text, "clean, no diagnostics") {
+		t.Fatalf("advisory must not read as a diagnostic:\n%s", text)
+	}
+	if report.HasDiagnostics() {
+		t.Fatal("an advisory must never count as a diagnostic")
+	}
 }
 
 func runGit(t *testing.T, dir string, args ...string) {

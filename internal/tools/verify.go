@@ -33,6 +33,9 @@ func (reg *Registry) execVerify(ctx context.Context) engine.ToolExecution {
 	if len(report.Diagnostics) == 0 {
 		summary = fmt.Sprintf("verify (clean, %d added lines)", report.AddedNonBlankLines)
 	}
+	if report.Advisory != "" {
+		summary += ", approaching the block budget"
+	}
 	return engine.ToolExecution{
 		Output:  report.FormatText(),
 		Summary: summary,

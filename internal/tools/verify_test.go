@@ -59,6 +59,20 @@ func TestVerifyToolReportsDiagnosticsAndErrors(t *testing.T) {
 	}
 
 	reg.SetVerifier(func(_ context.Context, _ string) (verify.Report, error) {
+		return verify.Report{
+			AddedNonBlankLines: 250,
+			Advisory:           "approaching the block budget (250/300)",
+		}, nil
+	})
+	near := reg.Execute(context.Background(), provider.ToolCall{Name: "verify"})
+	if near.IsError || !strings.Contains(near.Output, "approaching") {
+		t.Fatalf("expected advisory surfaced without error, got %+v", near)
+	}
+	if !strings.Contains(near.Summary, "approaching the block budget") {
+		t.Fatalf("expected advisory in summary, got %q", near.Summary)
+	}
+
+	reg.SetVerifier(func(_ context.Context, _ string) (verify.Report, error) {
 		return verify.Report{}, errors.New("git diff failed")
 	})
 	failed := reg.Execute(context.Background(), provider.ToolCall{Name: "verify"})

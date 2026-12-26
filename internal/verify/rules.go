@@ -41,6 +41,11 @@ func Verify(ctx context.Context, options Options) (Report, error) {
 				options.AdditionsMax,
 			),
 		})
+	} else {
+		report.Advisory = additionsAdvisory(
+			diff_result.AddedNonBlankLines,
+			options.AdditionsMax,
+		)
 	}
 
 	paths := sortedKeys(diff_result.RangesByPath)
@@ -381,6 +386,25 @@ func isLoopInvariant(condition string, loop_vars map[string]bool) bool {
 		}
 	}
 	return true
+}
+
+// additionsAdvisory nudges the agent to plan a handoff before the hard budget
+// is reached. It returns "" outside the approach band; it never produces a
+// Diagnostic, so it cannot fail a tool call or a turn.
+func additionsAdvisory(added uint32, max uint32) string {
+	if added < advisoryAdditionsMin(max) || added > max {
+		return ""
+	}
+	return fmt.Sprintf(
+		"approaching the block budget (%d/%d added non-blank lines); "+
+			"finish this block and hand off with next steps",
+		added,
+		max,
+	)
+}
+
+func advisoryAdditionsMin(max uint32) uint32 {
+	return max - max/advisory_band_divisor
 }
 
 func normalizeOptions(options Options) Options {

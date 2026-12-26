@@ -103,8 +103,12 @@ func (eng *Engine) eventDetailLocked(kind string) string {
 		return truncateEventDetail(eng.session.Provider + " " + eng.session.Model)
 	case "verify":
 		if eng.last_verify != nil {
-			return fmt.Sprintf("%d diagnostics (%d added lines)",
+			detail := fmt.Sprintf("%d diagnostics (%d added lines)",
 				len(eng.last_verify.Diagnostics), eng.last_verify.AddedNonBlankLines)
+			if eng.last_verify.Advisory != "" {
+				detail += ", approaching the block budget"
+			}
+			return detail
 		}
 		return "verification failed"
 	}

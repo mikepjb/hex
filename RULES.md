@@ -93,4 +93,13 @@ failure to fix, never advice. Enforcement kinds:
   being downgraded.
 - Rules marked `review` stay in prompts and review checklists rather than
   becoming brittle regexes.
+- `diff-additions-max` is a handoff procedure, not a ceiling to cram under:
+  when work needs more than 300 added non-blank lines, implement the first
+  block that stands on its own, hand back the `verify` count and numbered next
+  steps, then stop. Never trim correct work to fit the budget.
+- `verify` adds an advisory nudge at 240 of 300 added lines so a handoff can be
+  planned before the hard limit. The advisory is guidance only and never fails a
+  call; 300 itself stays a hard diagnostic.
+- `line-length-max` exempts prose files (`.md`, `.txt`, `.rst`, `.adoc`):
+  markdown tables and links cannot be wrapped to 100 columns.
 - Target languages for later adapters: Go, TypeScript/JavaScript, Java, Zig.

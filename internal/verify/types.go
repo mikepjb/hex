@@ -7,12 +7,15 @@ import (
 
 const (
 	addition_count_default uint32 = 300
-	line_length_default    uint32 = 100
-	func_length_default    uint32 = 70
-	timeout_ms_default     uint32 = 10_000
-	file_bytes_max         uint64 = 2 * 1024 * 1024
-	diff_bytes_max         uint64 = 16 * 1024 * 1024
-	tab_width_columns      uint32 = 4
+	// advisory_band_divisor puts the "approaching the block budget" nudge in
+	// the last 1/5 of the added-line budget (240 of 300).
+	advisory_band_divisor uint32 = 5
+	line_length_default   uint32 = 100
+	func_length_default   uint32 = 70
+	timeout_ms_default    uint32 = 10_000
+	file_bytes_max        uint64 = 2 * 1024 * 1024
+	diff_bytes_max        uint64 = 16 * 1024 * 1024
+	tab_width_columns     uint32 = 4
 )
 
 type LineRange struct {
@@ -63,6 +66,10 @@ func DefaultOptions(work_dir string) Options {
 type Report struct {
 	AddedNonBlankLines uint32       `json:"added_non_blank_lines"`
 	Diagnostics        []Diagnostic `json:"diagnostics"`
+	// Advisory carries budget guidance (e.g. approaching the added-line limit).
+	// It is guidance, not a rule: it is never a Diagnostic and never fails a
+	// call.
+	Advisory string `json:"advisory,omitempty"`
 }
 
 // FormatText renders the report as plain text for chat transcripts, tool
@@ -70,6 +77,9 @@ type Report struct {
 func (report Report) FormatText() string {
 	var builder strings.Builder
 	fmt.Fprintf(&builder, "verify: %d added non-blank lines\n", report.AddedNonBlankLines)
+	if report.Advisory != "" {
+		fmt.Fprintf(&builder, "verify: %s\n", report.Advisory)
+	}
 	if len(report.Diagnostics) == 0 {
 		builder.WriteString("verify: clean, no diagnostics")
 		return builder.String()
