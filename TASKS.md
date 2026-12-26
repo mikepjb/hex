@@ -66,4 +66,10 @@ Undone work, live-testing feedback, and future features.
 
 - Diff/code display could be improved, no syntax highlighting at the moment and
   the background green/reds aren't the best colors (red actually looks
-  reddy/blue/brown kinda thing.
+  reddy/blue/brown kinda thing. We DO have syntax highlighting if the LLM
+  responds with a code block though so I can see the chroma dep we have is at
+  least being used somewhere.
+- Would also be nice to be able to click to show/hide outputs from other
+  commands like bash so I can investigate the results if they fail etc
+- Are we even reading AGENTS.md? I almost don't want to but should probably at
+  least be configurable (following pyramid)
