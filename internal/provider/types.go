@@ -33,10 +33,12 @@ type ToolCall struct {
 }
 
 type Usage struct {
-	InputTokens  uint64  `json:"input_tokens"`
-	OutputTokens uint64  `json:"output_tokens"`
-	TotalTokens  uint64  `json:"total_tokens"`
-	CostUSD      float64 `json:"cost_usd"`
+	CacheReadTokens *uint64 `json:"cache_read_tokens,omitempty"`
+	CacheMissTokens *uint64 `json:"cache_miss_tokens,omitempty"`
+	InputTokens     uint64  `json:"input_tokens"`
+	OutputTokens    uint64  `json:"output_tokens"`
+	TotalTokens     uint64  `json:"total_tokens"`
+	CostUSD         float64 `json:"cost_usd"`
 }
 
 type EventKind string
@@ -59,6 +61,7 @@ type Event struct {
 }
 
 type Request struct {
+	SessionID       string
 	Model           string
 	SystemPrompt    string
 	Messages        []Message

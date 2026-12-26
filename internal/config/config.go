@@ -18,8 +18,8 @@ const (
 	file_bytes_max          int64  = 64 << 10
 	tool_rounds_default     uint32 = 128
 	tool_rounds_max         uint32 = 256
-	context_tokens_default  uint32 = 128_000
-	context_tokens_max      uint32 = 2_000_000
+	context_tokens_default  uint32 = 150_000
+	context_tokens_max      uint32 = context_tokens_default
 	model_name_bytes_max    uint32 = 256
 	system_prompt_bytes_max uint32 = 64 << 10
 	accent_color_default    string = "#78a9ff"
@@ -27,10 +27,12 @@ const (
 )
 
 type Provider struct {
-	BaseURL      string   `yaml:"base_url"`
-	APIKeyEnv    string   `yaml:"api_key_env,omitempty"`
-	Protocol     string   `yaml:"protocol,omitempty"`
-	AllowedHosts []string `yaml:"allowed_hosts,omitempty"`
+	// PromptCacheKey opts in to sending a session-stable cache routing key.
+	PromptCacheKey bool     `yaml:"prompt_cache_key,omitempty"`
+	BaseURL        string   `yaml:"base_url"`
+	APIKeyEnv      string   `yaml:"api_key_env,omitempty"`
+	Protocol       string   `yaml:"protocol,omitempty"`
+	AllowedHosts   []string `yaml:"allowed_hosts,omitempty"`
 }
 
 func (provider Provider) IsAllowedOnHost(hostname string) bool {

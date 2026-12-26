@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"hex/internal/engine"
 	"hex/internal/verify"
@@ -15,12 +16,18 @@ import (
 
 func (reg *Registry) execRead(raw_args string) engine.ToolExecution {
 	var args struct {
-		Path   string `json:"path"`
-		Offset uint32 `json:"offset"`
-		Limit  uint32 `json:"limit"`
+		Path       string  `json:"path"`
+		Offset     *uint32 `json:"offset"`
+		Limit      *uint32 `json:"limit"`
+		ByteOffset *uint32 `json:"byte_offset"`
+		ByteLimit  *uint32 `json:"byte_limit"`
 	}
 	if err := json.Unmarshal([]byte(raw_args), &args); err != nil {
 		return toolError("read", err)
+	}
+	byte_mode := args.ByteOffset != nil || args.ByteLimit != nil
+	if byte_mode && (args.Offset != nil || args.Limit != nil) {
+		return toolError("read "+args.Path, errors.New("cannot mix line and byte pagination"))
 	}
 	resolved, err := reg.policy.ValidateReadPath(args.Path)
 	if err != nil {
@@ -31,15 +38,34 @@ func (reg *Registry) execRead(raw_args string) engine.ToolExecution {
 		return toolError("read "+args.Path, err)
 	}
 
-	limit := args.Limit
-	if limit == 0 {
-		limit = read_lines_default
+	summary := "read " + displayPath(reg.policy.WorkDir, resolved)
+	if byte_mode {
+		const byte_page_max = 8 << 10
+		var offset uint32
+		if args.ByteOffset != nil {
+			offset = *args.ByteOffset
+		}
+		limit := uint32(byte_page_max)
+		if args.ByteLimit != nil && *args.ByteLimit > 0 {
+			limit = min(*args.ByteLimit, limit)
+		}
+		start := int(min(offset, uint32(len(content))))
+		end := min(start+int(limit), len(content))
+		start = advancePastPartialRune(content, start)
+		end = advancePastPartialRune(content, end)
+		return engine.ToolExecution{Output: content[start:end], Summary: summary}
 	}
-	if limit > read_lines_max {
-		limit = read_lines_max
+
+	var offset uint32
+	if args.Offset != nil {
+		offset = *args.Offset
+	}
+	limit := read_lines_default
+	if args.Limit != nil && *args.Limit > 0 {
+		limit = min(*args.Limit, read_lines_max)
 	}
 	lines := strings.Split(content, "\n")
-	start := min(int(args.Offset), len(lines))
+	start := int(min(offset, uint32(len(lines))))
 	end := min(start+int(limit), len(lines))
 
 	var builder strings.Builder
@@ -48,8 +74,21 @@ func (reg *Registry) execRead(raw_args string) engine.ToolExecution {
 	}
 	return engine.ToolExecution{
 		Output:  builder.String(),
-		Summary: "read " + displayPath(reg.policy.WorkDir, resolved),
+		Summary: summary,
 	}
+}
+
+func advancePastPartialRune(content string, offset int) int {
+	if offset == len(content) || utf8.RuneStart(content[offset]) {
+		return offset
+	}
+	for start := offset - 1; start >= max(0, offset-utf8.UTFMax+1); start-- {
+		if utf8.RuneStart(content[start]) {
+			_, size := utf8.DecodeRuneInString(content[start:])
+			return max(offset, start+size)
+		}
+	}
+	return offset
 }
 
 func (reg *Registry) execWrite(raw_args string) engine.ToolExecution {

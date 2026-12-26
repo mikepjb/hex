@@ -11,10 +11,11 @@ import (
 )
 
 type OpenAICompatClient struct {
-	base_url    string
-	api_key     string
-	http_client *http.Client
-	policy      retryPolicy
+	base_url       string
+	api_key        string
+	http_client    *http.Client
+	policy         retryPolicy
+	promptCacheKey bool
 }
 
 func NewOpenAICompatClient(
@@ -43,7 +44,7 @@ func (client *OpenAICompatClient) Stream(
 	req Request,
 	on_event func(Event),
 ) (Result, error) {
-	payload, err := encodeCompatRequest(req)
+	payload, err := encodeCompatRequest(req, sessionPromptCacheKey(client.promptCacheKey, req.SessionID))
 	if err != nil {
 		return Result{}, err
 	}
@@ -112,15 +113,16 @@ type compatStreamOpts struct {
 }
 
 type compatRequest struct {
-	Model         string            `json:"model"`
-	Messages      []compatMessage   `json:"messages"`
-	Tools         []compatToolDef   `json:"tools,omitempty"`
-	MaxTokens     uint32            `json:"max_tokens,omitempty"`
-	Stream        bool              `json:"stream"`
-	StreamOptions *compatStreamOpts `json:"stream_options,omitempty"`
+	PromptCacheKey string            `json:"prompt_cache_key,omitempty"`
+	Model          string            `json:"model"`
+	Messages       []compatMessage   `json:"messages"`
+	Tools          []compatToolDef   `json:"tools,omitempty"`
+	MaxTokens      uint32            `json:"max_tokens,omitempty"`
+	Stream         bool              `json:"stream"`
+	StreamOptions  *compatStreamOpts `json:"stream_options,omitempty"`
 }
 
-func encodeCompatRequest(req Request) ([]byte, error) {
+func encodeCompatRequest(req Request, cacheKey string) ([]byte, error) {
 	if strings.TrimSpace(req.Model) == "" {
 		return nil, errors.New("provider request missing model")
 	}
@@ -157,12 +159,13 @@ func encodeCompatRequest(req Request) ([]byte, error) {
 		})
 	}
 	body := compatRequest{
-		Model:         req.Model,
-		Messages:      messages,
-		Tools:         tools,
-		MaxTokens:     req.MaxOutputTokens,
-		Stream:        true,
-		StreamOptions: &compatStreamOpts{IncludeUsage: true},
+		PromptCacheKey: cacheKey,
+		Model:          req.Model,
+		Messages:       messages,
+		Tools:          tools,
+		MaxTokens:      req.MaxOutputTokens,
+		Stream:         true,
+		StreamOptions:  &compatStreamOpts{IncludeUsage: true},
 	}
 	return json.Marshal(body)
 }
@@ -207,14 +210,19 @@ type compatChunk struct {
 			} `json:"tool_calls"`
 		} `json:"delta"`
 	} `json:"choices"`
-	Usage *struct {
-		PromptTokens     uint64 `json:"prompt_tokens"`
-		CompletionTokens uint64 `json:"completion_tokens"`
-		TotalTokens      uint64 `json:"total_tokens"`
-	} `json:"usage"`
+	Usage *compatWireUsage `json:"usage"`
 	Error *struct {
 		Message string `json:"message"`
 	} `json:"error"`
+}
+
+type compatWireUsage struct {
+	PromptTokens          *uint64            `json:"prompt_tokens"`
+	CompletionTokens      uint64             `json:"completion_tokens"`
+	TotalTokens           uint64             `json:"total_tokens"`
+	PromptTokensDetails   cachedTokenDetails `json:"prompt_tokens_details"`
+	PromptCacheHitTokens  *uint64            `json:"prompt_cache_hit_tokens"`
+	PromptCacheMissTokens *uint64            `json:"prompt_cache_miss_tokens"`
 }
 
 func (state *compatStreamState) handleChunk(raw string) error {
@@ -226,11 +234,7 @@ func (state *compatStreamState) handleChunk(raw string) error {
 		return errors.New("provider stream returned an error")
 	}
 	if chunk.Usage != nil {
-		state.recordUsage(
-			chunk.Usage.PromptTokens,
-			chunk.Usage.CompletionTokens,
-			chunk.Usage.TotalTokens,
-		)
+		state.recordUsage(*chunk.Usage)
 	}
 	if len(chunk.Choices) == 0 {
 		return nil
@@ -265,14 +269,21 @@ func (state *compatStreamState) handleChunk(raw string) error {
 	return nil
 }
 
-func (state *compatStreamState) recordUsage(input uint64, output uint64, total uint64) {
+func (state *compatStreamState) recordUsage(wire compatWireUsage) {
+	input, total := tokenCount(wire.PromptTokens), wire.TotalTokens
 	if total == 0 {
-		total = input + output
+		total = input + wire.CompletionTokens
+	}
+	read := wire.PromptTokensDetails.CachedTokens
+	if read == nil {
+		read = wire.PromptCacheHitTokens
 	}
 	usage := Usage{
-		InputTokens:  input,
-		OutputTokens: output,
-		TotalTokens:  total,
+		InputTokens:     input,
+		OutputTokens:    wire.CompletionTokens,
+		TotalTokens:     total,
+		CacheReadTokens: read,
+		CacheMissTokens: cacheMissTokens(wire.PromptTokens, read, wire.PromptCacheMissTokens),
 	}
 	usage.CostUSD = CalculateCost(state.model, usage)
 	state.usage = usage

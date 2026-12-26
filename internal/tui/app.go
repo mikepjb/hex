@@ -1368,6 +1368,9 @@ func (app *App) statusLeft(snap engine.StateSnapshot) string {
 		formatTokens(snap.Session.Usage.ContextWindow),
 		snap.Session.Usage.CostUSD,
 	)
+	if usage := snap.Session.Usage; usage.CacheUsageRounds > 0 {
+		stats += fmt.Sprintf(" · cache %s hit / %s miss", formatTokens(usage.CacheReadTokens), formatTokens(usage.CacheMissTokens))
+	}
 	if cwd == "" {
 		return stats
 	}

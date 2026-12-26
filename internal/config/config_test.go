@@ -393,3 +393,30 @@ func TestSaveFollowsRelativeAndDanglingSymlink(t *testing.T) {
 		t.Fatalf("expected plain path unchanged, got %q", got)
 	}
 }
+
+func TestLoadPromptCacheKeyOptIn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	body := `providers:
+  llamacpp:
+    base_url: http://127.0.0.1:7777/v1
+    protocol: openai-responses
+    prompt_cache_key: true
+  unspecified:
+    base_url: http://127.0.0.1:7777/v1
+`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Providers["llamacpp"].PromptCacheKey || cfg.Providers["unspecified"].PromptCacheKey {
+		t.Fatalf("unexpected provider opt-ins: %+v", cfg.Providers)
+	}
+	for name, provider := range Defaults().Providers {
+		if provider.PromptCacheKey {
+			t.Errorf("default provider %q opted in", name)
+		}
+	}
+}

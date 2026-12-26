@@ -173,6 +173,33 @@ func TestListModelsAndNoSecretLeakInError(t *testing.T) {
 	}
 }
 
+func TestStreamPaymentRequired(t *testing.T) {
+	for _, test := range []struct {
+		name, body, want string
+	}{
+		{"message", `{"error":{"message":"Add credits to continue"}}`, "provider API returned HTTP 402: Add credits to continue"},
+		{"credential", `{"error":{"message":"Add credits\nfor test-credential-value\u001b"}}`, "provider API returned HTTP 402: Add credits for [REDACTED]"},
+		{"invalid", `<html>Payment required</html>`, "provider API returned HTTP 402"},
+		{"oversized", `{"error":{"message":"` + strings.Repeat("x", 16<<10) + `"}}`, "provider API returned HTTP 402"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusPaymentRequired)
+				_, _ = fmt.Fprint(w, test.body)
+			}))
+			defer server.Close()
+			client, err := NewOpenAICompatClient(server.URL, "test-credential-value", server.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = client.Stream(context.Background(), Request{Model: "luna"}, nil)
+			if err == nil || err.Error() != test.want {
+				t.Fatalf("got %v; want %q", err, test.want)
+			}
+		})
+	}
+}
+
 func TestTrimMessagesPreservesSystemAndToolGroups(t *testing.T) {
 	long_text := strings.Repeat("word ", 80) // ~100 tokens
 	messages := []Message{

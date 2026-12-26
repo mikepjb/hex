@@ -21,7 +21,7 @@ const (
 	write_bytes_max     int64  = 1 << 20
 	glob_results_max    uint32 = 200
 	grep_output_max     int64  = 64 << 10
-	bash_output_max     int64  = 64 << 10
+	bash_output_max     int64  = 256 << 10
 	bash_timeout_ms_def uint32 = 30_000
 	bash_timeout_ms_max uint32 = 120_000
 )
@@ -143,10 +143,11 @@ func coreToolSpecs() []provider.ToolSpec {
 	return []provider.ToolSpec{
 		{
 			Name:        "read",
-			Description: "Read a file with line numbers (optional offset and limit).",
+			Description: "Read a file up to 512 KiB. Use zero-based offset and limit for numbered lines, or zero-based byte_offset and byte_limit for long lines (default/max 8192 bytes, rounded forward to UTF-8 boundaries).",
 			Parameters: json.RawMessage(
 				`{"type":"object","properties":{"path":{"type":"string"},` +
-					`"offset":{"type":"integer"},"limit":{"type":"integer"}},` +
+					`"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":0},` +
+					`"byte_offset":{"type":"integer","minimum":0},"byte_limit":{"type":"integer","minimum":0}},` +
 					`"required":["path"]}`,
 			),
 		},

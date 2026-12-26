@@ -10,9 +10,19 @@ import (
 func NewClient(cfg config.Provider, api_key string, http_client *http.Client) (Client, error) {
 	switch cfg.Protocol {
 	case "", "openai-compat":
-		return NewOpenAICompatClient(cfg.BaseURL, api_key, http_client)
+		client, err := NewOpenAICompatClient(cfg.BaseURL, api_key, http_client)
+		if err != nil {
+			return nil, err
+		}
+		client.promptCacheKey = cfg.PromptCacheKey
+		return client, nil
 	case "openai-responses":
-		return NewOpenAIResponsesClient(cfg.BaseURL, api_key, http_client)
+		client, err := NewOpenAIResponsesClient(cfg.BaseURL, api_key, http_client)
+		if err != nil {
+			return nil, err
+		}
+		client.promptCacheKey = cfg.PromptCacheKey
+		return client, nil
 	default:
 		return nil, fmt.Errorf("unsupported provider protocol %q", cfg.Protocol)
 	}

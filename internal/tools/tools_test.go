@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -168,5 +169,35 @@ func TestTodoToolStatusNormalizationAndSummary(t *testing.T) {
 	})
 	if !invalid.IsError || len(reg.Todos()) != 4 {
 		t.Fatalf("expected rejected call to keep todos: %+v", invalid)
+	}
+}
+
+func TestReadSpillPagination(t *testing.T) {
+	reg, err := NewRegistry(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "spill.txt")
+	content := strings.Repeat("a", (8<<10)-1) + "é" + strings.Repeat("b", int(read_bytes_max)-(8<<10)-7) + "\nlast\n"
+	if len(content) != int(read_bytes_max) {
+		t.Fatalf("fixture size: %d", len(content))
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	line := reg.execRead(fmt.Sprintf(`{"path":%q,"offset":1,"limit":1}`, path))
+	if line.IsError || line.Output != "    2|last\n" {
+		t.Fatalf("unexpected line page: %+v", line)
+	}
+	var rebuilt strings.Builder
+	for offset := 0; offset < len(content); offset += 8 << 10 {
+		page := reg.execRead(fmt.Sprintf(`{"path":%q,"byte_offset":%d,"byte_limit":8192}`, path, offset))
+		if page.IsError || len(page.Output) > (8<<10)+3 {
+			t.Fatalf("unexpected byte page at %d: error=%v, length=%d", offset, page.IsError, len(page.Output))
+		}
+		rebuilt.WriteString(page.Output)
+	}
+	if rebuilt.String() != content {
+		t.Fatalf("byte pages did not reconstruct spill (got %d bytes)", rebuilt.Len())
 	}
 }

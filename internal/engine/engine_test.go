@@ -9,6 +9,38 @@ import (
 	"hex/internal/verify"
 )
 
+func TestSessionContextCeilingStopsBeforeProviderRequest(t *testing.T) {
+	client := &provider.FakeClient{}
+	eng := New(Options{Client: client, ContextTokensMax: 200_000})
+	eng.session.Entries = []Entry{{Kind: EntryUser, Content: strings.Repeat("abcd", 150_000)}}
+	_, err := eng.streamOneRound(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "limit 150000") || len(client.Requests) != 0 {
+		t.Fatalf("got error %v and %d requests; want context limit error and no requests", err, len(client.Requests))
+	}
+}
+
+func TestSessionCacheUsageAndRequestAffinity(t *testing.T) {
+	read, miss := uint64(0), uint64(5)
+	client := &provider.FakeClient{Turns: []provider.FakeTurn{{}, {}}}
+	eng := New(Options{Client: client})
+	eng.recordUsageLocked(provider.Usage{InputTokens: 5, TotalTokens: 5, CacheReadTokens: &read, CacheMissTokens: &miss})
+	eng.recordUsageLocked(provider.Usage{InputTokens: 7, TotalTokens: 7})
+	usage := eng.session.Usage
+	if usage.CacheUsageRounds != 1 || usage.CacheReadTokens != 0 || usage.CacheMissTokens != 5 {
+		t.Fatalf("unexpected cache usage: %+v", usage)
+	}
+	for range 2 {
+		if _, err := eng.streamOneRound(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, request := range client.Requests {
+		if request.SessionID != eng.session.ID || request.SessionID == "" {
+			t.Fatalf("unexpected request session ID: %q", request.SessionID)
+		}
+	}
+}
+
 type stubToolExecutor struct {
 	calls []provider.ToolCall
 }

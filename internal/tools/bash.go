@@ -16,37 +16,51 @@ import (
 
 type cappedBuffer struct {
 	mu        sync.Mutex
-	buf       []byte
 	limit     int
-	truncated bool
+	head      []byte
+	tail      []byte
+	tail_next int
+	total     int64
 }
 
 func (b *cappedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	space := b.limit - len(b.buf)
-	if space > 0 {
-		keep := min(len(p), space)
-		b.buf = append(b.buf, p[:keep]...)
-		if keep < len(p) {
-			b.truncated = true
-		}
-	} else if len(p) > 0 {
-		b.truncated = true
+	n := len(p)
+	b.total += int64(n)
+	head_limit := b.limit / 2
+	tail_limit := b.limit - head_limit
+	keep := min(n, head_limit-len(b.head))
+	b.head = append(b.head, p[:keep]...)
+	p = p[keep:]
+	if len(p) >= tail_limit {
+		b.tail = append(b.tail[:0], p[len(p)-tail_limit:]...)
+		b.tail_next = 0
+		return n, nil
 	}
-	return len(p), nil
+	keep = min(len(p), tail_limit-len(b.tail))
+	b.tail = append(b.tail, p[:keep]...)
+	p = p[keep:]
+	if len(p) > 0 {
+		first := copy(b.tail[b.tail_next:], p)
+		copy(b.tail, p[first:])
+		b.tail_next = (b.tail_next + len(p)) % tail_limit
+	}
+	return n, nil
 }
 
 func (b *cappedBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return string(b.buf)
-}
-
-func (b *cappedBuffer) Truncated() bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.truncated
+	var output strings.Builder
+	output.Grow(len(b.head) + len(b.tail))
+	output.Write(b.head)
+	if omitted := b.total - int64(len(b.head)+len(b.tail)); omitted > 0 {
+		fmt.Fprintf(&output, "\n[output truncated: %d bytes omitted]\n", omitted)
+	}
+	output.Write(b.tail[b.tail_next:])
+	output.Write(b.tail[:b.tail_next])
+	return output.String()
 }
 
 func bashFailureDetail(wait_err error, context_err error, timeout_ms uint32) string {
@@ -96,10 +110,7 @@ func (reg *Registry) execBash(ctx context.Context, raw_args string) engine.ToolE
 	}
 	wait_err := cmd.Wait()
 
-	output := strings.TrimRight(output_buf.String(), "\n")
-	if output_buf.Truncated() {
-		output += "\n[output truncated]"
-	}
+	output := output_buf.String()
 	if wait_err != nil {
 		return engine.ToolExecution{
 			Output: fmt.Sprintf("%s\nexit error: %s", output,

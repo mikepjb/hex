@@ -36,6 +36,11 @@ as `[x]` in the commit that finishes them and are dropped from this list.
 
 ## 4. Misc/Extras
 
+- [ ] **Explicit prompt cache markers:** verify Hyper support and measure cache
+  hits with the existing session cache key. For providers that support explicit
+  markers, mark the system prompt, tool definitions, and recent message
+  boundaries; leave other providers unchanged.
+
 - Diff/code display could be improved, no syntax highlighting at the moment and
   the background green/reds aren't the best colors (red actually looks
   reddy/blue/brown kinda thing. We DO have syntax highlighting if the LLM

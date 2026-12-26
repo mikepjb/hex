@@ -11,10 +11,11 @@ import (
 )
 
 type OpenAIResponsesClient struct {
-	base_url    string
-	api_key     string
-	http_client *http.Client
-	policy      retryPolicy
+	base_url       string
+	api_key        string
+	http_client    *http.Client
+	policy         retryPolicy
+	promptCacheKey bool
 }
 
 func NewOpenAIResponsesClient(
@@ -43,7 +44,7 @@ func (client *OpenAIResponsesClient) Stream(
 	req Request,
 	on_event func(Event),
 ) (Result, error) {
-	payload, err := encodeResponsesRequest(req)
+	payload, err := encodeResponsesRequest(req, sessionPromptCacheKey(client.promptCacheKey, req.SessionID))
 	if err != nil {
 		return Result{}, err
 	}
@@ -96,6 +97,7 @@ type responsesToolDef struct {
 }
 
 type responsesRequest struct {
+	PromptCacheKey  string               `json:"prompt_cache_key,omitempty"`
 	Model           string               `json:"model"`
 	Input           []responsesInputItem `json:"input"`
 	Tools           []responsesToolDef   `json:"tools,omitempty"`
@@ -104,7 +106,7 @@ type responsesRequest struct {
 	Stream          bool                 `json:"stream"`
 }
 
-func encodeResponsesRequest(req Request) ([]byte, error) {
+func encodeResponsesRequest(req Request, cacheKey string) ([]byte, error) {
 	if strings.TrimSpace(req.Model) == "" {
 		return nil, errors.New("provider request missing model")
 	}
@@ -150,6 +152,7 @@ func encodeResponsesRequest(req Request) ([]byte, error) {
 		})
 	}
 	body := responsesRequest{
+		PromptCacheKey:  cacheKey,
 		Model:           req.Model,
 		Input:           items,
 		Tools:           tools,
@@ -169,9 +172,10 @@ type responsesWireItem struct {
 }
 
 type responsesWireUsage struct {
-	InputTokens  uint64 `json:"input_tokens"`
-	OutputTokens uint64 `json:"output_tokens"`
-	TotalTokens  uint64 `json:"total_tokens"`
+	InputTokens        *uint64            `json:"input_tokens"`
+	InputTokensDetails cachedTokenDetails `json:"input_tokens_details"`
+	OutputTokens       uint64             `json:"output_tokens"`
+	TotalTokens        uint64             `json:"total_tokens"`
 }
 
 type responsesWireEvent struct {
@@ -323,14 +327,17 @@ func (state *responsesStreamState) handleCompleted(ev responsesWireEvent) error 
 	}
 	if ev.Response.Usage != nil {
 		u := ev.Response.Usage
-		total := u.TotalTokens
+		input, total := tokenCount(u.InputTokens), u.TotalTokens
+		read := u.InputTokensDetails.CachedTokens
 		if total == 0 {
-			total = u.InputTokens + u.OutputTokens
+			total = input + u.OutputTokens
 		}
 		usage := Usage{
-			InputTokens:  u.InputTokens,
-			OutputTokens: u.OutputTokens,
-			TotalTokens:  total,
+			InputTokens:     input,
+			CacheReadTokens: read,
+			CacheMissTokens: cacheMissTokens(u.InputTokens, read, nil),
+			OutputTokens:    u.OutputTokens,
+			TotalTokens:     total,
 		}
 		usage.CostUSD = CalculateCost(state.model, usage)
 		state.usage = usage

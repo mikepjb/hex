@@ -13,10 +13,12 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 )
 
 const (
 	http_response_bytes_max  uint64 = 1 << 20
+	http_error_bytes_max     int64  = 16 << 10
 	stream_total_bytes_max   uint64 = 32 << 20
 	sse_event_bytes_max      uint32 = 1 << 20
 	tool_calls_max           uint32 = 32
@@ -92,13 +94,13 @@ func doWithRetry(
 			return resp, nil
 		}
 		status := resp.StatusCode
+		if !isRetryableStatus(status) || attempt+1 == policy.attempts {
+			err := providerHTTPError(resp, req.Header.Get("Authorization"))
+			_ = resp.Body.Close()
+			return nil, err
+		}
 		retry_after := parseRetryAfter(resp.Header)
 		_ = resp.Body.Close()
-
-		last_err = fmt.Errorf("provider API returned HTTP %d", status)
-		if !isRetryableStatus(status) || attempt+1 == policy.attempts {
-			return nil, last_err
-		}
 		wait := max(time.Duration(delay_ms)*time.Millisecond, retry_after)
 		if wait_err := sleepContext(ctx, wait); wait_err != nil {
 			return nil, wait_err
@@ -106,6 +108,39 @@ func doWithRetry(
 		delay_ms = min(delay_ms*2, policy.delay_ms_max)
 	}
 	return nil, last_err
+}
+
+func providerHTTPError(resp *http.Response, authorization string) error {
+	status := fmt.Sprintf("provider API returned HTTP %d", resp.StatusCode)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, http_error_bytes_max+1))
+	if err != nil || int64(len(body)) > http_error_bytes_max {
+		return errors.New(status)
+	}
+	var payload struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &payload) != nil {
+		return errors.New(status)
+	}
+	message := strings.Map(func(character rune) rune {
+		if unicode.IsSpace(character) {
+			return ' '
+		}
+		if !unicode.IsGraphic(character) {
+			return -1
+		}
+		return character
+	}, payload.Error.Message)
+	message = strings.Join(strings.Fields(message), " ")
+	if credential, ok := strings.CutPrefix(authorization, "Bearer "); ok && credential != "" {
+		message = strings.ReplaceAll(message, credential, "[REDACTED]")
+	}
+	if message == "" {
+		return errors.New(status)
+	}
+	return fmt.Errorf("%s: %s", status, message)
 }
 
 func isRetryableStatus(status int) bool {

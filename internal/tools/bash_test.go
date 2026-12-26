@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,7 +42,7 @@ func TestBashDrainsLargeOutput(t *testing.T) {
 	started := time.Now()
 	res := reg.Execute(context.Background(), provider.ToolCall{
 		Name:      "bash",
-		Arguments: `{"command":"seq 1 20000","timeout_ms":2000}`,
+		Arguments: `{"command":"seq 1 100000","timeout_ms":2000}`,
 	})
 	if res.IsError {
 		t.Fatalf("large output should not time out: %+v", res)
@@ -49,12 +50,15 @@ func TestBashDrainsLargeOutput(t *testing.T) {
 	if time.Since(started) > time.Second {
 		t.Fatalf("large output stalled for %s", time.Since(started))
 	}
-	if !strings.HasPrefix(res.Output, "1\n2\n3\n") ||
-		!strings.Contains(res.Output, "[output truncated]") {
-		t.Fatalf("unexpected truncated output prefix: %q", res.Output[:min(len(res.Output), 120)])
+	var expected strings.Builder
+	for i := 1; i <= 100000; i++ {
+		fmt.Fprintln(&expected, i)
 	}
-	if int64(len(res.Output)) > bash_output_max+int64(len("\n[output truncated]")) {
-		t.Fatalf("output exceeded cap: %d bytes", len(res.Output))
+	full := expected.String()
+	half := int(bash_output_max) / 2
+	marker := fmt.Sprintf("\n[output truncated: %d bytes omitted]\n", len(full)-int(bash_output_max))
+	if res.Output != full[:half]+marker+full[len(full)-half:] {
+		t.Fatalf("did not retain exact head and tail; got %d bytes", len(res.Output))
 	}
 }
 
@@ -81,5 +85,16 @@ func TestBashCancelKillsProcessGroup(t *testing.T) {
 	time.Sleep(1100 * time.Millisecond)
 	if _, err := os.Stat(filepath.Join(work_dir, "cancelled.txt")); err == nil {
 		t.Fatal("cancelled pipeline child kept running")
+	}
+}
+
+func TestCappedBufferRetainsFullOutputAtLimit(t *testing.T) {
+	input := strings.Repeat("a", 64<<10) + strings.Repeat("b", int(bash_output_max)-(64<<10)-1) + "\n"
+	buf := &cappedBuffer{limit: int(bash_output_max)}
+	for start := 0; start < len(input); start += 4093 {
+		_, _ = buf.Write([]byte(input[start:min(start+4093, len(input))]))
+	}
+	if got := buf.String(); got != input {
+		t.Fatalf("want exact output at limit, got %d bytes", len(got))
 	}
 }

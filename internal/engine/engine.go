@@ -61,11 +61,9 @@ type Engine struct {
 func New(options Options) *Engine {
 	context_max := options.ContextTokensMax
 	if context_max == 0 {
-		context_max = provider.LookupModelInfo(options.ModelName).ContextWindow
-		if context_max == 0 {
-			context_max = context_tokens_default
-		}
+		context_max = context_tokens_max
 	}
+	context_max = min(context_max, context_tokens_max)
 	tool_rounds := options.ToolRoundsMax
 	if tool_rounds == 0 {
 		tool_rounds = tool_rounds_default
@@ -259,16 +257,11 @@ func (eng *Engine) SwitchModel(provider_name string, model_name string) error {
 	if err != nil {
 		return err
 	}
-	window := provider.LookupModelInfo(model_name).ContextWindow
-	if window == 0 {
-		window = context_tokens_default
-	}
-
 	eng.mu.Lock()
 	eng.client = new_client
 	eng.session.Provider = provider_name
 	eng.session.Model = model_name
-	eng.session.Usage.ContextWindow = window
+	eng.session.Usage.ContextWindow = eng.context_max
 	eng.session.UpdatedAt = time.Now().UTC()
 	eng.notifyLocked("model")
 	eng.mu.Unlock()
@@ -402,6 +395,7 @@ func (eng *Engine) cmdLoadSession(session_id string) (CommandResult, error) {
 		return CommandResult{OK: false, Message: "cannot load session while streaming"},
 			errors.New("cannot load session while streaming")
 	}
+	loaded.Usage.ContextWindow = eng.context_max
 	eng.session = loaded
 	eng.last_error = ""
 	eng.notifyLocked("session")
@@ -621,7 +615,7 @@ func (eng *Engine) runTurnLoop(ctx context.Context) error {
 func (eng *Engine) streamOneRound(ctx context.Context) (provider.Result, error) {
 	eng.mu.RLock()
 	messages := buildProviderMessages(eng.session.Entries)
-	messages = provider.TrimMessages(messages, eng.context_max)
+	session_id := eng.session.ID
 	model_name := eng.session.Model
 	sys_prompt := eng.system_prompt
 	eng.mu.RUnlock()
@@ -632,10 +626,21 @@ func (eng *Engine) streamOneRound(ctx context.Context) (provider.Result, error) 
 	}
 
 	req := provider.Request{
+		SessionID:    session_id,
 		Model:        model_name,
 		SystemPrompt: sys_prompt,
 		Messages:     messages,
 		Tools:        specs,
+	}
+	tokens := provider.EstimateTotalTokens(messages)
+	if sys_prompt != "" {
+		tokens += provider.EstimateMessageTokens(provider.Message{Role: provider.RoleSystem, Content: sys_prompt})
+	}
+	for _, spec := range specs {
+		tokens += provider.EstimateMessageTokens(provider.Message{Content: spec.Name + spec.Description + string(spec.Parameters)})
+	}
+	if tokens >= eng.context_max {
+		return provider.Result{}, fmt.Errorf("session context limit reached (%d estimated tokens; limit %d); start a new session", tokens, eng.context_max)
 	}
 	return eng.client.Stream(ctx, req, func(event provider.Event) {
 		eng.handleStreamEvent(event)
@@ -717,6 +722,10 @@ func (eng *Engine) executeToolCalls(ctx context.Context, calls []provider.ToolCa
 		eng.mu.Unlock()
 
 		exec_res := eng.tools.Execute(ctx, call)
+		eng.mu.RLock()
+		session_id := eng.session.ID
+		eng.mu.RUnlock()
+		output := boundToolOutput(eng.store, session_id, exec_res.Output)
 		if exec_res.Mutated {
 			mutated = true
 		}
@@ -746,7 +755,7 @@ func (eng *Engine) executeToolCalls(ctx context.Context, calls []provider.ToolCa
 			ToolCallID: call.ID,
 			ToolName:   call.Name,
 			Summary:    summary,
-			Content:    exec_res.Output,
+			Content:    output,
 			Diff:       exec_res.Diff,
 			IsError:    exec_res.IsError,
 			Timestamp:  time.Now().UTC(),
@@ -810,6 +819,11 @@ func (eng *Engine) appendEntryLocked(entry Entry) {
 }
 
 func (eng *Engine) recordUsageLocked(usage provider.Usage) {
+	if usage.CacheReadTokens != nil && usage.CacheMissTokens != nil {
+		eng.session.Usage.CacheReadTokens += *usage.CacheReadTokens
+		eng.session.Usage.CacheMissTokens += *usage.CacheMissTokens
+		eng.session.Usage.CacheUsageRounds++
+	}
 	if usage.TotalTokens == 0 {
 		estimated := provider.EstimateTotalTokens(buildProviderMessages(eng.session.Entries))
 		eng.session.Usage.ContextTokens = estimated

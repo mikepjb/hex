@@ -12,7 +12,7 @@ const (
 	session_file_bytes_max int64  = 16 << 20
 	verify_rounds_max      uint32 = 3
 	tool_rounds_default    uint32 = 64
-	context_tokens_default uint64 = 128_000
+	context_tokens_max     uint64 = 150_000
 	subscriber_buffer_cap  uint32 = 64
 )
 
@@ -51,6 +51,9 @@ type SessionUsage struct {
 	TotalInputTokens  uint64  `json:"total_input_tokens"`
 	TotalOutputTokens uint64  `json:"total_output_tokens"`
 	CostUSD           float64 `json:"cost_usd"`
+	CacheReadTokens   uint64  `json:"cache_read_tokens,omitempty"`
+	CacheMissTokens   uint64  `json:"cache_miss_tokens,omitempty"`
+	CacheUsageRounds  uint64  `json:"cache_usage_rounds,omitempty"`
 }
 
 type TodoItem struct {

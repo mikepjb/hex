@@ -125,7 +125,7 @@ func TestAppThinkingMarginToolSummaryDiffAndStatusStats(t *testing.T) {
 	if !strings.Contains(screen, "considering edge cases") {
 		t.Fatal("expected thinking block retained in history")
 	}
-	if !strings.Contains(screen, "1.5k / 200.0k $0.012") {
+	if !strings.Contains(screen, "1.5k / 150.0k $0.012") {
 		t.Fatalf("expected real token stats in status bar, screen=%q", screen)
 	}
 
