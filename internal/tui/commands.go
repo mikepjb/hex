@@ -29,6 +29,7 @@ var slash_commands = []SlashCommandSpec{
 	{Name: "/skill", Usage: "/skill <name>", Description: "load reusable prompt skill"},
 	{Name: "/copy", Usage: "/copy [code]", Description: "copy last reply or code block"},
 	{Name: "/new", Usage: "/new", Description: "start a new session"},
+	{Name: "/clear", Usage: "/clear", Description: "start a new session (same as /new)"},
 	{Name: "/sessions", Usage: "/sessions", Description: "list recent saved sessions"},
 	{Name: "/load", Usage: "/load <session_id>", Description: "resume a saved session"},
 	{Name: "/verify", Usage: "/verify", Description: "run diff-scoped verification checks now"},
@@ -81,7 +82,7 @@ func (app *App) executeSlashCommand(raw string) string {
 		return app.slashLoadSkill(arg)
 	case "/copy":
 		return app.slashCopy(arg)
-	case "/new":
+	case "/new", "/clear":
 		return app.slashNewSession()
 	case "/sessions":
 		return app.slashListSessions()

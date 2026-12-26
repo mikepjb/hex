@@ -79,8 +79,15 @@ func (app *App) getModalInfo() ModalInfo {
 	return app.modal_info
 }
 
+// visibleModelOptions applies the model picker's fuzzy filter to the profile's
+// selectable models.
+func (app *App) visibleModelOptions() []ModelOption {
+	return FilterModelOptions(app.getModalInfo().Models, app.modal_filter)
+}
+
 func (app *App) openModal(name string) {
 	app.modal_idx = 0
+	app.modal_filter = ""
 	app.resetProfileWizard()
 	_, _ = app.engine.DispatchCommand(context.Background(), engine.Command{
 		Action: "open_modal",
@@ -90,6 +97,7 @@ func (app *App) openModal(name string) {
 
 func (app *App) closeModal() {
 	app.modal_idx = 0
+	app.modal_filter = ""
 	app.resetProfileWizard()
 	_, _ = app.engine.DispatchCommand(context.Background(), engine.Command{
 		Action: "close_modal",
@@ -126,18 +134,36 @@ func (app *App) handleModalKey(active string, key KeyEvent) bool {
 		app.modal_idx++
 	case "enter":
 		app.activateModalItem(active)
+	case "backspace":
+		if active == ModalModels {
+			app.modal_filter = trimLastRune(app.modal_filter)
+			app.modal_idx = 0
+		}
 	default:
 		if key.Rune == ' ' && active == ModalTasks {
 			app.activateModalItem(active)
+			return true
+		}
+		if active == ModalModels && key.Rune >= 32 {
+			app.modal_filter += string(key.Rune)
+			app.modal_idx = 0
 		}
 	}
 	return true
 }
 
+func trimLastRune(text string) string {
+	runes := []rune(text)
+	if len(runes) == 0 {
+		return ""
+	}
+	return string(runes[:len(runes)-1])
+}
+
 func (app *App) activateModalItem(active string) {
 	switch active {
 	case ModalModels:
-		opts := app.getModalInfo().Models
+		opts := app.visibleModelOptions()
 		if len(opts) == 0 {
 			app.closeModal()
 			return
@@ -234,8 +260,13 @@ func (app *App) modalContent(snap engine.StateSnapshot) (string, []string, int) 
 	info := app.getModalInfo()
 	switch snap.ActiveModal {
 	case ModalModels:
-		opts := info.Models
+		opts := app.visibleModelOptions()
 		if len(opts) == 0 {
+			if app.modal_filter != "" {
+				return "Switch Session Model", []string{
+					fmt.Sprintf("No models match %q.", app.modal_filter),
+				}, 0
+			}
 			return "Switch Session Model", []string{
 				"Loading models... (or use /model <provider/model>)",
 			}, 0
@@ -254,7 +285,11 @@ func (app *App) modalContent(snap engine.StateSnapshot) (string, []string, int) 
 			}
 			lines[idx] = fmt.Sprintf("%s%s/%s%s", prefix, opt.Provider, opt.Model, active_tag)
 		}
-		return fmt.Sprintf("Switch Session Model (%d available)", len(opts)), lines, sel
+		title := fmt.Sprintf("Switch Session Model (%d available)", len(opts))
+		if app.modal_filter != "" {
+			title = fmt.Sprintf("Switch Session Model filter:%q", app.modal_filter)
+		}
+		return title, lines, sel
 	case ModalTasks:
 		if len(snap.Session.Todos) == 0 {
 			return "Session Tasks", []string{"No tasks in this session yet."}, 0
@@ -294,7 +329,7 @@ func helpModalContent() (string, []string) {
 	return "Keybindings & Slash Commands", []string{
 		"Enter             Send prompt (queues if a turn is running)",
 		"Ctrl+J / Alt+Ent  Insert newline in composer",
-		"Alt+M             Switch session model (profile-scoped)",
+		"Alt+M             Switch session model (type to fuzzy-filter)",
 		"Alt+C             Edit a profile's orchestrator and subagent models",
 		"Alt+S             Settings & provider auth status",
 		"Ctrl+T            Show/hide session tasks modal",
@@ -317,7 +352,7 @@ func helpModalContent() (string, []string) {
 		"Ctrl+C            Clear input / close modal / cancel turn",
 		"Ctrl+Q            Quit",
 		"",
-		"Slash: /models /profiles /settings /tasks /skill /copy /new /sessions /load",
+		"Slash: /models /profiles /settings /tasks /skill /copy /new /clear /sessions /load",
 	}
 }
 

@@ -76,7 +76,7 @@ hex auth status          # show provider auth & endpoint status
 | --- | --- |
 | `Enter` | Send prompt / run slash command |
 | `Ctrl+J` or `Alt+Enter` | Insert newline (composer grows up to 6 rows) |
-| `Alt+M` | Open session model switcher modal (filtered by profile) |
+| `Alt+M` | Open session model switcher modal (type to fuzzy-filter models) |
 | `Alt+C` | Edit a profile's orchestrator and subagent models (saved to config) |
 | `Alt+S` | Open settings & provider auth status modal |
 | `Ctrl+T` or click the `N/M todos` indicator | Show/hide session tasks modal |
@@ -107,7 +107,7 @@ hex auth status          # show provider auth & endpoint status
 | `/verify` | Run diff-scoped verification checks now and show diagnostics |
 | `/skill <name>` | Load `.hex/skills/<name>.md` or `~/.config/hex/skills/<name>.md` |
 | `/copy` / `/copy code` | Copy last assistant reply or last fenced code block |
-| `/new` | Start a new session |
+| `/new` or `/clear` | Start a new session |
 | `/sessions` / `/load <id>` | List or resume saved sessions (preserves tool calls & diffs) |
 | `/help` | Show quick command/key summary |
 

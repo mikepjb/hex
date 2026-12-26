@@ -762,3 +762,82 @@ func TestCtrlTTogglesTasksModal(t *testing.T) {
 		t.Fatalf("expected Ctrl+T to close tasks modal, got %q", got)
 	}
 }
+
+func TestClearStartsNewSessionLikeNew(t *testing.T) {
+	eng := engine.New(engine.Options{ProviderName: "openai", ModelName: "luna"})
+	app := NewApp(eng, "#78a9ff")
+	app.SetSize(100, 28)
+	before := eng.Snapshot().Session.ID
+	app.composer.InsertString("/clear")
+	app.HandleKey(KeyEvent{Name: "enter"})
+	after := eng.Snapshot().Session.ID
+	if after == before || after == "" {
+		t.Fatalf("expected /clear to start a new session, before=%q after=%q", before, after)
+	}
+	if !strings.Contains(app.notice, "started new session") {
+		t.Fatalf("expected notice about the new session, got %q", app.notice)
+	}
+	if items := FilterSlashCommands("/cl"); len(items) == 0 ||
+		items[0].Name != "/clear" {
+		t.Fatalf("expected /clear in slash completion, got %+v", items)
+	}
+}
+
+func TestModelModalFuzzyFilterAndSelection(t *testing.T) {
+	eng := engine.New(engine.Options{
+		ProviderName: "google",
+		ModelName:    "gemini-neon",
+		ModelSwitcher: func(_ string, _ string) (provider.Client, error) {
+			return &provider.FakeClient{}, nil
+		},
+	})
+	app := NewApp(eng, "#78a9ff")
+	app.SetSize(100, 30)
+	app.SetModalInfo(ModalInfo{Models: []ModelOption{
+		{Provider: "google", Model: "gemini-neon"},
+		{Provider: "openai", Model: "sol"},
+		{Provider: "openai", Model: "sonnet"},
+	}})
+	app.HandleKey(KeyEvent{Name: "alt+m"})
+	for _, r := range "sonnet" {
+		app.HandleKey(KeyEvent{Rune: r})
+	}
+	screen, _ := app.RenderFrame()
+	plain := StripANSI(screen)
+	if !strings.Contains(plain, "filter:\"sonnet\"") {
+		t.Fatalf("expected filter query in modal title, screen=%q", plain)
+	}
+	if strings.Contains(plain, "google/gemini-neon") {
+		t.Fatalf("expected non-matching model hidden, screen=%q", plain)
+	}
+	app.HandleKey(KeyEvent{Name: "enter"})
+	if snap := eng.Snapshot(); snap.Session.Model != "sonnet" || snap.ActiveModal != "" {
+		t.Fatalf("expected fuzzy pick to switch to sonnet, got %+v", snap.Session)
+	}
+}
+
+func TestFilterModelOptionsRanksPrefixThenSubstringThenSubsequence(t *testing.T) {
+	opts := []ModelOption{
+		{Provider: "google", Model: "gemini-neon"},
+		{Provider: "openai", Model: "sol"},
+		{Provider: "openai", Model: "sonnet"},
+		{Provider: "anthropic", Model: "claude-sonnet"},
+	}
+	got := FilterModelOptions(opts, "son")
+	want := []string{"openai/sonnet", "anthropic/claude-sonnet"}
+	for idx, name := range want {
+		if idx >= len(got) || got[idx].Provider+"/"+got[idx].Model != name {
+			t.Fatalf("rank %d: want %q, got %+v", idx, name, got)
+		}
+	}
+	if len(got) != len(want) {
+		t.Fatalf("expected %d matches, got %+v", len(want), got)
+	}
+	if got := FilterModelOptions(opts, "gmn"); len(got) != 1 ||
+		got[0].Model != "gemini-neon" {
+		t.Fatalf("expected subsequence match on gemini-neon, got %+v", got)
+	}
+	if len(FilterModelOptions(opts, "")) != len(opts) {
+		t.Fatal("expected empty query to keep every option")
+	}
+}

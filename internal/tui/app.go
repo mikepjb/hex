@@ -76,6 +76,7 @@ type App struct {
 	modal_mu          sync.RWMutex
 	modal_info        ModalInfo
 	modal_idx         int
+	modal_filter      string
 	profile_wizard    profileWizardState
 	redraw_ch         chan struct{}
 	subagent_expanded map[string]bool
