@@ -120,16 +120,17 @@ type LayoutFrame struct {
 }
 
 type StateSnapshot struct {
-	Session      Session        `json:"session"`
-	Streaming    bool           `json:"streaming"`
-	LiveThinking string         `json:"live_thinking,omitempty"`
-	LiveContent  string         `json:"live_content,omitempty"`
-	ActiveTools  []ToolActivity `json:"active_tools,omitempty"`
-	ActiveModal  string         `json:"active_modal,omitempty"`
-	SidebarOpen  bool           `json:"sidebar_open"`
-	LastError    string         `json:"last_error,omitempty"`
-	LastVerify   *verify.Report `json:"last_verify,omitempty"`
-	Layout       *LayoutFrame   `json:"layout,omitempty"`
+	Session       Session        `json:"session"`
+	Streaming     bool           `json:"streaming"`
+	QueuedPrompts []string       `json:"queued_prompts,omitempty"`
+	LiveThinking  string         `json:"live_thinking,omitempty"`
+	LiveContent   string         `json:"live_content,omitempty"`
+	ActiveTools   []ToolActivity `json:"active_tools,omitempty"`
+	ActiveModal   string         `json:"active_modal,omitempty"`
+	SidebarOpen   bool           `json:"sidebar_open"`
+	LastError     string         `json:"last_error,omitempty"`
+	LastVerify    *verify.Report `json:"last_verify,omitempty"`
+	Layout        *LayoutFrame   `json:"layout,omitempty"`
 }
 
 type Command struct {

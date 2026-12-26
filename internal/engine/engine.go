@@ -42,6 +42,7 @@ type Engine struct {
 	tool_rounds_max uint32
 	session         Session
 	streaming       bool
+	queued_prompts  []string
 	live_thinking   string
 	live_content    string
 	active_tools    []ToolActivity
@@ -127,6 +128,8 @@ func (eng *Engine) snapshotLocked() StateSnapshot {
 	session_copy.Entries = slices.Clone(eng.session.Entries)
 	session_copy.Todos = slices.Clone(eng.session.Todos)
 
+	queued_copy := slices.Clone(eng.queued_prompts)
+
 	active_copy := make([]ToolActivity, len(eng.active_tools))
 	for idx, tool := range eng.active_tools {
 		tool.Children = slices.Clone(tool.Children)
@@ -140,16 +143,17 @@ func (eng *Engine) snapshotLocked() StateSnapshot {
 		layout_copy = &frame
 	}
 	return StateSnapshot{
-		Session:      session_copy,
-		Streaming:    eng.streaming,
-		LiveThinking: eng.live_thinking,
-		LiveContent:  eng.live_content,
-		ActiveTools:  active_copy,
-		ActiveModal:  eng.active_modal,
-		SidebarOpen:  eng.sidebar_open,
-		LastError:    eng.last_error,
-		LastVerify:   cloneVerifyReport(eng.last_verify),
-		Layout:       layout_copy,
+		Session:       session_copy,
+		Streaming:     eng.streaming,
+		QueuedPrompts: queued_copy,
+		LiveThinking:  eng.live_thinking,
+		LiveContent:   eng.live_content,
+		ActiveTools:   active_copy,
+		ActiveModal:   eng.active_modal,
+		SidebarOpen:   eng.sidebar_open,
+		LastError:     eng.last_error,
+		LastVerify:    cloneVerifyReport(eng.last_verify),
+		Layout:        layout_copy,
 	}
 }
 
@@ -170,10 +174,29 @@ func (eng *Engine) notifyLocked(kind string) {
 func (eng *Engine) Cancel() {
 	eng.mu.Lock()
 	cancel := eng.cancel_turn
+	cleared := len(eng.queued_prompts) > 0
+	eng.queued_prompts = nil
+	if cleared {
+		eng.notifyLocked("prompts_cleared")
+	}
 	eng.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
+}
+
+// ClearQueue drops any prompts queued behind the active turn without
+// cancelling the turn itself.
+func (eng *Engine) ClearQueue() int {
+	eng.mu.Lock()
+	defer eng.mu.Unlock()
+	count := len(eng.queued_prompts)
+	if count == 0 {
+		return 0
+	}
+	eng.queued_prompts = nil
+	eng.notifyLocked("prompts_cleared")
+	return count
 }
 
 func (eng *Engine) SetLayoutFrame(frame LayoutFrame) {
@@ -373,48 +396,143 @@ func (eng *Engine) SendPrompt(ctx context.Context, prompt string) error {
 	if trimmed == "" {
 		return errors.New("prompt cannot be empty")
 	}
+
+	eng.mu.Lock()
 	if eng.client == nil {
+		eng.mu.Unlock()
 		return errors.New("no provider client configured")
 	}
-
-	turn_ctx, cancel := context.WithCancel(ctx)
-	eng.mu.Lock()
 	if eng.streaming {
+		// A turn is already running: queue the prompt so it steers the
+		// active turn's next round (or starts a fresh turn once the current
+		// one finishes) instead of being rejected.
+		eng.queuePromptLocked(trimmed)
 		eng.mu.Unlock()
-		cancel()
-		return errors.New("a turn is already in progress")
+		return nil
 	}
 	eng.streaming = true
-	eng.cancel_turn = cancel
 	eng.last_error = ""
+	eng.beginNextTurnLocked(trimmed)
+	eng.mu.Unlock()
+
+	return eng.runTurnQueue(ctx)
+}
+
+// QueuePrompt queues a prompt behind the active turn without blocking. It
+// returns false when no turn is running so the caller can start a fresh turn.
+func (eng *Engine) QueuePrompt(prompt string) bool {
+	trimmed := strings.TrimSpace(prompt)
+	if trimmed == "" {
+		return false
+	}
+	eng.mu.Lock()
+	defer eng.mu.Unlock()
+	if !eng.streaming {
+		return false
+	}
+	eng.queuePromptLocked(trimmed)
+	return true
+}
+
+func (eng *Engine) queuePromptLocked(prompt string) {
+	eng.queued_prompts = append(eng.queued_prompts, prompt)
+	eng.notifyLocked("prompt_queued")
+}
+
+// runTurnQueue runs the active turn and any prompts queued behind it. Final
+// turn cleanup happens under the same lock that observes an empty queue so a
+// concurrent SendPrompt cannot enqueue into a turn that already finished.
+func (eng *Engine) runTurnQueue(ctx context.Context) error {
+	turn_ctx, cancel := context.WithCancel(ctx)
+	eng.mu.Lock()
+	eng.cancel_turn = cancel
+	eng.mu.Unlock()
+
+	for {
+		err := eng.runTurnLoop(turn_ctx)
+		cancel()
+		if err != nil {
+			eng.mu.Lock()
+			eng.setLastErrorLocked(err.Error())
+			eng.finishTurnLocked()
+			eng.mu.Unlock()
+			eng.persistSession()
+			return err
+		}
+
+		eng.mu.Lock()
+		next, ok := eng.takeQueuedPromptLocked()
+		if !ok {
+			eng.finishTurnLocked()
+			eng.mu.Unlock()
+			eng.persistSession()
+			return nil
+		}
+		turn_ctx, cancel = context.WithCancel(ctx)
+		eng.cancel_turn = cancel
+		eng.beginNextTurnLocked(next)
+		eng.mu.Unlock()
+	}
+}
+
+func (eng *Engine) finishTurnLocked() {
+	eng.streaming = false
+	eng.cancel_turn = nil
 	eng.live_thinking = ""
 	eng.live_content = ""
 	eng.active_tools = nil
+	eng.queued_prompts = nil
+	eng.notifyLocked("turn_end")
+}
 
+// takeQueuedPromptLocked pops the oldest queued prompt, if any.
+func (eng *Engine) takeQueuedPromptLocked() (string, bool) {
+	if len(eng.queued_prompts) == 0 {
+		return "", false
+	}
+	next := eng.queued_prompts[0]
+	eng.queued_prompts = eng.queued_prompts[1:]
+	return next, true
+}
+
+// beginNextTurnLocked appends a prompt as a user entry so the model picks it
+// up, resetting the live-output buffers for the new round.
+func (eng *Engine) beginNextTurnLocked(prompt string) {
+	eng.live_thinking = ""
+	eng.live_content = ""
+	eng.active_tools = nil
 	if len(eng.session.Entries) == 0 {
-		eng.session.Title = summarizeTitle(trimmed)
+		eng.session.Title = summarizeTitle(prompt)
 	}
 	eng.appendEntryLocked(Entry{
 		Kind:      EntryUser,
-		Content:   trimmed,
+		Content:   prompt,
 		Timestamp: time.Now().UTC(),
 	})
-	eng.mu.Unlock()
+	eng.notifyLocked("prompt_started")
+}
 
-	defer func() {
-		cancel()
-		eng.mu.Lock()
-		eng.streaming = false
-		eng.cancel_turn = nil
-		eng.live_thinking = ""
-		eng.live_content = ""
-		eng.active_tools = nil
-		eng.notifyLocked("turn_end")
-		eng.mu.Unlock()
-		eng.persistSession()
-	}()
-
-	return eng.runTurnLoop(turn_ctx)
+// foldQueuedPrompts moves any prompts queued since the last round into the
+// running turn's transcript so the next model round sees them and can steer on
+// them. Called at a tool round boundary, where the transcript is already being
+// extended, so the prompt reads as fresh input mid-turn.
+func (eng *Engine) foldQueuedPrompts() {
+	eng.mu.Lock()
+	defer eng.mu.Unlock()
+	if len(eng.queued_prompts) == 0 {
+		return
+	}
+	queued := eng.queued_prompts
+	eng.queued_prompts = nil
+	now := time.Now().UTC()
+	for _, prompt := range queued {
+		eng.appendEntryLocked(Entry{
+			Kind:      EntryUser,
+			Content:   prompt,
+			Timestamp: now,
+		})
+	}
+	eng.notifyLocked("prompts_folded")
 }
 
 func (eng *Engine) runTurnLoop(ctx context.Context) error {
@@ -424,7 +542,6 @@ func (eng *Engine) runTurnLoop(ctx context.Context) error {
 	for round := uint32(0); round < eng.tool_rounds_max; round++ {
 		result, err := eng.streamOneRound(ctx)
 		if err != nil {
-			eng.setLastError(err.Error())
 			return err
 		}
 
@@ -446,6 +563,7 @@ func (eng *Engine) runTurnLoop(ctx context.Context) error {
 			if eng.executeToolCalls(ctx, result.ToolCalls) {
 				mutated_any = true
 			}
+			eng.foldQueuedPrompts()
 			continue
 		}
 
@@ -673,11 +791,9 @@ func (eng *Engine) recordUsageLocked(usage provider.Usage) {
 	eng.session.Usage.CostUSD += usage.CostUSD
 }
 
-func (eng *Engine) setLastError(msg string) {
-	eng.mu.Lock()
+func (eng *Engine) setLastErrorLocked(msg string) {
 	eng.last_error = msg
 	eng.notifyLocked("error")
-	eng.mu.Unlock()
 }
 
 func (eng *Engine) persistSession() {

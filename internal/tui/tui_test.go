@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -592,5 +593,94 @@ func TestCtrlCClearsClosesAndWarnsInsteadOfQuitting(t *testing.T) {
 	// Ctrl+Q is the quit binding.
 	if action := app.HandleKey(KeyEvent{Name: "ctrl+q"}); action != ActionQuit {
 		t.Fatalf("expected ctrl+q to quit, got %q", action)
+	}
+}
+
+// gatedClient blocks its first Stream call until gate is closed so a test can
+// hold a turn in flight while a prompt is queued behind it.
+type gatedClient struct {
+	entered chan struct{}
+	gate    chan struct{}
+	once    sync.Once
+	calls   int
+	mu      sync.Mutex
+}
+
+func (c *gatedClient) ListModels(_ context.Context) ([]string, error) {
+	return []string{"luna"}, nil
+}
+
+func (c *gatedClient) Stream(
+	ctx context.Context,
+	req provider.Request,
+	on_event func(provider.Event),
+) (provider.Result, error) {
+	c.mu.Lock()
+	c.calls++
+	call := c.calls
+	c.mu.Unlock()
+	if call == 1 {
+		c.once.Do(func() { close(c.entered) })
+		select {
+		case <-c.gate:
+		case <-ctx.Done():
+			return provider.Result{}, ctx.Err()
+		}
+	}
+	_ = req
+	_ = on_event
+	return provider.Result{Content: "ok"}, nil
+}
+
+func TestSubmitWhileStreamingQueuesAndRenders(t *testing.T) {
+	client := &gatedClient{entered: make(chan struct{}), gate: make(chan struct{})}
+	eng := engine.New(engine.Options{
+		ProviderName: "fake",
+		ModelName:    "luna",
+		Client:       client,
+	})
+	app := NewApp(eng, "#78a9ff")
+	app.SetSize(90, 26)
+
+	done := make(chan error, 1)
+	go func() { done <- eng.SendPrompt(context.Background(), "start a turn") }()
+	<-client.entered
+
+	app.turn_started = time.Now().Add(-5 * time.Second)
+	started := app.turn_started
+	app.composer.InsertString("steer it mid-turn")
+	if action := app.HandleKey(KeyEvent{Name: "enter"}); action != ActionSubmit {
+		t.Fatalf("expected ActionSubmit, got %v", action)
+	}
+	if !app.turn_started.Equal(started) {
+		t.Fatal("submitting mid-turn should not reset the turn clock")
+	}
+	if !strings.Contains(app.notice, "queued") {
+		t.Fatalf("expected queued notice, got %q", app.notice)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if len(eng.Snapshot().QueuedPrompts) == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected queued prompt in snapshot, got %+v", eng.Snapshot().QueuedPrompts)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	lines := app.renderTranscriptLines(eng.Snapshot(), 80)
+	joined := StripANSI(strings.Join(lines, "\n"))
+	if !strings.Contains(joined, "queued") || !strings.Contains(joined, "steer it mid-turn") {
+		t.Fatalf("expected queued prompt rendered, got %q", joined)
+	}
+
+	close(client.gate)
+	if err := <-done; err != nil {
+		t.Fatalf("turn failed: %v", err)
+	}
+	if snap := eng.Snapshot(); len(snap.QueuedPrompts) != 0 || snap.Streaming {
+		t.Fatalf("expected queue drained and turn finished, got %+v", snap)
 	}
 }

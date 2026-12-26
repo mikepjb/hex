@@ -73,5 +73,11 @@ Undone work, live-testing feedback, and future features.
   commands like bash so I can investigate the results if they fail etc
 - Are we even reading AGENTS.md? I almost don't want to but should probably at
   least be configurable (following pyramid)
-- need to be able to submit messages while the LLM is working, some kind of
-  queuing/steering mechanism
+- [x] submit messages while the LLM is working (queued prompts fold into the
+  running turn at the next tool round boundary, or start a fresh turn once it
+  finishes; Ctrl+C / Cancel clears the queue along with the turn)
+- also we get some weird bg colouring on the line between the thinking/animation
+  line and the conversation output.. seems to be 2 chunks of bg color blocks
+  that changes (although I don't know why there are 2 non-bg blocks in the line
+  or what decides which position they end up in)
+- really long sessions lag when scrolling.

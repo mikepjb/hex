@@ -278,7 +278,7 @@ func (app *App) modalContent(snap engine.StateSnapshot) (string, []string, int) 
 
 func helpModalContent() (string, []string) {
 	return "Keybindings & Slash Commands", []string{
-		"Enter             Send prompt / run slash command",
+		"Enter             Send prompt (queues if a turn is running)",
 		"Ctrl+J / Alt+Ent  Insert newline in composer",
 		"Alt+M             Switch session model (profile-scoped)",
 		"Alt+C             Edit a profile's orchestrator and subagent models",
