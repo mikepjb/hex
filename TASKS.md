@@ -54,3 +54,17 @@ as `[x]` in the commit that finishes them and are dropped from this list.
   if we can find a way to encourage this use (in order to save tokens and
   context) - also consider implementing todo list if this would help the
   orchestrating agent delegate better.
+- generally (and the first part of this todo is to work with the user) I want to
+  make the UI much better to use really improve the UX when using hex, some use
+  cases come to mind:
+  - switching between providers when we run out of credits (and tracking credit
+    usage across providers I am auth'd with)
+  - viewing todos
+  - moving between sessions
+  - generally opening a modal and being able to change "stuff" (I don't feel
+    like I can yet do much in hex besides the core workflow)
+- hex sometimes gets confused about the 300 insertions limit and tries to cram
+  stuff in there whereas the behaviour I want is to instead breakdown the
+  current work into <300 insertions chunks. The primary reason for this is
+  reducing how much there is to review at one time. We shouldn't be trying to
+  cram stuff.
