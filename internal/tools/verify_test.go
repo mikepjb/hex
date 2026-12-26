@@ -112,6 +112,15 @@ func TestWriteAndEditReportInlineRuleViolations(t *testing.T) {
 		t.Fatalf("expected diagnostic count in summary, got %q", write_res.Summary)
 	}
 
+	untouched := reg.Execute(context.Background(), provider.ToolCall{
+		Name: "edit",
+		Arguments: `{"path":"long.go","old_string":"package demo",` +
+			`"new_string":"package renamed"}`,
+	})
+	if untouched.IsError || !untouched.Mutated {
+		t.Fatalf("unrelated edit should not report the existing violation: %+v", untouched)
+	}
+
 	clean_res := reg.Execute(context.Background(), provider.ToolCall{
 		Name:      "write",
 		Arguments: `{"path":"clean.go","content":"package demo\n\nvar x = 1\n"}`,

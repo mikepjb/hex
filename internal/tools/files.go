@@ -183,7 +183,7 @@ func (reg *Registry) mutatedFileResult(
 	diff string,
 	content string,
 ) engine.ToolExecution {
-	diagnostics := reg.inlineDiagnostics(rel_path, content)
+	diagnostics := reg.inlineDiagnostics(rel_path, content, diff)
 	if len(diagnostics) == 0 {
 		return engine.ToolExecution{
 			Output:  output,
@@ -206,18 +206,21 @@ func (reg *Registry) mutatedFileResult(
 	}
 }
 
-// inlineDiagnostics runs the per-file rule checks over the whole file: the
-// caller has the full content in hand, so the changed lines are the whole file
-// and no diff scoping is needed.
-func (reg *Registry) inlineDiagnostics(rel_path string, content string) []verify.Diagnostic {
+func (reg *Registry) inlineDiagnostics(rel_path, content, diff string) []verify.Diagnostic {
 	reg.mu.RLock()
 	enabled := reg.edit_diagnostics_on
 	reg.mu.RUnlock()
 	if !enabled {
 		return nil
 	}
-	line_count := uint32(len(strings.Split(content, "\n")))
-	ranges := []verify.LineRange{{Start: 1, End: line_count}}
+	parsed, err := verify.ParseUnifiedDiff(diff)
+	if err != nil {
+		return nil
+	}
+	ranges := parsed.RangesByPath[rel_path]
+	if len(ranges) == 0 {
+		return nil
+	}
 	return verify.CheckFile(rel_path, content, ranges, verify.DefaultOptions(reg.policy.WorkDir))
 }
 
