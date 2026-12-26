@@ -68,6 +68,8 @@ Chat Keybindings:
   Ctrl+J / Alt+Ent  Insert newline in multiline composer
   Alt+M             Switch session model (filtered by active profile)
   Alt+S             Settings & provider auth status modal
+  Ctrl+X            Expand/collapse subagent details
+  Left click        Toggle subagent details (drag copies text)
   Ctrl+/ / Alt+H    Show keybindings & slash commands modal
   Modal Up/Down     Ctrl+J/K or Ctrl+N/P move · type to fuzzy filter models
   Tab / Up / Down   Autocomplete / commands & @ file mentions
@@ -325,6 +327,10 @@ func buildRuntimeFull(
 		},
 	})
 	registry.SetTodoCallback(eng.SetTodos)
+	registry.SetSubagentCallbacks(
+		eng.StartSubagent,
+		eng.AppendSubagentChild,
+	)
 	return &runtimeBundle{
 		engine: eng, auth_store: auth_store, cfg: cfg, profile: resolved_profile,
 		cache: cache, hostname: hostname, accent: cfg.AccentColor, buildClient: buildClient,

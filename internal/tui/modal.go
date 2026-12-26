@@ -248,6 +248,8 @@ func helpModalContent() (string, []string) {
 		"Ctrl+J / Alt+Ent  Insert newline in composer",
 		"Alt+M             Switch session model (profile-scoped)",
 		"Alt+S             Settings & provider auth status",
+		"Ctrl+X            Expand/collapse subagent details",
+		"Left click        Toggle subagent details (drag copies text)",
 		"Ctrl+/ / Alt+H    Show this keybindings help",
 		"Tab / Up / Down   Autocomplete / commands & @ files",
 		"Up / Down / C-P/N Cycle prompt history (or move wrapped lines)",

@@ -33,6 +33,8 @@ type Registry struct {
 	todos        []engine.TodoItem
 	on_todos     func([]engine.TodoItem)
 	subagent_run SubagentRunner
+	subagent_on  func(string, string, string, string)
+	child_on     func(string, engine.Entry)
 	schedules    *schedule.Store
 }
 
@@ -57,6 +59,34 @@ func (reg *Registry) SetSubagentRunner(runner SubagentRunner) {
 	reg.mu.Lock()
 	reg.subagent_run = runner
 	reg.mu.Unlock()
+}
+
+func (reg *Registry) SetSubagentCallbacks(
+	on_start func(call_id string, label string, access string, task string),
+	on_child func(call_id string, entry engine.Entry),
+) {
+	reg.mu.Lock()
+	reg.subagent_on = on_start
+	reg.child_on = on_child
+	reg.mu.Unlock()
+}
+
+func (reg *Registry) emitSubagentStart(call_id, label, access, task string) {
+	reg.mu.RLock()
+	callback := reg.subagent_on
+	reg.mu.RUnlock()
+	if callback != nil {
+		callback(call_id, label, access, task)
+	}
+}
+
+func (reg *Registry) emitSubagentChild(call_id string, entry engine.Entry) {
+	reg.mu.RLock()
+	callback := reg.child_on
+	reg.mu.RUnlock()
+	if callback != nil {
+		callback(call_id, entry)
+	}
 }
 
 func (reg *Registry) SetScheduleStore(store *schedule.Store) {
@@ -176,7 +206,7 @@ func (reg *Registry) Execute(ctx context.Context, call provider.ToolCall) engine
 	case "todo":
 		return reg.execTodo(call.Arguments)
 	case "delegate_subagent":
-		return reg.execDelegateSubagent(ctx, call.Arguments)
+		return reg.execDelegateSubagent(ctx, call)
 	case "schedule_create":
 		return reg.execScheduleCreate(call.Arguments)
 	case "schedule_list":

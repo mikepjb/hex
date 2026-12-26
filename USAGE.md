@@ -78,6 +78,7 @@ hex auth status          # show provider auth & endpoint status
 | `Ctrl+J` or `Alt+Enter` | Insert newline (composer grows up to 6 rows) |
 | `Alt+M` | Open session model switcher modal (filtered by profile) |
 | `Alt+S` | Open settings & provider auth status modal |
+| `Ctrl+X` or left-click | Expand/collapse subagent child details & diffs |
 | `Ctrl+/` or `Alt+H` | Open keybindings & slash commands help modal |
 | `Tab` / `Up` / `Down` | Navigate & autocomplete `/` commands or `@file` mentions |
 | `Up` / `Down`, `Ctrl+P` / `Ctrl+N` | Cycle prompt history or move between input rows |

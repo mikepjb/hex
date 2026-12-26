@@ -23,6 +23,7 @@ const (
 	EntryAssistant EntryKind = "assistant"
 	EntryTool      EntryKind = "tool"
 	EntryVerify    EntryKind = "verify"
+	EntrySubagent  EntryKind = "subagent"
 )
 
 type Entry struct {
@@ -35,6 +36,12 @@ type Entry struct {
 	Summary    string              `json:"summary,omitempty"`
 	Diff       string              `json:"diff,omitempty"`
 	IsError    bool                `json:"is_error,omitempty"`
+	Label      string              `json:"label,omitempty"`
+	Access     string              `json:"access,omitempty"`
+	Task       string              `json:"task,omitempty"`
+	Model      string              `json:"model,omitempty"`
+	Running    bool                `json:"running,omitempty"`
+	Children   []Entry             `json:"children,omitempty"`
 	Timestamp  time.Time           `json:"timestamp"`
 }
 
@@ -84,12 +91,17 @@ const (
 )
 
 type ToolActivity struct {
-	ID      string     `json:"id"`
-	Name    string     `json:"name"`
-	Summary string     `json:"summary"`
-	Preview string     `json:"preview,omitempty"`
-	Diff    string     `json:"diff,omitempty"`
-	Status  ToolStatus `json:"status"`
+	ID       string     `json:"id"`
+	Name     string     `json:"name"`
+	Summary  string     `json:"summary"`
+	Preview  string     `json:"preview,omitempty"`
+	Diff     string     `json:"diff,omitempty"`
+	Label    string     `json:"label,omitempty"`
+	Access   string     `json:"access,omitempty"`
+	Task     string     `json:"task,omitempty"`
+	Model    string     `json:"model,omitempty"`
+	Children []Entry    `json:"children,omitempty"`
+	Status   ToolStatus `json:"status"`
 }
 
 type LayoutRect struct {

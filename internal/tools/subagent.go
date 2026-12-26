@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"hex/internal/engine"
 	"hex/internal/provider"
@@ -15,10 +16,11 @@ import (
 const subagent_rounds_max uint32 = 32
 
 type SubagentRequest struct {
-	Label  string `json:"label"`
-	Task   string `json:"task"`
-	Access string `json:"access"`
-	Model  string `json:"model,omitempty"`
+	Label   string             `json:"label"`
+	Task    string             `json:"task"`
+	Access  string             `json:"access"`
+	Model   string             `json:"model,omitempty"`
+	OnChild func(engine.Entry) `json:"-"`
 }
 
 type SubagentResult struct {
@@ -44,8 +46,9 @@ func delegateSubagentSpec() provider.ToolSpec {
 
 func (reg *Registry) execDelegateSubagent(
 	ctx context.Context,
-	raw_args string,
+	call provider.ToolCall,
 ) engine.ToolExecution {
+	raw_args := call.Arguments
 	reg.mu.RLock()
 	runner := reg.subagent_run
 	reg.mu.RUnlock()
@@ -69,6 +72,11 @@ func (reg *Registry) execDelegateSubagent(
 		return toolError("delegate_subagent", fmt.Errorf("invalid access %q", req.Access))
 	}
 
+	reg.emitSubagentStart(call.ID, req.Label, req.Access, req.Task)
+	req.OnChild = func(entry engine.Entry) {
+		reg.emitSubagentChild(call.ID, entry)
+	}
+
 	res, err := runner(ctx, req)
 	if err != nil {
 		return toolError("subagent "+req.Label, err)
@@ -85,11 +93,13 @@ func (reg *Registry) execDelegateSubagent(
 // SubagentExecutor exposes a restricted subset of tools plus `report` and
 // never exposes `delegate_subagent`, enforcing non-recursive delegation.
 type SubagentExecutor struct {
-	base    *Registry
-	allow   map[string]bool
-	mu      sync.Mutex
-	report  string
-	mutated bool
+	base     *Registry
+	allow    map[string]bool
+	on_child func(engine.Entry)
+	mu       sync.Mutex
+	report   string
+	mutated  bool
+	next_id  uint64
 }
 
 func NewSubagentExecutor(base *Registry, access string) *SubagentExecutor {
@@ -105,6 +115,21 @@ func NewSubagentExecutor(base *Registry, access string) *SubagentExecutor {
 		allow["bash"] = true
 	}
 	return &SubagentExecutor{base: base, allow: allow}
+}
+
+func (sub *SubagentExecutor) SetChildObserver(on_child func(engine.Entry)) {
+	sub.mu.Lock()
+	sub.on_child = on_child
+	sub.mu.Unlock()
+}
+
+func (sub *SubagentExecutor) emitChild(entry engine.Entry) {
+	sub.mu.Lock()
+	callback := sub.on_child
+	sub.mu.Unlock()
+	if callback != nil {
+		callback(entry)
+	}
 }
 
 func (sub *SubagentExecutor) Specs() []provider.ToolSpec {
@@ -144,13 +169,46 @@ func (sub *SubagentExecutor) Execute(
 		sub.mu.Unlock()
 		return engine.ToolExecution{Output: "report recorded", Summary: "report"}
 	}
+	child_id := sub.childCallID(call.ID)
+	sub.emitChild(engine.Entry{
+		Kind:       engine.EntryTool,
+		ToolCallID: child_id,
+		ToolName:   call.Name,
+		Summary:    call.Name,
+		Running:    true,
+		Timestamp:  time.Now().UTC(),
+	})
 	res := sub.base.Execute(ctx, call)
+	summary := res.Summary
+	if summary == "" {
+		summary = call.Name
+	}
+	sub.emitChild(engine.Entry{
+		Kind:       engine.EntryTool,
+		ToolCallID: child_id,
+		ToolName:   call.Name,
+		Summary:    summary,
+		Diff:       res.Diff,
+		Content:    res.Output,
+		IsError:    res.IsError,
+		Timestamp:  time.Now().UTC(),
+	})
 	if res.Mutated {
 		sub.mu.Lock()
 		sub.mutated = true
 		sub.mu.Unlock()
 	}
 	return res
+}
+
+func (sub *SubagentExecutor) childCallID(call_id string) string {
+	if call_id != "" {
+		return call_id
+	}
+	sub.mu.Lock()
+	defer sub.mu.Unlock()
+	sub.next_id++
+	return fmt.Sprintf("child_%d", sub.next_id)
 }
 
 func (sub *SubagentExecutor) Report() (string, bool) {
@@ -170,6 +228,7 @@ func RunSubagent(
 	req SubagentRequest,
 ) (SubagentResult, error) {
 	sub_tools := NewSubagentExecutor(base_tools, req.Access)
+	sub_tools.SetChildObserver(req.OnChild)
 	sub_engine := engine.New(engine.Options{
 		ProviderName:  provider_name,
 		ModelName:     model_name,
