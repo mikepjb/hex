@@ -303,3 +303,93 @@ providers:
 		t.Fatalf("hyper should be filtered on work-mac host: %+v", personal_summary.Models)
 	}
 }
+
+// A dotfiles-managed config is a symlink; Save must write through the link
+// rather than rename over it, which would leave a stale regular file behind.
+func TestSavePreservesSymlinkedConfig(t *testing.T) {
+	dir := t.TempDir()
+	dotfiles_dir := filepath.Join(dir, "dotfiles")
+	if err := os.MkdirAll(dotfiles_dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dotfiles_path := filepath.Join(dotfiles_dir, "hex.yaml")
+	yaml_text := "default_profile: personal\n" +
+		"profiles:\n" +
+		"  personal:\n" +
+		"    orchestrator: llamacpp/local\n" +
+		"    subagent: llamacpp/local\n" +
+		"providers:\n" +
+		"  llamacpp:\n" +
+		"    base_url: http://127.0.0.1:7777/v1\n"
+	if err := os.WriteFile(dotfiles_path, []byte(yaml_text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link_path := filepath.Join(dir, "config.yaml")
+	if err := os.Symlink(dotfiles_path, link_path); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := Load(link_path)
+	if err != nil {
+		t.Fatalf("Load symlinked config failed: %v", err)
+	}
+	choice := ModelChoice{Provider: "llamacpp", Model: "local"}
+	updated, err := cfg.WithProfileModels("personal", choice, choice)
+	if err != nil {
+		t.Fatalf("WithProfileModels failed: %v", err)
+	}
+	if err := Save(link_path, updated); err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+
+	info, err := os.Lstat(link_path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("Save replaced the symlink with a regular file")
+	}
+	reloaded, err := Load(dotfiles_path)
+	if err != nil {
+		t.Fatalf("reload dotfiles config failed: %v", err)
+	}
+	if reloaded.Profiles["personal"].Orchestrator != choice {
+		t.Fatalf("expected write through link, got %+v", reloaded.Profiles["personal"])
+	}
+}
+
+func TestSaveFollowsRelativeAndDanglingSymlink(t *testing.T) {
+	dir := t.TempDir()
+	dotfiles_dir := filepath.Join(dir, "dotfiles")
+	if err := os.MkdirAll(dotfiles_dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dotfiles_path := filepath.Join(dotfiles_dir, "hex.yaml")
+	link_path := filepath.Join(dir, "config.yaml")
+	if err := os.Symlink(filepath.Join("dotfiles", "hex.yaml"), link_path); err != nil {
+		t.Fatal(err)
+	}
+	// Follow a relative, dangling link without creating it at the link's own path.
+	if got := resolveSaveTarget(link_path); got != dotfiles_path {
+		t.Fatalf("expected dangling link resolved to %q, got %q", dotfiles_path, got)
+	}
+	if err := Save(link_path, Defaults()); err != nil {
+		t.Fatalf("Save through dangling link failed: %v", err)
+	}
+	info, err := os.Lstat(link_path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("Save replaced the dangling symlink with a regular file")
+	}
+	if _, err := os.Stat(dotfiles_path); err != nil {
+		t.Fatalf("expected link target to be created: %v", err)
+	}
+
+	// A plain path with no symlink stays untouched.
+	plain_path := filepath.Join(dir, "plain.yaml")
+	if got := resolveSaveTarget(plain_path); got != plain_path {
+		t.Fatalf("expected plain path unchanged, got %q", got)
+	}
+}
