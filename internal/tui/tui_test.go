@@ -11,6 +11,7 @@ import (
 
 	"hex/internal/engine"
 	"hex/internal/provider"
+	"hex/internal/verify"
 )
 
 func TestSparkAnimSmoothCrystalCycle(t *testing.T) {
@@ -839,5 +840,66 @@ func TestFilterModelOptionsRanksPrefixThenSubstringThenSubsequence(t *testing.T)
 	}
 	if len(FilterModelOptions(opts, "")) != len(opts) {
 		t.Fatal("expected empty query to keep every option")
+	}
+}
+
+// TestHandoffEntryAndStatusBadge: an over-budget block reads as a completed
+// handoff, not a defect — the transcript labels it and the status bar carries a
+// badge while the last verify report is handoff-only.
+func TestHandoffEntryAndStatusBadge(t *testing.T) {
+	eng := engine.New(engine.Options{ProviderName: "openai", ModelName: "luna"})
+	app := NewApp(eng, "#78a9ff")
+	app.SetSize(100, 28)
+
+	snap := engine.StateSnapshot{
+		Session: engine.Session{Entries: []engine.Entry{{
+			Kind:    engine.EntryVerify,
+			Content: "The reviewable block is over budget and otherwise clean.",
+			Handoff: true,
+		}}},
+		LastVerify: &verify.Report{
+			AddedNonBlankLines: 412,
+			Diagnostics: []verify.Diagnostic{{
+				Path: ".", Rule: verify.RuleDiffAdditionsMax,
+				Message: "added 412 non-blank lines (max 300)",
+			}},
+		},
+	}
+	joined := StripANSI(strings.Join(app.renderTranscriptLines(snap, 80), "\n"))
+	if !strings.Contains(joined, "handoff") {
+		t.Fatalf("expected handoff label in transcript, got %q", joined)
+	}
+	if badge := handoffBadgeText(snap.LastVerify); !strings.Contains(badge, "412") {
+		t.Fatalf("expected badge with the added-line count, got %q", badge)
+	}
+	if badge := handoffBadgeText(&verify.Report{
+		Diagnostics: []verify.Diagnostic{{Path: "a.go", Rule: "line-length-max"}},
+	}); badge != "" {
+		t.Fatalf("expected no badge for a normal verify report, got %q", badge)
+	}
+	if badge := handoffBadgeText(nil); badge != "" {
+		t.Fatalf("expected no badge without a report, got %q", badge)
+	}
+}
+
+// TestStatusBarShowsHandoffBadge: the badge only appears when the engine's
+// last verify report is handoff-only, so it reads as live session state.
+func TestStatusBarShowsHandoffBadge(t *testing.T) {
+	eng := engine.New(engine.Options{ProviderName: "openai", ModelName: "luna"})
+	app := NewApp(eng, "#78a9ff")
+	app.SetSize(100, 28)
+	snap := engine.StateSnapshot{Session: engine.Session{Model: "luna"}}
+	if bar := StripANSI(app.renderStatusBar(snap)); strings.Contains(bar, "⏹") {
+		t.Fatalf("expected no handoff badge before a handoff, got %q", bar)
+	}
+	snap.LastVerify = &verify.Report{
+		AddedNonBlankLines: 412,
+		Diagnostics: []verify.Diagnostic{{
+			Path: ".", Rule: verify.RuleDiffAdditionsMax,
+			Message: "added 412 non-blank lines (max 300)",
+		}},
+	}
+	if bar := StripANSI(app.renderStatusBar(snap)); !strings.Contains(bar, "⏹ 412 lines") {
+		t.Fatalf("expected handoff badge in status bar, got %q", bar)
 	}
 }

@@ -12,18 +12,28 @@ import (
 func TestSessionContextCeilingStopsBeforeProviderRequest(t *testing.T) {
 	client := &provider.FakeClient{}
 	eng := New(Options{Client: client, ContextTokensMax: 200_000})
-	eng.session.Entries = []Entry{{Kind: EntryUser, Content: strings.Repeat("abcd", 150_000)}}
+	eng.session.Entries = []Entry{
+		{Kind: EntryUser, Content: strings.Repeat("abcd", 150_000)},
+	}
 	_, err := eng.streamOneRound(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "limit 150000") || len(client.Requests) != 0 {
-		t.Fatalf("got error %v and %d requests; want context limit error and no requests", err, len(client.Requests))
+	if err == nil || !strings.Contains(err.Error(), "limit 150000") ||
+		len(client.Requests) != 0 {
+		t.Fatalf(
+			"got error %v and %d requests; want context limit error and no requests",
+			err, len(client.Requests),
+		)
 	}
 }
 
 func TestSessionCacheUsageAndRequestAffinity(t *testing.T) {
 	read, miss := uint64(0), uint64(5)
-	client := &provider.FakeClient{Turns: []provider.FakeTurn{{}, {}}}
+	turns := []provider.FakeTurn{{}, {}}
+	client := &provider.FakeClient{Turns: turns}
 	eng := New(Options{Client: client})
-	eng.recordUsageLocked(provider.Usage{InputTokens: 5, TotalTokens: 5, CacheReadTokens: &read, CacheMissTokens: &miss})
+	eng.recordUsageLocked(provider.Usage{
+		InputTokens: 5, TotalTokens: 5,
+		CacheReadTokens: &read, CacheMissTokens: &miss,
+	})
 	eng.recordUsageLocked(provider.Usage{InputTokens: 7, TotalTokens: 7})
 	usage := eng.session.Usage
 	if usage.CacheUsageRounds != 1 || usage.CacheReadTokens != 0 || usage.CacheMissTokens != 5 {
@@ -181,9 +191,11 @@ func TestEngineHandoffOnlyStopsRetrying(t *testing.T) {
 	}
 
 	handoff := ""
-	for _, entry := range eng.Snapshot().Session.Entries {
+	var handoff_entry *Entry
+	for idx, entry := range eng.Snapshot().Session.Entries {
 		if entry.Kind == EntryVerify {
 			handoff = entry.Content
+			handoff_entry = &eng.Snapshot().Session.Entries[idx]
 		}
 	}
 	if !strings.Contains(handoff, "hand off the block") {
@@ -191,6 +203,9 @@ func TestEngineHandoffOnlyStopsRetrying(t *testing.T) {
 	}
 	if !strings.Contains(handoff, verify.RuleDiffAdditionsMax) {
 		t.Fatalf("handoff must still name the budget diagnostic: %q", handoff)
+	}
+	if handoff_entry == nil || !handoff_entry.Handoff {
+		t.Fatalf("handoff verify entry must set Handoff: %+v", handoff_entry)
 	}
 }
 
@@ -240,6 +255,9 @@ func TestEngineStillRetriesWhenOtherRulesFail(t *testing.T) {
 		if entry.Kind == EntryVerify &&
 			!strings.Contains(entry.Content, "Verification found issues") {
 			t.Fatalf("expected a normal diagnostics entry, got %q", entry.Content)
+		}
+		if entry.Kind == EntryVerify && entry.Handoff {
+			t.Fatalf("retry entry must not be marked as handoff: %+v", entry)
 		}
 	}
 }

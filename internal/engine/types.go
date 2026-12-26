@@ -43,6 +43,10 @@ type Entry struct {
 	Running    bool                `json:"running,omitempty"`
 	Children   []Entry             `json:"children,omitempty"`
 	Timestamp  time.Time           `json:"timestamp"`
+	// Handoff marks a verify entry that closes an over-budget block: the block
+	// is complete and handed back, not broken, so the transcript can style it
+	// as a handoff instead of as a defect report.
+	Handoff bool `json:"handoff,omitempty"`
 }
 
 type SessionUsage struct {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"hex/internal/engine"
+	"hex/internal/verify"
 )
 
 const (
@@ -889,7 +890,7 @@ func (app *App) renderEntry(entry engine.Entry, inner_width int) []string {
 		)
 		return lines
 	case engine.EntryVerify:
-		return app.renderSurfaceBox("verify", entry.Content, inner_width, thinking_box_rows_max)
+		return app.renderVerifyEntry(entry, inner_width)
 	default:
 		return nil
 	}
@@ -1177,6 +1178,27 @@ func (app *App) renderSurfaceBox(
 	inner_width int,
 	max_rows int,
 ) []string {
+	return app.renderSurfaceBoxStyled(
+		label,
+		text,
+		inner_width,
+		max_rows,
+		app.palette.Muted,
+		app.palette.AccentDim,
+	)
+}
+
+// renderSurfaceBoxStyled is renderSurfaceBox with explicit body and header
+// colours so a box can carry a state (a handoff, say) instead of reading as
+// neutral chrome.
+func (app *App) renderSurfaceBoxStyled(
+	label string,
+	text string,
+	inner_width int,
+	max_rows int,
+	body rgbColor,
+	header_fg rgbColor,
+) []string {
 	box_width := max(8, inner_width-2)
 	raw_lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
 	var wrapped []string
@@ -1190,7 +1212,7 @@ func (app *App) renderSurfaceBox(
 	if label != "" {
 		header := padColumns(truncatePlain(" "+label+" ", box_width), box_width)
 		rows = append(rows, " "+fgBgText(
-			app.palette.AccentDim,
+			header_fg,
 			app.palette.Surface,
 			header,
 		)+" ")
@@ -1198,7 +1220,7 @@ func (app *App) renderSurfaceBox(
 	for _, line := range wrapped {
 		padded := padColumns(" "+truncatePlain(line, max(4, box_width-2)), box_width)
 		rows = append(rows, " "+fgBgText(
-			app.palette.Muted,
+			body,
 			app.palette.Surface,
 			padded,
 		)+" ")
@@ -1302,6 +1324,11 @@ func (app *App) renderStatusBar(snap engine.StateSnapshot) string {
 			end_col:   chat_margin_cols + indicator_cols - 1,
 		}
 	}
+	if badge := handoffBadgeText(snap.LastVerify); badge != "" &&
+		left_cols > visibleWidth(badge)+3 {
+		prefix += fgText(app.palette.Success, badge) + "  "
+		left_cols -= visibleWidth(badge) + 2
+	}
 	left_fit := truncatePlain(app.statusLeft(snap), left_cols)
 	gap := max(1, inner-visibleWidth(prefix)-visibleWidth(left_fit)-right_len)
 	bar := prefix +
@@ -1335,6 +1362,33 @@ func todoIndicatorText(todos []engine.TodoItem) string {
 		marker = "●"
 	}
 	return fmt.Sprintf("%s %d/%d todos", marker, completed, uint32(len(todos)))
+}
+
+// handoffBadgeText renders the status-bar badge for a completed over-budget
+// block: the last post-turn verify came back with only the budget diagnostic,
+// so the block was handed off and the turn stopped awaiting review.
+func handoffBadgeText(report *verify.Report) string {
+	if report == nil || !report.HandoffOnly() {
+		return ""
+	}
+	return fmt.Sprintf("⏹ %d lines", report.AddedNonBlankLines)
+}
+
+// renderVerifyEntry styles a handoff entry differently from a normal verify
+// entry: a handoff closes a completed block (success colour, "handoff" label),
+// while a retry's diagnostics stay neutral.
+func (app *App) renderVerifyEntry(entry engine.Entry, inner_width int) []string {
+	if entry.Handoff {
+		return app.renderSurfaceBoxStyled(
+			"handoff",
+			entry.Content,
+			inner_width,
+			thinking_box_rows_max,
+			app.palette.Success,
+			app.palette.Success,
+		)
+	}
+	return app.renderSurfaceBox("verify", entry.Content, inner_width, thinking_box_rows_max)
 }
 
 // renderCtrlCWarningBar takes over the status bar row so the quit hint reads as
