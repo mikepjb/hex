@@ -44,6 +44,8 @@ func run(args []string) int {
 		return runServe(args[1:])
 	case "schedule":
 		return runSchedule(args[1:])
+	case "verify":
+		return runVerify()
 	case "__verify":
 		return runVerify()
 	case "__sandbox":
@@ -62,6 +64,7 @@ Usage:
   hex auth <login|set|status>           Manage provider OAuth logins & API keys
   hex serve [--profile <name>] [flags]  Start background daemon (--foreground, --listen, --status)
   hex schedule <add|list|remove|run>    Manage scheduled background jobs
+  hex verify                            Run diff-scoped verification checks
   hex --help                            Show this help
 
 Chat Keybindings:
@@ -85,7 +88,7 @@ Chat Keybindings:
   Ctrl+Q            Quit
 
 Slash Commands:
-  /models  /settings  /tasks  /help  /skill <name>  /copy  /new  /sessions  /load <id>
+  /models  /settings  /tasks  /verify  /help  /skill <name>  /copy  /new  /sessions  /load <id>
 
 Config & Data:
   ~/.config/hex/config.yaml   Profiles, providers, models, accent color
@@ -369,10 +372,9 @@ func buildRuntimeFull(
 		ModelSwitcher: func(prov_name string, model_name string) (provider.Client, error) {
 			return buildClient(config.ModelChoice{Provider: prov_name, Model: model_name})
 		},
-		Verifier: func(ctx context.Context, dir string) (verify.Report, error) {
-			return verify.Verify(ctx, verify.DefaultOptions(dir))
-		},
+		Verifier: defaultVerifier,
 	})
+	registry.SetVerifier(defaultVerifier)
 	registry.SetTodoCallback(eng.SetTodos)
 	registry.SetSubagentCallbacks(
 		eng.StartSubagent,
@@ -383,6 +385,12 @@ func buildRuntimeFull(
 		profile: resolved_profile, cache: cache, hostname: hostname,
 		accent: cfg.AccentColor, buildClient: buildClient, subagent: subagent,
 	}, nil
+}
+
+// defaultVerifier adapts internal/verify to the engine and tool verifier
+// signatures so post-turn checks and mid-turn `verify` calls share one path.
+func defaultVerifier(ctx context.Context, dir string) (verify.Report, error) {
+	return verify.Verify(ctx, verify.DefaultOptions(dir))
 }
 
 func buildToolRegistry(
@@ -699,9 +707,7 @@ func runVerify() int {
 		fmt.Fprintf(os.Stderr, "hex verify: %v\n", err)
 		return 1
 	}
-	for _, diagnostic := range report.Diagnostics {
-		fmt.Println(diagnostic.Format())
-	}
+	fmt.Println(report.FormatText())
 	if report.HasErrors() {
 		return 1
 	}

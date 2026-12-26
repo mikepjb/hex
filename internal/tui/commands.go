@@ -31,6 +31,7 @@ var slash_commands = []SlashCommandSpec{
 	{Name: "/new", Usage: "/new", Description: "start a new session"},
 	{Name: "/sessions", Usage: "/sessions", Description: "list recent saved sessions"},
 	{Name: "/load", Usage: "/load <session_id>", Description: "resume a saved session"},
+	{Name: "/verify", Usage: "/verify", Description: "run diff-scoped verification checks now"},
 	{Name: "/help", Usage: "/help", Description: "show slash commands and keys"},
 }
 
@@ -86,6 +87,8 @@ func (app *App) executeSlashCommand(raw string) string {
 		return app.slashListSessions()
 	case "/load":
 		return app.slashLoadSession(arg)
+	case "/verify":
+		return app.slashVerify()
 	case "/help":
 		app.openModal(ModalHelp)
 		return ""
@@ -175,6 +178,16 @@ func (app *App) slashLoadSkill(name string) string {
 		}
 	}
 	return fmt.Sprintf("skill %q not found in .hex/skills or ~/.config/hex/skills", trimmed)
+}
+
+func (app *App) slashVerify() string {
+	res, err := app.engine.DispatchCommand(context.Background(), engine.Command{
+		Action: "verify",
+	})
+	if err != nil {
+		return "verify failed: " + err.Error()
+	}
+	return res.Message
 }
 
 func (app *App) slashCopy(arg string) string {

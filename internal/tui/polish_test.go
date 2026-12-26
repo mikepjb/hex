@@ -9,6 +9,7 @@ import (
 
 	"hex/internal/engine"
 	"hex/internal/provider"
+	"hex/internal/verify"
 )
 
 func TestSlashCommandsModelSkillAndCopy(t *testing.T) {
@@ -134,5 +135,32 @@ func TestMouseDragHighlightCopyAndSGRParsing(t *testing.T) {
 	app.HandleMouse(MouseEvent{Kind: "release", Col: 22, Row: 2})
 	if !strings.Contains(copied, "highlight target") {
 		t.Fatalf("expected dragged text copied, got %q (plain=%q)", copied, app.last_plain[2])
+	}
+}
+
+func TestSlashVerifyRunsVerifier(t *testing.T) {
+	eng := engine.New(engine.Options{
+		ProviderName: "fake",
+		ModelName:    "luna",
+		WorkDir:      t.TempDir(),
+		Verifier: func(_ context.Context, _ string) (verify.Report, error) {
+			return verify.Report{
+				AddedNonBlankLines: 3,
+				Diagnostics: []verify.Diagnostic{{
+					Path:      "a.go",
+					LineStart: 1,
+					Column:    1,
+					Severity:  verify.SeverityError,
+					Rule:      "diff-additions-max",
+					Message:   "too many lines",
+				}},
+			}, nil
+		},
+	})
+	app := NewApp(eng, "#78a9ff")
+	app.composer.InsertString("/verify")
+	app.HandleKey(KeyEvent{Name: "enter"})
+	if !strings.Contains(app.notice, "diff-additions-max") {
+		t.Fatalf("expected verify diagnostics in notice, got %q", app.notice)
 	}
 }

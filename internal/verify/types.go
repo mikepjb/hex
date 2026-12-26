@@ -1,6 +1,9 @@
 package verify
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 type Severity string
 
@@ -67,6 +70,24 @@ func DefaultOptions(work_dir string) Options {
 type Report struct {
 	AddedNonBlankLines uint32       `json:"added_non_blank_lines"`
 	Diagnostics        []Diagnostic `json:"diagnostics"`
+}
+
+// FormatText renders the report as plain text for chat transcripts, tool
+// output, and the `hex verify` CLI.
+func (report Report) FormatText() string {
+	var builder strings.Builder
+	fmt.Fprintf(&builder, "verify: %d added non-blank lines\n", report.AddedNonBlankLines)
+	if len(report.Diagnostics) == 0 {
+		builder.WriteString("verify: clean, no diagnostics")
+		return builder.String()
+	}
+	fmt.Fprintf(&builder, "verify: %d diagnostics\n", len(report.Diagnostics))
+	for _, diagnostic := range report.Diagnostics {
+		builder.WriteString("- ")
+		builder.WriteString(diagnostic.Format())
+		builder.WriteString("\n")
+	}
+	return strings.TrimRight(builder.String(), "\n")
 }
 
 func (report Report) HasErrors() bool {

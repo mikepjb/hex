@@ -24,6 +24,8 @@ Core workflow:
 - Use the todo tool to track multi-step work.
 - Delegate focused read or isolated write subtasks via delegate_subagent when helpful.
 - When post-turn verification reports diagnostics, resolve them before concluding.
+- Call the verify tool to check your changes mid-turn instead of waiting for the
+  post-turn pass.
 - Never run git commit, git push, git reset, or discard uncommitted changes unless the user
   explicitly asks. Never commit to clear or work around diff-size limits.
 - Keep responses concise and grounded in files you actually inspected.`

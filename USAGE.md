@@ -103,6 +103,7 @@ hex auth status          # show provider auth & endpoint status
 | `/profiles` | Edit a profile's orchestrator/subagent models (`Alt+C`) |
 | `/settings` | Open profile & provider auth status modal |
 | `/tasks` | Open session todo list modal (`Enter`/`Space` toggles status) |
+| `/verify` | Run diff-scoped verification checks now and show diagnostics |
 | `/skill <name>` | Load `.hex/skills/<name>.md` or `~/.config/hex/skills/<name>.md` |
 | `/copy` / `/copy code` | Copy last assistant reply or last fenced code block |
 | `/new` | Start a new session |
@@ -114,8 +115,8 @@ hex auth status          # show provider auth & endpoint status
 - **Instructions:** Hex automatically loads `~/.config/hex/AGENTS.md` and
   `<work_dir>/AGENTS.md` (deduplicated).
 - **Tools:** `read`, `write`, `edit` (with syntax-highlighted diffs), `glob`,
-  `grep`, `bash`, `todo`, `delegate_subagent` (isolated non-recursive subagent
-  running on the profile's `subagent` model), and `schedule_*`.
+  `grep`, `bash`, `todo`, `verify`, `delegate_subagent` (isolated non-recursive
+  subagent running on the profile's `subagent` model), and `schedule_*`.
 - **Sandboxing:** `read` works outside the workspace except secret paths
   (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/hex`, `~/.netrc`); `write`/`edit`
   are restricted to the workspace; `bash` runs inside Linux Landlock LSM or
@@ -124,7 +125,9 @@ hex auth status          # show provider auth & endpoint status
   diff-scoped checks (`diff-additions-max` <=300 non-blank lines,
   `line-length-max` <=100 cols, `function-length-max` <=70 lines,
   `blank-line-hygiene`, `hoist-loop-invariant-if`) and feeds errors back before
-  returning to you.
+  returning to you. The same verifier is callable on demand: the `verify` chat
+  tool mid-turn, `/verify` in the TUI, `hex verify` from the shell, or
+  `POST /command {"action":"verify"}` on the daemon API.
 
 ## 6. Background Daemon & Scheduled Jobs
 
