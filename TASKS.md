@@ -43,7 +43,9 @@ Undone work, live-testing feedback, and future features.
   (`prettier`, `tsc`, `eslint`), Java (`google-java-format`, Checkstyle/Error
   Prone), Zig (`zig fmt`, `zig build test`, optional `std.zig.Ast`).
 - [ ] **Optional persistent LSP sessions:** `gopls`, `tsserver`, `jdtls`, `zls`
-  with one-shot fallback.
+  with one-shot fallback. (we have a jdtlsw wrapper in ~/src/shell that does a
+  better job and loads lombok which is pretty much a given in all projects I've
+  worked on so extra investigation to see what we can do here)
 - [ ] **Extensible project-specific verification harness:** allow individual
   repos (e.g. a payments platform) to plug domain-specific release/invariant
   checks into Hex's verification loop.
