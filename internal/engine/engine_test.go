@@ -441,3 +441,68 @@ func TestEngineSubagentReportReachesProviderAsToolResult(t *testing.T) {
 		t.Fatalf("subagent report missing from second request: %+v", client.Requests[1].Messages)
 	}
 }
+
+// The guard must charge only what the encoders put on the wire: thinking text
+// is never replayed, so a transcript full of reasoning must not trip the limit.
+func TestContextGuardIgnoresUnreplayedThinking(t *testing.T) {
+	client := &provider.FakeClient{Turns: []provider.FakeTurn{{}}}
+	eng := New(Options{Client: client, ContextTokensMax: 200_000})
+	eng.session.Entries = []Entry{{
+		Kind:     EntryAssistant,
+		Content:  "short reply",
+		Thinking: strings.Repeat("reasoning ", 40_000),
+	}}
+	if _, err := eng.streamOneRound(context.Background()); err != nil {
+		t.Fatalf("thinking text tripped the context guard: %v", err)
+	}
+	tokens := eng.contextTokensLocked(provider.Request{
+		Messages: buildProviderMessages(eng.session.Entries),
+	})
+	if tokens > 5_000 {
+		t.Fatalf("guard charged %d tokens for unreplayed thinking", tokens)
+	}
+}
+
+// The status bar readout is anchored on the provider's prompt-side count and
+// only grows, so it cannot drop when a later request reports fewer tokens.
+func TestContextReadoutUsesPromptTokensAndNeverDrops(t *testing.T) {
+	eng := New(Options{Client: &provider.FakeClient{Turns: []provider.FakeTurn{{}, {}}}})
+	eng.session.Entries = []Entry{
+		{Kind: EntryUser, Content: "hello"},
+		{Kind: EntryAssistant, Content: "hi"},
+	}
+	// A provider reporting input+output as total: only the prompt side counts.
+	eng.recordUsageLocked(provider.Usage{
+		InputTokens: 10_000, OutputTokens: 4_000, TotalTokens: 14_000,
+	})
+	after_first := eng.session.Usage.ContextTokens
+	if after_first < 10_000 {
+		t.Fatalf("readout %d did not anchor on prompt tokens 10000", after_first)
+	}
+	// A later round reporting fewer tokens (a provider that omits reasoning
+	// tokens, or a shorter prompt) must not pull the readout back down.
+	eng.recordUsageLocked(provider.Usage{
+		InputTokens: 8_000, OutputTokens: 100, TotalTokens: 8_100,
+	})
+	if got := eng.session.Usage.ContextTokens; got < after_first {
+		t.Fatalf("readout dropped from %d to %d", after_first, got)
+	}
+}
+
+// Growing the transcript between rounds must grow the reported context.
+func TestContextReadoutGrowsWithTranscript(t *testing.T) {
+	eng := New(Options{Client: &provider.FakeClient{Turns: []provider.FakeTurn{{}, {}}}})
+	eng.session.Entries = []Entry{{Kind: EntryUser, Content: "hello"}}
+	eng.recordUsageLocked(provider.Usage{InputTokens: 5_000, OutputTokens: 100})
+	before := eng.session.Usage.ContextTokens
+
+	eng.session.Entries = append(eng.session.Entries, Entry{
+		Kind:    EntryTool,
+		Content: strings.Repeat("abcd", 4_000),
+	})
+	eng.recordUsageLocked(provider.Usage{InputTokens: 5_000, OutputTokens: 100})
+	after := eng.session.Usage.ContextTokens
+	if after <= before {
+		t.Fatalf("readout did not grow with the transcript: %d -> %d", before, after)
+	}
+}

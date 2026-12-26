@@ -91,31 +91,24 @@ as `[x]` in the commit that finishes them and are dropped from this list.
 - **context-token accounting is wrong: the guard and the status bar disagree.**
   Session `dceb456f7ce9dcd7` died with `session context limit reached (128586
   estimated tokens; limit 128000)` while the status bar showed only `83.5k`.
-  Two separate causes, both real:
-  1. `streamOneRound` (internal/engine/engine.go:635) estimates the next request
-     with `provider.EstimateTotalTokens(buildProviderMessages(...))`, which
-     **includes `Entry.Thinking`** (`EstimateMessageTokens` counts
-     `len(msg.Thinking)`). Neither `encodeCompatRequest` nor
-     `encodeResponsesRequest` sends thinking back to the provider — there is no
-     `reasoning_content` field on `compatMessage`, and the responses encoder
-     drops `msg.Thinking` entirely. Replaying that session: the guard estimate
-     is ~123.9k *with* thinking vs ~61.2k *without*, i.e. the guard charges
-     ~63k tokens for content that is never transmitted, and trips the limit
-     early. Fix: estimate from what the encoder actually emits (or add an
-     encoder-side token estimate) rather than from `Entry` structs.
-  2. `Usage.ContextTokens` (the status bar readout) comes straight from the
-     provider's `total_tokens` (`recordUsageLocked`,
-     internal/engine/engine.go:832) — which for openai-compat is
-     `prompt_tokens + completion_tokens`, and for some providers excludes
-     reasoning tokens. So the two numbers measure different things and can
-     never be compared directly. Decide on one definition of "context used"
-     (recommended: the provider's prompt-side count of the last request, since
-     that is what the window actually charges) and use it for both the guard
-     and the status bar; only fall back to a local estimate when the provider
-     reports nothing.
-  - Related: `boundToolOutput` truncates tool output to 16 KiB before it is
-    stored, so the session file understates what the model saw — worth keeping
-    in mind when reconciling counts.
+  - **fixed** — both causes were real and are addressed:
+    1. `EstimateMessageTokens` charged `len(msg.Thinking)`, but neither encoder
+       replays reasoning text, so the guard billed ~63k tokens for content that
+       is never transmitted. Thinking is no longer counted, and
+       `provider.EstimateRequestTokens` now measures a whole request the way the
+       encoders emit it (system prompt + transcript + tool specs).
+    2. The status bar read `total_tokens` (`prompt + completion`) while the guard
+       counted prompt bytes, so the two numbers could never agree. Both now use
+       one definition — the prompt-side count — via `provider.PromptTokens`.
+    `SessionUsage` also gained `AnchorTokens`/`AnchorEntries`: the readout is the
+    provider's count for the last request plus a local estimate of entries
+    appended since, kept as a high-water mark, so it can no longer fall
+    mid-session (a provider that omits reasoning tokens, or the partial usage
+    delta applied before the assistant entry existed, used to pull it down).
+  - Still open: `boundToolOutput` truncates tool output to 16 KiB before it is
+    stored (and therefore before it is ever replayed), so long tool output is
+    silently dropped from the model's view — worth revisiting when reconciling
+    what the model actually saw against the transcript.
 - Look at compaction and also my context limit, to me 100k is more than enough
   but sometimes I do go over and I want to do some research in this area
 - todos should be on the right hand side, also generally we have too much in the

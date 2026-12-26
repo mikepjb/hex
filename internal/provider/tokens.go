@@ -55,8 +55,13 @@ func CalculateCost(model string, usage Usage) float64 {
 	return input_cost + output_cost
 }
 
+// EstimateMessageTokens approximates the wire cost of one message. Thinking is
+// deliberately excluded: no encoder replays reasoning text to the provider
+// (compatMessage has no reasoning field, encodeResponsesRequest drops
+// msg.Thinking), so counting it would bill the context window for bytes that
+// are never transmitted.
 func EstimateMessageTokens(msg Message) uint64 {
-	total_bytes := uint64(len(msg.Content) + len(msg.Thinking) + len(msg.ToolCallID))
+	total_bytes := uint64(len(msg.Content) + len(msg.ToolCallID))
 	for _, call := range msg.ToolCalls {
 		total_bytes += uint64(len(call.ID) + len(call.Name) + len(call.Arguments))
 	}
@@ -69,6 +74,37 @@ func EstimateTotalTokens(messages []Message) uint64 {
 		total += EstimateMessageTokens(msg)
 	}
 	return total
+}
+
+// EstimateRequestTokens approximates the prompt-side cost of a full request:
+// system prompt, replayed transcript and tool specs — everything the encoders
+// actually put on the wire. This is the number the context window charges, and
+// the one the engine guard and the status bar must agree on.
+func EstimateRequestTokens(req Request) uint64 {
+	var total uint64
+	if strings.TrimSpace(req.SystemPrompt) != "" {
+		total += EstimateMessageTokens(Message{Role: RoleSystem, Content: req.SystemPrompt})
+	}
+	total += EstimateTotalTokens(req.Messages)
+	for _, spec := range req.Tools {
+		total += EstimateMessageTokens(Message{
+			Content: spec.Name + spec.Description + string(spec.Parameters),
+		})
+	}
+	return total
+}
+
+// PromptTokens is the token count the provider reports for the prompt side of
+// a request — what actually occupies the model's context window. Providers that
+// omit prompt_tokens fall back to total minus completion.
+func PromptTokens(usage Usage) uint64 {
+	if usage.InputTokens > 0 {
+		return usage.InputTokens
+	}
+	if usage.TotalTokens > usage.OutputTokens {
+		return usage.TotalTokens - usage.OutputTokens
+	}
+	return 0
 }
 
 // TrimMessages keeps system messages and the most recent message groups within

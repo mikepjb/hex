@@ -123,10 +123,13 @@ func TestAppThinkingMarginToolSummaryDiffAndStatusStats(t *testing.T) {
 	screen, _ := app.RenderFrame()
 
 	// Thinking stays in history, real token stats appear in status bar.
+	// The context readout is the provider's prompt-side count (1200) plus the
+	// local estimate of entries appended after that request (~10 for the reply),
+	// not prompt+completion — thinking text is never replayed to the provider.
 	if !strings.Contains(screen, "considering edge cases") {
 		t.Fatal("expected thinking block retained in history")
 	}
-	if !strings.Contains(screen, "1.5k / 150.0k $0.012") {
+	if !strings.Contains(screen, "1.2k / 150.0k $0.012") {
 		t.Fatalf("expected real token stats in status bar, screen=%q", screen)
 	}
 

@@ -237,3 +237,43 @@ func TestFakeClient(t *testing.T) {
 		t.Fatalf("unexpected fake result: %+v, err=%v", res, err)
 	}
 }
+
+// Neither encoder replays reasoning text, so the token estimate must not
+// charge for it either — that discrepancy made the engine guard trip while the
+// status bar showed a much lower number.
+func TestEncodersOmitThinkingAndEstimateMatchesWire(t *testing.T) {
+	req := Request{
+		Model:        "luna",
+		SystemPrompt: "be brief",
+		Messages: []Message{{
+			Role:     RoleAssistant,
+			Content:  "answer",
+			Thinking: strings.Repeat("reasoning ", 20_000),
+		}},
+		Tools: []ToolSpec{{Name: "read", Description: "read a file"}},
+	}
+	for _, tc := range []struct {
+		name   string
+		encode func(Request, string) ([]byte, error)
+	}{
+		{"compat", encodeCompatRequest},
+		{"responses", encodeResponsesRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := tc.encode(req, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(body), "reasoning") {
+				t.Fatalf("%s encoder replayed thinking text: %s", tc.name, body)
+			}
+		})
+	}
+	estimate := EstimateRequestTokens(req)
+	if estimate > 1_000 {
+		t.Fatalf("estimate %d charged for unreplayed thinking", estimate)
+	}
+	if estimate < 20 {
+		t.Fatalf("estimate %d ignored system prompt, message and tool spec", estimate)
+	}
+}

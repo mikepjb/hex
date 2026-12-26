@@ -50,8 +50,15 @@ type Entry struct {
 }
 
 type SessionUsage struct {
-	ContextTokens     uint64  `json:"context_tokens"`
-	ContextWindow     uint64  `json:"context_window"`
+	ContextTokens uint64 `json:"context_tokens"`
+	ContextWindow uint64 `json:"context_window"`
+	// AnchorTokens is the prompt-side token count the provider reported for the
+	// last request, and AnchorEntries is how many transcript entries that
+	// request replayed. ContextTokens is derived from this pair (see
+	// contextTokensLocked), which keeps the request guard and the status bar on
+	// one number that cannot fall as the transcript grows.
+	AnchorTokens      uint64  `json:"anchor_tokens,omitempty"`
+	AnchorEntries     int     `json:"anchor_entries,omitempty"`
 	TotalInputTokens  uint64  `json:"total_input_tokens"`
 	TotalOutputTokens uint64  `json:"total_output_tokens"`
 	CostUSD           float64 `json:"cost_usd"`

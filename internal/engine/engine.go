@@ -608,34 +608,31 @@ func (eng *Engine) runTurnLoop(ctx context.Context) error {
 }
 
 func (eng *Engine) streamOneRound(ctx context.Context) (provider.Result, error) {
-	eng.mu.RLock()
-	messages := buildProviderMessages(eng.session.Entries)
-	session_id := eng.session.ID
-	model_name := eng.session.Model
-	sys_prompt := eng.system_prompt
-	eng.mu.RUnlock()
-
 	var specs []provider.ToolSpec
 	if eng.tools != nil {
 		specs = eng.tools.Specs()
 	}
 
+	eng.mu.RLock()
 	req := provider.Request{
-		SessionID:    session_id,
-		Model:        model_name,
-		SystemPrompt: sys_prompt,
-		Messages:     messages,
+		SessionID:    eng.session.ID,
+		Model:        eng.session.Model,
+		SystemPrompt: eng.system_prompt,
+		Messages:     buildProviderMessages(eng.session.Entries),
 		Tools:        specs,
 	}
-	tokens := provider.EstimateTotalTokens(messages)
-	if sys_prompt != "" {
-		tokens += provider.EstimateMessageTokens(provider.Message{Role: provider.RoleSystem, Content: sys_prompt})
-	}
-	for _, spec := range specs {
-		tokens += provider.EstimateMessageTokens(provider.Message{Content: spec.Name + spec.Description + string(spec.Parameters)})
-	}
+	// One measure for both the guard and the status bar: the prompt-side cost
+	// of what the encoders actually put on the wire (thinking text excluded,
+	// since it is never replayed), anchored on the provider's own count when it
+	// reported one.
+	tokens := eng.contextTokensLocked(req)
+	eng.mu.RUnlock()
+
 	if tokens >= eng.context_max {
-		return provider.Result{}, fmt.Errorf("session context limit reached (%d estimated tokens; limit %d); start a new session", tokens, eng.context_max)
+		return provider.Result{}, fmt.Errorf(
+			"session context limit reached (%d estimated tokens; limit %d); "+
+				"start a new session", tokens, eng.context_max,
+		)
 	}
 	return eng.client.Stream(ctx, req, func(event provider.Event) {
 		eng.handleStreamEvent(event)
@@ -654,11 +651,10 @@ func (eng *Engine) handleStreamEvent(event provider.Event) {
 		eng.live_content += event.Text
 		eng.notifyLocked("text_delta")
 	case provider.EventUsage:
-		if event.Usage != nil {
-			// Update live context token display only; totals are accumulated once at round end.
-			eng.session.Usage.ContextTokens = event.Usage.TotalTokens
-			eng.notifyLocked("usage")
-		}
+		// Ignored here: Usage deltas arrive before the assistant entry exists,
+		// so applying them directly would let the readout fall or show partial
+		// counts. Totals and the context anchor are recorded once per round in
+		// recordUsageLocked, after the transcript entry is appended.
 	}
 }
 
@@ -854,15 +850,44 @@ func (eng *Engine) recordUsageLocked(usage provider.Usage) {
 		eng.session.Usage.CacheMissTokens += *usage.CacheMissTokens
 		eng.session.Usage.CacheUsageRounds++
 	}
-	if usage.TotalTokens == 0 {
-		estimated := provider.EstimateTotalTokens(buildProviderMessages(eng.session.Entries))
-		eng.session.Usage.ContextTokens = estimated
-		return
+	// Anchor the context readout on the provider's prompt-side count for the
+	// request that produced this entry. That count covers the transcript as it
+	// was when the request was built, so the anchor records how many entries it
+	// covered; everything appended since (this assistant reply, tool results)
+	// is added by estimate. input+output is used when the provider omits
+	// prompt_tokens.
+	if prompt := provider.PromptTokens(usage); prompt > 0 {
+		covered := max(eng.session.Usage.AnchorEntries, len(eng.session.Entries)-1)
+		eng.session.Usage.AnchorTokens = prompt
+		eng.session.Usage.AnchorEntries = covered
 	}
-	eng.session.Usage.ContextTokens = usage.TotalTokens
 	eng.session.Usage.TotalInputTokens += usage.InputTokens
 	eng.session.Usage.TotalOutputTokens += usage.OutputTokens
 	eng.session.Usage.CostUSD += usage.CostUSD
+	eng.session.Usage.ContextTokens = eng.contextTokensLocked(provider.Request{
+		SystemPrompt: eng.system_prompt,
+		Messages:     buildProviderMessages(eng.session.Entries),
+	})
+}
+
+// contextTokensLocked returns the prompt-side tokens the context window
+// currently holds: the anchored provider count plus an estimate of entries
+// appended after the anchor, or a plain estimate of the request when there is
+// no anchor yet. The result is a high-water mark: context is never released
+// (nothing trims or compacts the transcript), so a provider that reports fewer
+// prompt tokens than a previous round — it may omit reasoning tokens, say —
+// must not make the readout go backwards mid-session.
+func (eng *Engine) contextTokensLocked(req provider.Request) uint64 {
+	usage := eng.session.Usage
+	candidate := provider.EstimateRequestTokens(req)
+	if usage.AnchorTokens > 0 {
+		// The anchor already paid for the system prompt and tool specs, so only
+		// transcript entries appended since that request need estimating.
+		from := min(usage.AnchorEntries, len(eng.session.Entries))
+		candidate = usage.AnchorTokens +
+			provider.EstimateTotalTokens(buildProviderMessages(eng.session.Entries[from:]))
+	}
+	return max(candidate, usage.ContextTokens)
 }
 
 func (eng *Engine) setLastErrorLocked(msg string) {
