@@ -79,6 +79,7 @@ hex auth status          # show provider auth & endpoint status
 | `Alt+M` | Open session model switcher modal (filtered by profile) |
 | `Alt+C` | Edit a profile's orchestrator and subagent models (saved to config) |
 | `Alt+S` | Open settings & provider auth status modal |
+| `Ctrl+T` or click the `N/M todos` indicator | Show/hide session tasks modal |
 | `Ctrl+X` or left-click | Expand/collapse subagent child details & diffs |
 | `Ctrl+/` or `Alt+H` | Open keybindings & slash commands help modal |
 | `Tab` / `Up` / `Down` | Navigate & autocomplete `/` commands or `@file` mentions |

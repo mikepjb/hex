@@ -332,11 +332,11 @@ func TestComposerKillYankAndWordMotion(t *testing.T) {
 
 func TestTerminalParserReadlineKeys(t *testing.T) {
 	events := parseInputBytes([]byte{
-		0x02, 0x06, 0x0b, 0x0e, 0x10, 0x17, 0x18, 0x19,
+		0x02, 0x06, 0x0b, 0x0e, 0x10, 0x14, 0x17, 0x18, 0x19,
 		0x1b, 'b', 0x1b, 'f', 0x1b, 'd', 0x1b, 0x7f,
 	})
 	want := []string{
-		"ctrl+b", "ctrl+f", "ctrl+k", "ctrl+n", "ctrl+p", "ctrl+w", "ctrl+x", "ctrl+y",
+		"ctrl+b", "ctrl+f", "ctrl+k", "ctrl+n", "ctrl+p", "ctrl+t", "ctrl+w", "ctrl+x", "ctrl+y",
 		"alt+b", "alt+f", "alt+d", "alt+backspace",
 	}
 	if len(events) != len(want) {
@@ -741,5 +741,24 @@ func TestTodoIndicatorTextStates(t *testing.T) {
 		if got := todoIndicatorText(tc.todos); got != tc.want {
 			t.Fatalf("got %q want %q", got, tc.want)
 		}
+	}
+}
+
+func TestCtrlTTogglesTasksModal(t *testing.T) {
+	eng := engine.New(engine.Options{ProviderName: "openai", ModelName: "luna"})
+	eng.SetTodos([]engine.TodoItem{{ID: "1", Content: "ship it", Status: "pending"}})
+	app := NewApp(eng, "#78a9ff")
+	app.SetSize(100, 28)
+	app.HandleKey(KeyEvent{Name: "ctrl+t"})
+	if got := eng.Snapshot().ActiveModal; got != ModalTasks {
+		t.Fatalf("expected Ctrl+T to open tasks modal, got %q", got)
+	}
+	screen, _ := app.RenderFrame()
+	if !strings.Contains(StripANSI(screen), "Session Tasks") {
+		t.Fatalf("expected tasks modal rendered, screen=%q", screen)
+	}
+	app.HandleKey(KeyEvent{Name: "ctrl+t"})
+	if got := eng.Snapshot().ActiveModal; got != "" {
+		t.Fatalf("expected Ctrl+T to close tasks modal, got %q", got)
 	}
 }

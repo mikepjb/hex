@@ -331,6 +331,9 @@ func (app *App) handleComposerNamedKey(name string) (KeyAction, bool) {
 	case "ctrl+/", "alt+h":
 		app.openModal(ModalHelp)
 		return ActionNone, true
+	case "ctrl+t":
+		app.toggleTasksModal()
+		return ActionNone, true
 	case "ctrl+x":
 		app.toggleAllSubagents()
 		return ActionNone, true

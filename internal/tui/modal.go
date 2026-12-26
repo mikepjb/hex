@@ -96,6 +96,16 @@ func (app *App) closeModal() {
 	})
 }
 
+// toggleTasksModal shows the todo list modal, or hides it when it is the modal
+// already on screen, so one key both opens and dismisses the list.
+func (app *App) toggleTasksModal() {
+	if app.engine.Snapshot().ActiveModal == ModalTasks {
+		app.closeModal()
+		return
+	}
+	app.openModal(ModalTasks)
+}
+
 func (app *App) handleModalKey(active string, key KeyEvent) bool {
 	if active == "" {
 		return false
@@ -106,6 +116,8 @@ func (app *App) handleModalKey(active string, key KeyEvent) bool {
 			return true
 		}
 		app.closeModal()
+	case "ctrl+t":
+		app.toggleTasksModal()
 	case "up", "ctrl+p", "ctrl+k":
 		if app.modal_idx > 0 {
 			app.modal_idx--
@@ -285,6 +297,7 @@ func helpModalContent() (string, []string) {
 		"Alt+M             Switch session model (profile-scoped)",
 		"Alt+C             Edit a profile's orchestrator and subagent models",
 		"Alt+S             Settings & provider auth status",
+		"Ctrl+T            Show/hide session tasks modal",
 		"Ctrl+X            Expand/collapse subagent details",
 		"Left click        Toggle subagent details (drag copies text)",
 		"Ctrl+/ / Alt+H    Show this keybindings help",
