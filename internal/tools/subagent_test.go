@@ -69,6 +69,7 @@ func TestSubagentDelegationAndUsageRollup(t *testing.T) {
 		WorkDir: work_dir, Client: parent_fake, Tools: reg,
 	})
 	reg.SetTodoCallback(eng.SetTodos)
+	reg.SetSubagentCallbacks(eng.StartSubagent, eng.AppendSubagentChild)
 
 	if err := eng.SendPrompt(context.Background(), "inspect info.txt"); err != nil {
 		t.Fatalf("parent SendPrompt failed: %v", err)
@@ -76,6 +77,23 @@ func TestSubagentDelegationAndUsageRollup(t *testing.T) {
 	snap := eng.Snapshot()
 	if snap.Session.Usage.TotalInputTokens != 500 || snap.Session.Usage.CostUSD != 0.005 {
 		t.Fatalf("expected subagent usage rolled up, got %+v", snap.Session.Usage)
+	}
+	var subagent_entry *engine.Entry
+	for idx := range snap.Session.Entries {
+		if snap.Session.Entries[idx].Kind == engine.EntrySubagent {
+			subagent_entry = &snap.Session.Entries[idx]
+			break
+		}
+	}
+	if subagent_entry == nil {
+		t.Fatal("expected EntrySubagent in parent session")
+	}
+	if subagent_entry.Label != "inspect" || subagent_entry.Access != "read" ||
+		subagent_entry.Task != "read info.txt" {
+		t.Fatalf("unexpected subagent metadata: %+v", subagent_entry)
+	}
+	if len(subagent_entry.Children) != 1 || subagent_entry.Children[0].Summary != "read info.txt" {
+		t.Fatalf("expected nested read child entry, got %+v", subagent_entry.Children)
 	}
 }
 

@@ -238,6 +238,7 @@ var control_key_names = map[byte]string{
 	0x11: "ctrl+q",
 	0x15: "ctrl+u",
 	0x17: "ctrl+w",
+	0x18: "ctrl+x",
 	0x19: "ctrl+y",
 	0x1a: "ctrl+z",
 	0x1f: "ctrl+/",

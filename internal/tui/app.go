@@ -14,12 +14,15 @@ import (
 )
 
 const (
-	thinking_box_rows_max   int     = 8
-	tool_preview_rows_max   int     = 8
-	tool_summary_cols_max   int     = 72
-	composer_input_rows_max int     = 6
-	status_bar_rows_height  int     = 1
-	status_tokens_unit      float64 = 1000.0
+	thinking_box_rows_max        int     = 8
+	tool_preview_rows_max        int     = 8
+	tool_summary_cols_max        int     = 72
+	nested_tools_max_collapsed   int     = 10
+	nested_diff_preview_rows_max int     = 4
+	subagent_report_rows_max     int     = 8
+	composer_input_rows_max      int     = 6
+	status_bar_rows_height       int     = 1
+	status_tokens_unit           float64 = 1000.0
 )
 
 type KeyAction string
@@ -45,35 +48,43 @@ type KeyEvent struct {
 }
 
 type App struct {
-	engine         *engine.Engine
-	palette        Palette
-	markdown       *MarkdownRenderer
-	anim           *SparkAnim
-	composer       Composer
-	history        *InputHistory
-	kill_buffer    string
-	width          int
-	height         int
-	scroll_lines   int
-	frame_seq      uint64
-	turn_started   time.Time
-	git_branch     string
-	home_dir       string
-	notice         string
-	copy_fn        CopyFunc
-	files_cache    []string
-	picker_idx     int
-	last_plain     []string
-	dragging       bool
-	drag_start_col int
-	drag_start_row int
-	focused        bool
-	cursor_row     int
-	cursor_col     int
-	modal_mu       sync.RWMutex
-	modal_info     ModalInfo
-	modal_idx      int
-	redraw_ch      chan struct{}
+	engine            *engine.Engine
+	palette           Palette
+	markdown          *MarkdownRenderer
+	anim              *SparkAnim
+	composer          Composer
+	history           *InputHistory
+	kill_buffer       string
+	width             int
+	height            int
+	scroll_lines      int
+	frame_seq         uint64
+	turn_started      time.Time
+	git_branch        string
+	home_dir          string
+	notice            string
+	copy_fn           CopyFunc
+	files_cache       []string
+	picker_idx        int
+	last_plain        []string
+	dragging          bool
+	drag_start_col    int
+	drag_start_row    int
+	focused           bool
+	cursor_row        int
+	cursor_col        int
+	modal_mu          sync.RWMutex
+	modal_info        ModalInfo
+	modal_idx         int
+	redraw_ch         chan struct{}
+	subagent_expanded map[string]bool
+	subagent_spans    []subagentRowSpan
+}
+
+type subagentRowSpan struct {
+	Key      string
+	StartRow int
+	EndRow   int
 }
 
 func NewApp(eng *engine.Engine, accent string) *App {
@@ -81,20 +92,21 @@ func NewApp(eng *engine.Engine, accent string) *App {
 	home_dir, _ := os.UserHomeDir()
 	work_dir := eng.Snapshot().Session.WorkDir
 	return &App{
-		engine:      eng,
-		palette:     palette,
-		markdown:    NewMarkdownRenderer(palette),
-		anim:        NewSparkAnim(uint64(time.Now().UnixNano()), accent),
-		history:     NewInputHistory(""),
-		kill_buffer: "",
-		width:       100,
-		height:      32,
-		git_branch:  detectGitBranch(work_dir),
-		home_dir:    home_dir,
-		copy_fn:     CopyToClipboard,
-		files_cache: ScanWorkspaceFiles(work_dir),
-		focused:     true,
-		redraw_ch:   make(chan struct{}, 4),
+		engine:            eng,
+		palette:           palette,
+		markdown:          NewMarkdownRenderer(palette),
+		anim:              NewSparkAnim(uint64(time.Now().UnixNano()), accent),
+		history:           NewInputHistory(""),
+		kill_buffer:       "",
+		width:             100,
+		height:            32,
+		git_branch:        detectGitBranch(work_dir),
+		home_dir:          home_dir,
+		copy_fn:           CopyToClipboard,
+		files_cache:       ScanWorkspaceFiles(work_dir),
+		focused:           true,
+		redraw_ch:         make(chan struct{}, 4),
+		subagent_expanded: make(map[string]bool),
 	}
 }
 
@@ -169,6 +181,7 @@ func (app *App) HandleMouse(ev MouseEvent) {
 		}
 		app.dragging = false
 		if ev.Col == app.drag_start_col && ev.Row == app.drag_start_row {
+			app.toggleSubagentAtRow(ev.Row)
 			return
 		}
 		selected := ExtractSelection(
@@ -251,6 +264,9 @@ func (app *App) handleComposerNamedKey(name string) (KeyAction, bool) {
 		return ActionNone, true
 	case "ctrl+/", "alt+h":
 		app.openModal(ModalHelp)
+		return ActionNone, true
+	case "ctrl+x":
+		app.toggleAllSubagents()
 		return ActionNone, true
 	}
 	if action, handled := app.handleComposerEditKey(name); handled {
@@ -614,7 +630,7 @@ func (app *App) renderChatViewport(
 	chat_inner int,
 	chat_height int,
 ) []string {
-	content := app.renderTranscriptLines(snap, chat_inner)
+	content, keys := app.renderTranscriptLinesWithMeta(snap, chat_inner)
 	total := len(content)
 	max_scroll := max(0, total-chat_height)
 	if app.scroll_lines > max_scroll {
@@ -626,9 +642,21 @@ func (app *App) renderChatViewport(
 
 	margin := strings.Repeat(" ", chat_margin_cols)
 	rows := make([]string, 0, chat_height)
-	for _, line := range visible {
+	var spans []subagentRowSpan
+	for idx, line := range visible {
 		rows = append(rows, fitVisible(margin+line+margin, chat_width))
+		key := keys[start+idx]
+		if key == "" {
+			continue
+		}
+		if len(spans) > 0 && spans[len(spans)-1].Key == key &&
+			spans[len(spans)-1].EndRow == idx-1 {
+			spans[len(spans)-1].EndRow = idx
+		} else {
+			spans = append(spans, subagentRowSpan{Key: key, StartRow: idx, EndRow: idx})
+		}
 	}
+	app.subagent_spans = spans
 	for len(rows) < chat_height {
 		rows = append(rows, strings.Repeat(" ", chat_width))
 	}
@@ -636,8 +664,23 @@ func (app *App) renderChatViewport(
 }
 
 func (app *App) renderTranscriptLines(snap engine.StateSnapshot, inner_width int) []string {
+	lines, _ := app.renderTranscriptLinesWithMeta(snap, inner_width)
+	return lines
+}
+
+func (app *App) renderTranscriptLinesWithMeta(
+	snap engine.StateSnapshot,
+	inner_width int,
+) ([]string, []string) {
 	var lines []string
+	var keys []string
 	var prev_kind engine.EntryKind
+	appendLines := func(rendered []string, key string) {
+		lines = append(lines, rendered...)
+		for range rendered {
+			keys = append(keys, key)
+		}
+	}
 	for _, entry := range snap.Session.Entries {
 		rendered := app.renderEntry(entry, inner_width)
 		if len(rendered) == 0 {
@@ -646,42 +689,52 @@ func (app *App) renderTranscriptLines(snap engine.StateSnapshot, inner_width int
 		// Keep consecutive tool entries single-spaced; separate other blocks with 1 blank row.
 		if len(lines) > 0 && (prev_kind != engine.EntryTool || entry.Kind != engine.EntryTool) {
 			lines = append(lines, "")
+			keys = append(keys, "")
 		}
-		lines = append(lines, rendered...)
+		key := ""
+		if entry.Kind == engine.EntrySubagent {
+			key = subagentKey(entry.ToolCallID, entry.Summary)
+		}
+		appendLines(rendered, key)
 		prev_kind = entry.Kind
 	}
 	if snap.LiveThinking != "" {
 		if len(lines) > 0 {
 			lines = append(lines, "")
+			keys = append(keys, "")
 		}
-		lines = append(lines, app.renderSurfaceBox(
+		appendLines(app.renderSurfaceBox(
 			"thinking",
 			snap.LiveThinking,
 			inner_width,
 			thinking_box_rows_max,
-		)...)
+		), "")
 		prev_kind = ""
 	}
 	for _, tool := range snap.ActiveTools {
 		if len(lines) > 0 && prev_kind != engine.EntryTool {
 			lines = append(lines, "")
+			keys = append(keys, "")
 		}
-		lines = append(lines, app.renderActiveTool(tool, inner_width)...)
+		rendered, key := app.renderActiveToolWithKey(tool, inner_width)
+		appendLines(rendered, key)
 		prev_kind = engine.EntryTool
 	}
 	if snap.LiveContent != "" {
 		if len(lines) > 0 {
 			lines = append(lines, "")
+			keys = append(keys, "")
 		}
-		lines = append(lines, app.markdown.Render(snap.LiveContent, inner_width)...)
+		appendLines(app.markdown.Render(snap.LiveContent, inner_width), "")
 	}
 	if snap.LastError != "" {
 		if len(lines) > 0 {
 			lines = append(lines, "")
+			keys = append(keys, "")
 		}
-		lines = append(lines, fgText(app.palette.Failure, "error: "+snap.LastError))
+		appendLines([]string{fgText(app.palette.Failure, "error: "+snap.LastError)}, "")
 	}
-	return lines
+	return lines, keys
 }
 
 func (app *App) renderEntry(entry engine.Entry, inner_width int) []string {
@@ -720,22 +773,42 @@ func (app *App) renderEntry(entry engine.Entry, inner_width int) []string {
 			icon = fgText(app.palette.Failure, "✗")
 		}
 		summary := truncatePlain(entry.Summary, min(inner_width-3, tool_summary_cols_max))
-		out := []string{icon + " " + fgText(app.palette.Muted, summary)}
+		header := icon + " " + fgText(app.palette.Muted, summary) + app.renderDiffStats(entry.Diff)
+		out := []string{header}
 		if entry.Diff != "" {
-			diff_lines := RenderDiffLines(entry.Diff, max(8, inner_width-2), app.palette)
-			if len(diff_lines) > tool_preview_rows_max {
-				diff_lines = diff_lines[:tool_preview_rows_max]
-			}
+			diff_lines := app.diffPreviewLines(
+				entry.Diff, max(8, inner_width-2), tool_preview_rows_max,
+			)
 			for _, dl := range diff_lines {
 				out = append(out, " "+dl)
 			}
 		}
 		return out
+	case engine.EntrySubagent:
+		lines, _ := app.renderSubagentBlock(
+			entry.ToolCallID, entry.Label, entry.Access, entry.Task, entry.Summary,
+			entry.Content, entry.Children, entry.Running, entry.IsError, inner_width,
+		)
+		return lines
 	case engine.EntryVerify:
 		return app.renderSurfaceBox("verify", entry.Content, inner_width, thinking_box_rows_max)
 	default:
 		return nil
 	}
+}
+
+func (app *App) renderActiveToolWithKey(
+	tool engine.ToolActivity,
+	inner_width int,
+) ([]string, string) {
+	if tool.Name == "delegate_subagent" || tool.Label != "" {
+		return app.renderSubagentBlock(
+			tool.ID, tool.Label, tool.Access, tool.Task, tool.Summary,
+			"", tool.Children, tool.Status == engine.ToolRunning,
+			tool.Status == engine.ToolFailed, inner_width,
+		)
+	}
+	return app.renderActiveTool(tool, inner_width), ""
 }
 
 func (app *App) renderActiveTool(tool engine.ToolActivity, inner_width int) []string {
@@ -767,6 +840,219 @@ func (app *App) renderActiveTool(tool engine.ToolActivity, inner_width int) []st
 				tool_preview_rows_max,
 			)...)
 		}
+	}
+	return lines
+}
+
+func subagentKey(call_id string, summary string) string {
+	if call_id != "" {
+		return call_id
+	}
+	return summary
+}
+
+func (app *App) isSubagentExpanded(key string) bool {
+	return app.subagent_expanded[key]
+}
+
+func (app *App) toggleSubagentAtRow(row int) {
+	for _, span := range app.subagent_spans {
+		if row >= span.StartRow && row <= span.EndRow {
+			app.subagent_expanded[span.Key] = !app.subagent_expanded[span.Key]
+			return
+		}
+	}
+}
+
+func (app *App) toggleAllSubagents() {
+	snap := app.engine.Snapshot()
+	var keys []string
+	for _, entry := range snap.Session.Entries {
+		if entry.Kind == engine.EntrySubagent {
+			keys = append(keys, subagentKey(entry.ToolCallID, entry.Summary))
+		}
+	}
+	for _, tool := range snap.ActiveTools {
+		if tool.Name == "delegate_subagent" || tool.Label != "" {
+			keys = append(keys, subagentKey(tool.ID, tool.Summary))
+		}
+	}
+	if len(keys) == 0 {
+		return
+	}
+	expand_all := false
+	for _, key := range keys {
+		if !app.subagent_expanded[key] {
+			expand_all = true
+			break
+		}
+	}
+	for _, key := range keys {
+		app.subagent_expanded[key] = expand_all
+	}
+}
+
+func (app *App) diffPreviewLines(diff string, width int, max_rows int) []string {
+	var kept []string
+	for _, line := range strings.Split(diff, "\n") {
+		if strings.HasPrefix(line, "--- ") || strings.HasPrefix(line, "+++ ") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	diff_lines := RenderDiffLines(strings.Join(kept, "\n"), width, app.palette)
+	return diff_lines[:min(len(diff_lines), max_rows)]
+}
+
+func (app *App) renderDiffStats(diff string) string {
+	if diff == "" {
+		return ""
+	}
+	added, removed := 0, 0
+	for _, line := range strings.Split(diff, "\n") {
+		switch {
+		case strings.HasPrefix(line, "+++"), strings.HasPrefix(line, "---"):
+		case strings.HasPrefix(line, "+"):
+			added++
+		case strings.HasPrefix(line, "-"):
+			removed++
+		}
+	}
+	if added == 0 && removed == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" (%s %s)",
+		fgText(app.palette.DiffAdd, fmt.Sprintf("+%d", added)),
+		fgText(app.palette.DiffRemove, fmt.Sprintf("-%d", removed)))
+}
+
+func (app *App) subagentIcon(running bool, is_error bool) string {
+	switch {
+	case running:
+		return fgText(app.palette.ToolPulseColor(app.frame_seq), "●")
+	case is_error:
+		return fgText(app.palette.Failure, "✗")
+	default:
+		return fgText(app.palette.Success, "✓")
+	}
+}
+
+func (app *App) subagentTitle(label string, access string, summary string) string {
+	label = strings.TrimSpace(label)
+	access = strings.TrimSpace(access)
+	if label == "" {
+		if summary != "" && summary != "delegate_subagent" {
+			return summary
+		}
+		return "Subagent"
+	}
+	if access == "" {
+		return "Create Subagent → " + label
+	}
+	return fmt.Sprintf("Create Subagent → %s (%s)", label, access)
+}
+
+func (app *App) renderSubagentBlock(
+	call_id string,
+	label string,
+	access string,
+	task string,
+	summary string,
+	report string,
+	children []engine.Entry,
+	running bool,
+	is_error bool,
+	inner_width int,
+) ([]string, string) {
+	key := subagentKey(call_id, summary)
+	icon := app.subagentIcon(running, is_error)
+	title := app.subagentTitle(label, access, summary)
+	lines := []string{icon + " " + boldFgText(app.palette.AccentBright, title)}
+	if task != "" {
+		lines = append(lines, fgText(app.palette.Dim, "│  ")+
+			boldFgText(app.palette.Muted, "Task: ")+
+			fgText(app.palette.Text, truncatePlain(task, max(8, inner_width-8))))
+	}
+	expanded := app.isSubagentExpanded(key)
+	has_report := !running && strings.TrimSpace(report) != ""
+	child_lines := app.renderSubagentChildren(children, expanded, has_report, inner_width)
+	lines = append(lines, child_lines...)
+	if has_report {
+		lines = append(lines, app.renderSubagentReport(report, is_error, inner_width)...)
+	}
+	return lines, key
+}
+
+func (app *App) renderSubagentChildren(
+	children []engine.Entry,
+	expanded bool,
+	has_report bool,
+	inner_width int,
+) []string {
+	if len(children) == 0 {
+		return nil
+	}
+	var lines []string
+	hidden := 0
+	if len(children) > nested_tools_max_collapsed && !expanded {
+		hidden = len(children) - nested_tools_max_collapsed
+		children = children[len(children)-nested_tools_max_collapsed:]
+	}
+	if hidden > 0 {
+		lines = append(lines, fgText(app.palette.Dim,
+			fmt.Sprintf("├─ … %d earlier tool calls", hidden)))
+	}
+	for idx, child := range children {
+		last := idx == len(children)-1 && !has_report
+		branch := "├─ "
+		cont := "│  "
+		if last {
+			branch = "└─ "
+			cont = "   "
+		}
+		summary := truncatePlain(child.Summary, max(8, inner_width-6))
+		row := fgText(app.palette.Dim, branch) + app.childStatusIcon(child) + " " +
+			fgText(app.palette.Text, summary) + app.renderDiffStats(child.Diff)
+		lines = append(lines, row)
+		if expanded && child.Diff != "" {
+			diff_lines := app.diffPreviewLines(
+				child.Diff,
+				max(8, inner_width-5),
+				nested_diff_preview_rows_max,
+			)
+			for _, dl := range diff_lines {
+				lines = append(lines, fgText(app.palette.Dim, cont)+dl)
+			}
+		}
+	}
+	return lines
+}
+
+func (app *App) childStatusIcon(child engine.Entry) string {
+	if child.Running {
+		return fgText(app.palette.ToolPulseColor(app.frame_seq), "●")
+	}
+	if child.IsError {
+		return fgText(app.palette.Failure, "✗")
+	}
+	return fgText(app.palette.Success, "✓")
+}
+
+func (app *App) renderSubagentReport(report string, is_error bool, inner_width int) []string {
+	icon := fgText(app.palette.Success, "✓")
+	if is_error {
+		icon = fgText(app.palette.Failure, "✗")
+	}
+	lines := []string{
+		fgText(app.palette.Dim, "└─ ") + icon + " " +
+			boldFgText(app.palette.Muted, "Subagent report:"),
+	}
+	body := app.markdown.Render(report, max(8, inner_width-3))
+	if len(body) > subagent_report_rows_max {
+		body = body[:subagent_report_rows_max]
+	}
+	for _, line := range body {
+		lines = append(lines, fgText(app.palette.Dim, "   ")+line)
 	}
 	return lines
 }

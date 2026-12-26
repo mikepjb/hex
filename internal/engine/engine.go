@@ -123,6 +123,12 @@ func (eng *Engine) snapshotLocked() StateSnapshot {
 	session_copy.Entries = slices.Clone(eng.session.Entries)
 	session_copy.Todos = slices.Clone(eng.session.Todos)
 
+	active_copy := make([]ToolActivity, len(eng.active_tools))
+	for idx, tool := range eng.active_tools {
+		tool.Children = slices.Clone(tool.Children)
+		active_copy[idx] = tool
+	}
+
 	var layout_copy *LayoutFrame
 	if eng.layout != nil {
 		frame := *eng.layout
@@ -134,7 +140,7 @@ func (eng *Engine) snapshotLocked() StateSnapshot {
 		Streaming:    eng.streaming,
 		LiveThinking: eng.live_thinking,
 		LiveContent:  eng.live_content,
-		ActiveTools:  slices.Clone(eng.active_tools),
+		ActiveTools:  active_copy,
 		ActiveModal:  eng.active_modal,
 		SidebarOpen:  eng.sidebar_open,
 		LastError:    eng.last_error,
@@ -502,6 +508,46 @@ func (eng *Engine) handleStreamEvent(event provider.Event) {
 	}
 }
 
+func (eng *Engine) StartSubagent(call_id string, label string, access string, task string) {
+	eng.mu.Lock()
+	for idx := range eng.active_tools {
+		if eng.active_tools[idx].ID == call_id {
+			eng.active_tools[idx].Label = strings.TrimSpace(label)
+			eng.active_tools[idx].Access = strings.TrimSpace(access)
+			eng.active_tools[idx].Task = strings.TrimSpace(task)
+			eng.active_tools[idx].Summary = fmt.Sprintf("subagent %s (%s)",
+				eng.active_tools[idx].Label, eng.active_tools[idx].Access)
+		}
+	}
+	eng.notifyLocked("subagent_start")
+	eng.mu.Unlock()
+}
+
+func (eng *Engine) AppendSubagentChild(call_id string, child Entry) {
+	eng.mu.Lock()
+	for idx := range eng.active_tools {
+		if eng.active_tools[idx].ID != call_id {
+			continue
+		}
+		children := eng.active_tools[idx].Children
+		replaced := false
+		for child_idx := range children {
+			if child.ToolCallID != "" && children[child_idx].ToolCallID == child.ToolCallID {
+				children[child_idx] = child
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			children = append(children, child)
+		}
+		eng.active_tools[idx].Children = children
+		break
+	}
+	eng.notifyLocked("subagent_child")
+	eng.mu.Unlock()
+}
+
 func (eng *Engine) executeToolCalls(ctx context.Context, calls []provider.ToolCall) bool {
 	mutated := false
 	for _, call := range calls {
@@ -526,15 +572,22 @@ func (eng *Engine) executeToolCalls(ctx context.Context, calls []provider.ToolCa
 		}
 
 		eng.mu.Lock()
+		var snapshot ToolActivity
+		for idx := range eng.active_tools {
+			if eng.active_tools[idx].ID == call.ID {
+				snapshot = eng.active_tools[idx]
+				break
+			}
+		}
 		// Remove the finished tool from active_tools so it is not rendered twice
-		// alongside the persisted EntryTool appended right below.
+		// alongside the persisted entry appended right below.
 		eng.active_tools = removeToolActivity(eng.active_tools, call.ID)
 		if exec_res.UsageDelta != nil {
 			eng.session.Usage.TotalInputTokens += exec_res.UsageDelta.InputTokens
 			eng.session.Usage.TotalOutputTokens += exec_res.UsageDelta.OutputTokens
 			eng.session.Usage.CostUSD += exec_res.UsageDelta.CostUSD
 		}
-		eng.appendEntryLocked(Entry{
+		entry := Entry{
 			Kind:       EntryTool,
 			ToolCallID: call.ID,
 			ToolName:   call.Name,
@@ -543,7 +596,16 @@ func (eng *Engine) executeToolCalls(ctx context.Context, calls []provider.ToolCa
 			Diff:       exec_res.Diff,
 			IsError:    exec_res.IsError,
 			Timestamp:  time.Now().UTC(),
-		})
+		}
+		if call.Name == "delegate_subagent" {
+			entry.Kind = EntrySubagent
+			entry.Label = snapshot.Label
+			entry.Access = snapshot.Access
+			entry.Task = snapshot.Task
+			entry.Model = snapshot.Model
+			entry.Children = slices.Clone(snapshot.Children)
+		}
+		eng.appendEntryLocked(entry)
 		eng.notifyLocked("tool_done")
 		eng.mu.Unlock()
 	}

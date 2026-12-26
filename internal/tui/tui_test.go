@@ -331,11 +331,11 @@ func TestComposerKillYankAndWordMotion(t *testing.T) {
 
 func TestTerminalParserReadlineKeys(t *testing.T) {
 	events := parseInputBytes([]byte{
-		0x02, 0x06, 0x0b, 0x0e, 0x10, 0x17, 0x19,
+		0x02, 0x06, 0x0b, 0x0e, 0x10, 0x17, 0x18, 0x19,
 		0x1b, 'b', 0x1b, 'f', 0x1b, 'd', 0x1b, 0x7f,
 	})
 	want := []string{
-		"ctrl+b", "ctrl+f", "ctrl+k", "ctrl+n", "ctrl+p", "ctrl+w", "ctrl+y",
+		"ctrl+b", "ctrl+f", "ctrl+k", "ctrl+n", "ctrl+p", "ctrl+w", "ctrl+x", "ctrl+y",
 		"alt+b", "alt+f", "alt+d", "alt+backspace",
 	}
 	if len(events) != len(want) {
@@ -345,5 +345,70 @@ func TestTerminalParserReadlineKeys(t *testing.T) {
 		if events[idx].Name != name {
 			t.Fatalf("event %d: expected %q, got %q", idx, name, events[idx].Name)
 		}
+	}
+}
+
+func TestSubagentTreeRenderCollapseExpandAndDiffStats(t *testing.T) {
+	eng := engine.New(engine.Options{ProviderName: "fake", ModelName: "luna"})
+	app := NewApp(eng, "#78a9ff")
+	app.SetSize(120, 40)
+
+	children := make([]engine.Entry, 0, 12)
+	for idx := 1; idx <= 11; idx++ {
+		children = append(children, engine.Entry{
+			Kind: engine.EntryTool, ToolCallID: "read" + string(rune('a'+idx)),
+			ToolName: "read", Summary: "read file.go",
+		})
+	}
+	children = append(children, engine.Entry{
+		Kind: engine.EntryTool, ToolCallID: "edit1", ToolName: "edit",
+		Summary: "edit internal/tui/app.go",
+		Diff:    "--- a/app.go\n+++ b/app.go\n@@ -1 +1 @@\n-old\n+new",
+	})
+
+	collapsed, key := app.renderSubagentBlock(
+		"sub1", "review", "write", "fix bugs", "", "all fixed", children, false, false, 100,
+	)
+	joined := strings.Join(collapsed, "\n")
+	plain := StripANSI(joined)
+	if !strings.Contains(plain, "Create Subagent → review (write)") {
+		t.Fatalf("missing subagent header: %q", joined)
+	}
+	if !strings.Contains(plain, "│  Task: fix bugs") {
+		t.Fatalf("missing task line: %q", joined)
+	}
+	if !strings.Contains(plain, "… 2 earlier tool calls") {
+		t.Fatalf("expected collapsed cap hint, got %q", joined)
+	}
+	if !strings.Contains(plain, "├─ ") || !strings.Contains(plain, "└─ ") {
+		t.Fatalf("expected tree branch prefixes, got %q", joined)
+	}
+	if !strings.Contains(plain, "(+1 -1)") {
+		t.Fatalf("expected diff stats on edit child row, got %q", joined)
+	}
+	if key != "sub1" {
+		t.Fatalf("expected subagent key sub1, got %q", key)
+	}
+
+	app.subagent_expanded[key] = true
+	expanded, _ := app.renderSubagentBlock(
+		"sub1", "review", "write", "fix bugs", "", "all fixed", children, false, false, 100,
+	)
+	joined_expanded := strings.Join(expanded, "\n")
+	plain_expanded := StripANSI(joined_expanded)
+	if strings.Contains(plain_expanded, "earlier tool calls") {
+		t.Fatalf("expanded view should show all children: %q", joined_expanded)
+	}
+	if !strings.Contains(plain_expanded, "+new") {
+		t.Fatalf("expanded view should include nested diff preview: %q", joined_expanded)
+	}
+
+	// Clicking a row inside a subagent span toggles its expanded state.
+	app.subagent_expanded[key] = false
+	app.subagent_spans = []subagentRowSpan{{Key: key, StartRow: 2, EndRow: 5}}
+	app.HandleMouse(MouseEvent{Kind: "press", Col: 4, Row: 3})
+	app.HandleMouse(MouseEvent{Kind: "release", Col: 4, Row: 3})
+	if !app.isSubagentExpanded(key) {
+		t.Fatal("expected single left click to expand subagent block")
 	}
 }

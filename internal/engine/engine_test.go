@@ -177,3 +177,41 @@ func TestEngineSwitchModelSessionOnlyAndTodos(t *testing.T) {
 		t.Fatalf("expected status done after toggle, got %q", got)
 	}
 }
+
+func TestEngineSubagentLiveChildUpdates(t *testing.T) {
+	eng := New(Options{ProviderName: "fake", ModelName: "luna"})
+	eng.mu.Lock()
+	eng.active_tools = []ToolActivity{{
+		ID: "sub1", Name: "delegate_subagent", Summary: "delegate_subagent", Status: ToolRunning,
+	}}
+	eng.mu.Unlock()
+
+	eng.StartSubagent("sub1", "review", "write", "fix bugs")
+	snap := eng.Snapshot()
+	if len(snap.ActiveTools) != 1 {
+		t.Fatalf("expected 1 active tool, got %+v", snap.ActiveTools)
+	}
+	active := snap.ActiveTools[0]
+	if active.Label != "review" || active.Access != "write" || active.Task != "fix bugs" {
+		t.Fatalf("unexpected subagent metadata: %+v", active)
+	}
+	if active.Summary != "subagent review (write)" {
+		t.Fatalf("unexpected subagent summary: %q", active.Summary)
+	}
+
+	eng.AppendSubagentChild("sub1", Entry{
+		Kind: EntryTool, ToolCallID: "c1", ToolName: "read", Summary: "read a.go", Running: true,
+	})
+	eng.AppendSubagentChild("sub1", Entry{
+		Kind: EntryTool, ToolCallID: "c1", ToolName: "read", Summary: "read a.go",
+		Diff: "--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-old\n+new",
+	})
+	snap = eng.Snapshot()
+	if len(snap.ActiveTools[0].Children) != 1 {
+		t.Fatalf("expected running child replaced in place, got %+v", snap.ActiveTools[0].Children)
+	}
+	child := snap.ActiveTools[0].Children[0]
+	if child.Running || child.Diff == "" {
+		t.Fatalf("expected completed child with diff, got %+v", child)
+	}
+}
