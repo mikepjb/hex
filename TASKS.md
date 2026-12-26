@@ -124,3 +124,5 @@ as `[x]` in the commit that finishes them and are dropped from this list.
   expired.
 - suspect our verification step or something is eating a ton of context, have a
   look at previous sessions to figure out what is and address it.
+- also general review of the last few sessions and see what LLMs get confused on
+  in this harness.
