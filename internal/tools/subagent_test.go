@@ -5,10 +5,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"hex/internal/engine"
 	"hex/internal/provider"
+	"hex/internal/verify"
 )
 
 func TestSubagentDelegationAndUsageRollup(t *testing.T) {
@@ -108,11 +111,56 @@ func TestSubagentReadOnlyAndNoRecursion(t *testing.T) {
 			t.Fatalf("read subagent should not expose %q", spec.Name)
 		}
 	}
+	read_specs := map[string]bool{}
+	for _, spec := range read_sub.Specs() {
+		read_specs[spec.Name] = true
+	}
+	if read_specs["verify"] {
+		t.Fatal("read subagent should not expose verify: it cannot spend the budget")
+	}
+	write_sub := NewSubagentExecutor(reg, "write")
+	if !write_sub.allow["verify"] {
+		t.Fatal("write subagent should be able to run verify")
+	}
 	blocked := read_sub.Execute(context.Background(), provider.ToolCall{
 		Name:      "write",
 		Arguments: `{"path":"x.txt","content":"no"}`,
 	})
 	if !blocked.IsError || !strings.Contains(blocked.Output, "not permitted") {
 		t.Fatalf("expected write blocked in read subagent: %+v", blocked)
+	}
+}
+
+func TestVerifyRunsAreSerialised(t *testing.T) {
+	reg, err := NewRegistry(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := make(chan struct{}, 8)
+	overlap := make(chan struct{}, 8)
+	reg.SetVerifier(func(_ context.Context, _ string) (verify.Report, error) {
+		active <- struct{}{}
+		if len(active) > 1 {
+			overlap <- struct{}{}
+		}
+		time.Sleep(20 * time.Millisecond)
+		<-active
+		return verify.Report{AddedNonBlankLines: 3}, nil
+	})
+
+	var wg sync.WaitGroup
+	for idx := 0; idx < 4; idx++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			result := reg.Execute(context.Background(), provider.ToolCall{Name: "verify"})
+			if result.IsError {
+				t.Errorf("unexpected verify error: %s", result.Output)
+			}
+		}()
+	}
+	wg.Wait()
+	if len(overlap) > 0 {
+		t.Fatalf("verify runs overlapped (%d concurrent)", len(overlap)+1)
 	}
 }

@@ -132,6 +132,9 @@ func NewSubagentExecutor(base *Registry, access string) *SubagentExecutor {
 		allow["write"] = true
 		allow["edit"] = true
 		allow["bash"] = true
+		// verify counts the whole working tree, so a write subagent sees the
+		// same reviewable-block odometer as the orchestrator.
+		allow["verify"] = true
 	}
 	return &SubagentExecutor{base: base, allow: allow}
 }

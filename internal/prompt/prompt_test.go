@@ -53,9 +53,12 @@ func TestBuildPromptsLoadAndDedupeAgentsMD(t *testing.T) {
 func TestOrchestratorPromptTeachesPlanningAndDelegation(t *testing.T) {
 	orch := BuildOrchestratorPrompt(Options{})
 	for _, want := range []string{
+		"## Reviewable change blocks",
 		"## Planning with the todo tool",
 		"## Delegating with delegate_subagent",
 		"exactly one step in_progress",
+		"numbered next steps",
+		"Never cram",
 	} {
 		if !strings.Contains(orch, want) {
 			t.Fatalf("orchestrator prompt missing %q", want)
@@ -64,5 +67,8 @@ func TestOrchestratorPromptTeachesPlanningAndDelegation(t *testing.T) {
 	sub := BuildSubagentPrompt(Options{})
 	if strings.Contains(sub, "delegate_subagent") || strings.Contains(sub, "todo tool") {
 		t.Fatalf("subagent prompt should stay delegation-free:\n%s", sub)
+	}
+	if !strings.Contains(sub, "300-line budget is measured on the tree") {
+		t.Fatalf("subagent prompt missing shared block budget:\n%s", sub)
 	}
 }

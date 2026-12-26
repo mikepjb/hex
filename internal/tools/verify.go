@@ -3,7 +3,6 @@ package tools
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 
 	"hex/internal/engine"
@@ -25,13 +24,7 @@ func verifyToolSpec() provider.ToolSpec {
 }
 
 func (reg *Registry) execVerify(ctx context.Context) engine.ToolExecution {
-	reg.mu.RLock()
-	verifier := reg.verifier
-	reg.mu.RUnlock()
-	if verifier == nil {
-		return toolError("verify", errors.New("verifier is not configured"))
-	}
-	report, err := verifier(ctx, reg.policy.WorkDir)
+	report, err := reg.runVerifier(ctx, reg.policy.WorkDir)
 	if err != nil {
 		return toolError("verify", err)
 	}

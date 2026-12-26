@@ -128,9 +128,13 @@ hex auth status          # show provider auth & endpoint status
   macOS Seatbelt (`sandbox-exec`) with secrets scrubbed from env.
 - **Verification:** whenever tools edit files, Hex automatically runs
   diff-scoped checks (`diff-additions-max` <=300 non-blank lines,
-  `line-length-max` <=100 cols, `function-length-max` <=70 lines,
+  `line-length-max` <=100 cols on code files,
+  `function-length-max` <=70 lines,
   `blank-line-hygiene`, `hoist-loop-invariant-if`) and feeds errors back before
-  returning to you. `write` and `edit` also check the file they just mutated
+  returning to you. The 300 is a reviewable block, not a ceiling to work around:
+  work that needs more is split into sequential blocks, each handed back with
+  its `verify` count and numbered next steps. `write` and `edit` also check the
+  file they just mutated
   and append any rule violations to their own output, so mistakes surface on
   the edit that caused them. Every rule is a hard rule: any diagnostic fails
   the tool call and must be fixed. The same verifier is callable on demand: the `verify` chat

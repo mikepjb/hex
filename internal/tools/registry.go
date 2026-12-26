@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"hex/internal/provider"
 	"hex/internal/sandbox"
 	"hex/internal/schedule"
+	"hex/internal/verify"
 )
 
 const (
@@ -37,6 +39,7 @@ type Registry struct {
 	child_on     func(string, engine.Entry)
 	schedules    *schedule.Store
 	verifier     VerifyFunc
+	verify_mu    *sync.Mutex
 	// edit_diagnostics_on reports whether write/edit run the per-file rule
 	// checks inline, so rule violations surface on the edit that caused them.
 	edit_diagnostics_on bool
@@ -100,6 +103,36 @@ func (reg *Registry) SetVerifier(verifier VerifyFunc) {
 	reg.mu.Lock()
 	reg.verifier = verifier
 	reg.mu.Unlock()
+}
+
+// verifyMutex returns the mutex guarding verify runs. Subagents share one
+// registry, so two concurrent verifications would otherwise shell out to git
+// against the same working tree at once.
+func (reg *Registry) verifyMutex() *sync.Mutex {
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	if reg.verify_mu == nil {
+		reg.verify_mu = &sync.Mutex{}
+	}
+	return reg.verify_mu
+}
+
+// runVerifier serialises verification runs so two subagents cannot shell out to
+// git against the same working tree at once.
+func (reg *Registry) runVerifier(
+	ctx context.Context,
+	work_dir string,
+) (verify.Report, error) {
+	mutex := reg.verifyMutex()
+	mutex.Lock()
+	defer mutex.Unlock()
+	reg.mu.RLock()
+	verifier := reg.verifier
+	reg.mu.RUnlock()
+	if verifier == nil {
+		return verify.Report{}, errors.New("verifier is not configured")
+	}
+	return verifier(ctx, work_dir)
 }
 
 func (reg *Registry) SetScheduleStore(store *schedule.Store) {

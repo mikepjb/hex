@@ -63,6 +63,27 @@ func TestCheckFileLineLengthAndTabWidth(t *testing.T) {
 	}
 }
 
+func TestCheckFileSkipsLineLengthForProseFiles(t *testing.T) {
+	long_row := "| " + strings.Repeat("x", 200) + " |"
+	content := strings.Join([]string{long_row, long_row}, "\n")
+	for _, path := range []string{"RULES.md", "docs/notes.txt"} {
+		diags := CheckFile(path, content, []LineRange{{Start: 1, End: 2}}, DefaultOptions("."))
+		if len(diags) != 0 {
+			t.Fatalf("expected no diagnostics for %s, got %+v", path, diags)
+		}
+	}
+	// The exemption is prose-only: code files still enforce the width rule.
+	code_diags := CheckFile(
+		"sample.go",
+		"package demo\nvar x = \""+strings.Repeat("y", 120)+"\"",
+		[]LineRange{{Start: 1, End: 2}},
+		DefaultOptions("."),
+	)
+	if len(code_diags) != 1 || code_diags[0].Rule != "line-length-max" {
+		t.Fatalf("expected line-length-max for code file, got %+v", code_diags)
+	}
+}
+
 func TestCheckFileBlankLineHygieneAndPairedNames(t *testing.T) {
 	content := strings.Join([]string{
 		"package demo",

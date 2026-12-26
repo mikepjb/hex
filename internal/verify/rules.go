@@ -101,7 +101,7 @@ func checkLineRules(
 			continue
 		}
 		width := displayWidth(line)
-		if width > options.LineLengthMax {
+		if width > options.LineLengthMax && !isProsePath(path) {
 			diagnostics = append(diagnostics, Diagnostic{
 				Path:      path,
 				LineStart: line_number,

@@ -19,6 +19,20 @@ type DiffResult struct {
 	AddedNonBlankLines uint32
 }
 
+// proseExtensions are documentation files: their lines are never wrapped to the
+// code line-length rule (markdown tables and links routinely exceed it).
+var proseExtensions = []string{".md", ".markdown", ".txt", ".rst", ".adoc"}
+
+func isProsePath(path string) bool {
+	ext := strings.ToLower(filepath.Ext(path))
+	for _, prose_ext := range proseExtensions {
+		if ext == prose_ext {
+			return true
+		}
+	}
+	return false
+}
+
 func IsExcludedPath(path string) bool {
 	cleaned := filepath.ToSlash(strings.TrimPrefix(path, "./"))
 	base := filepath.Base(cleaned)
