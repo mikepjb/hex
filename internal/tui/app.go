@@ -471,6 +471,12 @@ func (app *App) submitComposer() KeyAction {
 	app.history.Add(prompt)
 	app.composer.Reset()
 	app.picker_idx = 0
+	// Submitting while a turn is running queues the prompt to steer that
+	// turn: keep the animation and elapsed clock of the turn already going.
+	if app.engine.QueuePrompt(prompt) {
+		app.notice = "queued - will fold into the running turn (Ctrl+C cancels both)"
+		return ActionSubmit
+	}
 	app.notice = ""
 	app.scroll_lines = 0
 	app.turn_started = time.Now()
@@ -776,6 +782,13 @@ func (app *App) renderTranscriptLinesWithMeta(
 		}
 		appendLines(app.markdown.Render(snap.LiveContent, inner_width), "")
 	}
+	for _, queued := range snap.QueuedPrompts {
+		if len(lines) > 0 {
+			lines = append(lines, "")
+			keys = append(keys, "")
+		}
+		appendLines(app.renderQueuedPrompt(queued, inner_width), "")
+	}
 	if snap.LastError != "" {
 		if len(lines) > 0 {
 			lines = append(lines, "")
@@ -858,6 +871,20 @@ func (app *App) renderActiveToolWithKey(
 		)
 	}
 	return app.renderActiveTool(tool, inner_width), ""
+}
+
+// renderQueuedPrompt shows a prompt waiting behind the running turn so the
+// user can see what will be folded in next, dimmed and prefixed to mark it
+// as not yet part of the conversation.
+func (app *App) renderQueuedPrompt(prompt string, inner_width int) []string {
+	header := fgText(app.palette.AccentDim, "↳ queued")
+	body := wrapPlain(prompt, max(8, inner_width-2))
+	out := make([]string, 0, len(body)+1)
+	out = append(out, header)
+	for _, line := range body {
+		out = append(out, "  "+fgText(app.palette.Dim, line))
+	}
+	return out
 }
 
 func (app *App) renderActiveTool(tool engine.ToolActivity, inner_width int) []string {
