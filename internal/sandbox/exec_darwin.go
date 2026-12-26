@@ -24,6 +24,7 @@ func WrapCommand(
 	)
 	cmd.Dir = policy.WorkDir
 	cmd.Env = ScrubEnv(os.Environ())
+	configureCommandProcess(cmd)
 	return cmd
 }
 
