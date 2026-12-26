@@ -68,3 +68,4 @@ as `[x]` in the commit that finishes them and are dropped from this list.
   current work into <300 insertions chunks. The primary reason for this is
   reducing how much there is to review at one time. We shouldn't be trying to
   cram stuff.
+- newlines from user messages aren't printed in conversation history
