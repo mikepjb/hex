@@ -92,7 +92,7 @@ func renderDiffCodeLine(
 		builder.WriteString(fgSeq(symbol_fg))
 		builder.WriteString(symbol)
 		builder.WriteString(highlighted)
-		pad := available - 1 - len([]rune(code))
+		pad := available - visibleWidth(symbol) - visibleWidth(code)
 		if pad > 0 {
 			builder.WriteString(bgSeq(*bg))
 			builder.WriteString(strings.Repeat(" ", pad))

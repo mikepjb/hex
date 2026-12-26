@@ -215,25 +215,22 @@ func (app *App) renderModalOverlay(
 	border_bot := "└" + strings.Repeat("─", box_w-2) + "┘"
 	box_lines = append(box_lines, fgBgText(app.palette.Accent, app.palette.Surface, border_top))
 
-	head := truncatePlain(title, inner_w)
-	head_pad := strings.Repeat(" ", max(0, inner_w-len([]rune(head))))
+	head := padColumns(truncatePlain(title, inner_w), inner_w)
 	box_lines = append(
 		box_lines,
-		fgBgText(app.palette.AccentBright, app.palette.Surface, "│ "+head+head_pad+" │"),
+		fgBgText(app.palette.AccentBright, app.palette.Surface, "│ "+head+" │"),
 	)
 	for _, line := range body {
-		trimmed := truncatePlain(line, inner_w)
-		pad := strings.Repeat(" ", max(0, inner_w-len([]rune(trimmed))))
+		padded := padColumns(truncatePlain(line, inner_w), inner_w)
 		box_lines = append(
 			box_lines,
-			fgBgText(app.palette.Text, app.palette.Surface, "│ "+trimmed+pad+" │"),
+			fgBgText(app.palette.Text, app.palette.Surface, "│ "+padded+" │"),
 		)
 	}
-	hint := truncatePlain(app.modalHint(snap.ActiveModal), inner_w)
-	hint_pad := strings.Repeat(" ", max(0, inner_w-len([]rune(hint))))
+	hint := padColumns(truncatePlain(app.modalHint(snap.ActiveModal), inner_w), inner_w)
 	box_lines = append(
 		box_lines,
-		fgBgText(app.palette.Muted, app.palette.Surface, "│ "+hint+hint_pad+" │"),
+		fgBgText(app.palette.Muted, app.palette.Surface, "│ "+hint+" │"),
 	)
 	box_lines = append(box_lines, fgBgText(app.palette.Accent, app.palette.Surface, border_bot))
 
@@ -260,60 +257,9 @@ func (app *App) modalContent(snap engine.StateSnapshot) (string, []string, int) 
 	info := app.getModalInfo()
 	switch snap.ActiveModal {
 	case ModalModels:
-		opts := app.visibleModelOptions()
-		if len(opts) == 0 {
-			if app.modal_filter != "" {
-				return "Switch Session Model", []string{
-					fmt.Sprintf("No models match %q.", app.modal_filter),
-				}, 0
-			}
-			return "Switch Session Model", []string{
-				"Loading models... (or use /model <provider/model>)",
-			}, 0
-		}
-		sel := min(app.modal_idx, len(opts)-1)
-		app.modal_idx = sel
-		lines := make([]string, len(opts))
-		for idx, opt := range opts {
-			prefix := "  "
-			if idx == sel {
-				prefix = "› "
-			}
-			active_tag := ""
-			if opt.Provider == snap.Session.Provider && opt.Model == snap.Session.Model {
-				active_tag = " (active)"
-			}
-			lines[idx] = fmt.Sprintf("%s%s/%s%s", prefix, opt.Provider, opt.Model, active_tag)
-		}
-		title := fmt.Sprintf("Switch Session Model (%d available)", len(opts))
-		if app.modal_filter != "" {
-			title = fmt.Sprintf("Switch Session Model filter:%q", app.modal_filter)
-		}
-		return title, lines, sel
+		return app.modelModalContent(snap)
 	case ModalTasks:
-		if len(snap.Session.Todos) == 0 {
-			return "Session Tasks", []string{"No tasks in this session yet."}, 0
-		}
-		sel := min(app.modal_idx, len(snap.Session.Todos)-1)
-		app.modal_idx = sel
-		lines := make([]string, len(snap.Session.Todos))
-		for idx, todo := range snap.Session.Todos {
-			prefix := "  "
-			if idx == sel {
-				prefix = "› "
-			}
-			box := "[ ]"
-			switch todo.Status {
-			case "done", "completed":
-				box = "[✓]"
-			case "in_progress":
-				box = "[●]"
-			case "cancelled":
-				box = "[–]"
-			}
-			lines[idx] = fmt.Sprintf("%s%s %s", prefix, box, todo.Content)
-		}
-		return "Session Tasks", lines, sel
+		return app.taskModalContent(snap)
 	case ModalProfiles:
 		return app.profileModalContent()
 	case ModalHelp:
@@ -322,6 +268,73 @@ func (app *App) modalContent(snap engine.StateSnapshot) (string, []string, int) 
 	default:
 		title, lines := settingsModalContent(snap, info)
 		return title, lines, 0
+	}
+}
+
+// modelModalContent lists the session's selectable models and marks the active
+// one, so the model picker row highlighting has a single owner.
+func (app *App) modelModalContent(snap engine.StateSnapshot) (string, []string, int) {
+	opts := app.visibleModelOptions()
+	if len(opts) == 0 {
+		if app.modal_filter != "" {
+			return "Switch Session Model", []string{
+				fmt.Sprintf("No models match %q.", app.modal_filter),
+			}, 0
+		}
+		return "Switch Session Model", []string{
+			"Loading models... (or use /model <provider/model>)",
+		}, 0
+	}
+	sel := min(app.modal_idx, len(opts)-1)
+	app.modal_idx = sel
+	lines := make([]string, len(opts))
+	for idx, opt := range opts {
+		prefix := "  "
+		if idx == sel {
+			prefix = "› "
+		}
+		active_tag := ""
+		if opt.Provider == snap.Session.Provider && opt.Model == snap.Session.Model {
+			active_tag = " (active)"
+		}
+		lines[idx] = fmt.Sprintf("%s%s/%s%s", prefix, opt.Provider, opt.Model, active_tag)
+	}
+	title := fmt.Sprintf("Switch Session Model (%d available)", len(opts))
+	if app.modal_filter != "" {
+		title = fmt.Sprintf("Switch Session Model filter:%q", app.modal_filter)
+	}
+	return title, lines, sel
+}
+
+// taskModalContent lists the session's todos with a status box per row.
+func (app *App) taskModalContent(snap engine.StateSnapshot) (string, []string, int) {
+	if len(snap.Session.Todos) == 0 {
+		return "Session Tasks", []string{"No tasks in this session yet."}, 0
+	}
+	sel := min(app.modal_idx, len(snap.Session.Todos)-1)
+	app.modal_idx = sel
+	lines := make([]string, len(snap.Session.Todos))
+	for idx, todo := range snap.Session.Todos {
+		prefix := "  "
+		if idx == sel {
+			prefix = "› "
+		}
+		lines[idx] = fmt.Sprintf("%s%s %s", prefix, todoStatusBox(todo.Status), todo.Content)
+	}
+	return "Session Tasks", lines, sel
+}
+
+// todoStatusBox renders a todo's status as a one-glyph checkbox.
+func todoStatusBox(status string) string {
+	switch status {
+	case "done", "completed":
+		return "[✓]"
+	case "in_progress":
+		return "[●]"
+	case "cancelled":
+		return "[–]"
+	default:
+		return "[ ]"
 	}
 }
 

@@ -3,6 +3,7 @@ package tui
 import (
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/alecthomas/chroma/v2"
 	"github.com/alecthomas/chroma/v2/lexers"
@@ -81,7 +82,7 @@ func (renderer *MarkdownRenderer) renderUncached(text string, width int) []strin
 				&renderer.palette.Surface,
 				renderer.palette.Text,
 			)
-			pad := max(0, width-2-len([]rune(code)))
+			pad := max(0, width-2-visibleWidth(code))
 			line := " " + highlighted +
 				fgBgText(renderer.palette.Text, renderer.palette.Surface, strings.Repeat(" ", pad))
 			output = append(output, line)
@@ -169,8 +170,12 @@ func (renderer *MarkdownRenderer) styleInline(line string) string {
 	return builder.String()
 }
 
+// wrapPlain wraps text to width terminal columns, keeping words whole where a
+// word fits on a row of its own and hard-breaking the ones that never fit.
+// Width is measured in columns, not runes, so a row of wide glyphs can't
+// overshoot the budget it was given.
 func wrapPlain(text string, width int) []string {
-	if width <= 0 || len([]rune(text)) <= width {
+	if width <= 0 || visibleWidth(text) <= width {
 		return []string{text}
 	}
 	words := strings.Fields(text)
@@ -178,29 +183,55 @@ func wrapPlain(text string, width int) []string {
 		return []string{""}
 	}
 	var lines []string
-	var current strings.Builder
-	current_len := 0
-
+	current := ""
+	current_cols := 0
 	for _, word := range words {
-		word_len := len([]rune(word))
-		if current_len == 0 {
-			current.WriteString(word)
-			current_len = word_len
-			continue
+		for _, piece := range hardWrapWord(word, width) {
+			piece_cols := visibleWidth(piece)
+			switch {
+			case current == "":
+				current = piece
+				current_cols = piece_cols
+			case current_cols+1+piece_cols <= width:
+				current += " " + piece
+				current_cols += 1 + piece_cols
+			default:
+				lines = append(lines, current)
+				current = piece
+				current_cols = piece_cols
+			}
 		}
-		if current_len+1+word_len <= width {
-			current.WriteByte(' ')
-			current.WriteString(word)
-			current_len += 1 + word_len
-			continue
-		}
-		lines = append(lines, current.String())
-		current.Reset()
-		current.WriteString(word)
-		current_len = word_len
 	}
-	if current.Len() > 0 {
-		lines = append(lines, current.String())
+	if current != "" {
+		lines = append(lines, current)
 	}
 	return lines
+}
+
+// hardWrapWord splits a single whitespace-free word into row-sized pieces at
+// terminal column boundaries. A word that fits is returned unchanged, and a
+// glyph wider than the whole row is still emitted alone so callers progress.
+func hardWrapWord(word string, width int) []string {
+	if width <= 0 || visibleWidth(word) <= width {
+		return []string{word}
+	}
+	var pieces []string
+	start := 0
+	cols := 0
+	for index := 0; index < len(word); {
+		r, size := utf8.DecodeRuneInString(word[index:])
+		step := nextColumns(r, cols)
+		if cols+step > width && index > start {
+			pieces = append(pieces, word[start:index])
+			start = index
+			cols = 0
+			continue
+		}
+		cols += step
+		index += size
+	}
+	if start < len(word) {
+		pieces = append(pieces, word[start:])
+	}
+	return pieces
 }

@@ -691,9 +691,8 @@ func (app *App) renderPopupLines(
 		}
 		label := prefix + item_prefix + item
 		trimmed := truncatePlain(label, chat_inner)
-		pad := max(0, chat_inner-len([]rune(trimmed)))
 		rows[idx] = fitVisible(
-			margin+fgBgText(fg, app.palette.Surface, trimmed+strings.Repeat(" ", pad))+margin,
+			margin+fgBgText(fg, app.palette.Surface, padColumns(trimmed, chat_inner))+margin,
 			chat_width,
 		)
 	}
@@ -869,8 +868,10 @@ func (app *App) renderEntry(entry engine.Entry, inner_width int) []string {
 		if entry.IsError {
 			icon = fgText(app.palette.Failure, "✗")
 		}
-		summary := truncatePlain(entry.Summary, min(inner_width-3, tool_summary_cols_max))
-		header := icon + " " + fgText(app.palette.Muted, summary) + app.renderDiffStats(entry.Diff)
+		stats := app.renderDiffStats(entry.Diff)
+		summary_cols := min(inner_width-3, tool_summary_cols_max) - visibleWidth(stats)
+		summary := truncatePlain(entry.Summary, max(1, summary_cols))
+		header := icon + " " + fgText(app.palette.Muted, summary) + stats
 		out := []string{header}
 		if entry.Diff != "" {
 			diff_lines := app.diffPreviewLines(
@@ -1187,21 +1188,19 @@ func (app *App) renderSurfaceBox(
 	}
 	rows := make([]string, 0, len(wrapped)+1)
 	if label != "" {
-		header := truncatePlain(" "+label+" ", box_width)
-		header_pad := max(0, box_width-len([]rune(header)))
+		header := padColumns(truncatePlain(" "+label+" ", box_width), box_width)
 		rows = append(rows, " "+fgBgText(
 			app.palette.AccentDim,
 			app.palette.Surface,
-			header+strings.Repeat(" ", header_pad),
+			header,
 		)+" ")
 	}
 	for _, line := range wrapped {
-		padded := " " + truncatePlain(line, max(4, box_width-2))
-		pad := max(0, box_width-len([]rune(padded)))
+		padded := padColumns(" "+truncatePlain(line, max(4, box_width-2)), box_width)
 		rows = append(rows, " "+fgBgText(
 			app.palette.Muted,
 			app.palette.Surface,
-			padded+strings.Repeat(" ", pad),
+			padded,
 		)+" ")
 	}
 	return rows
@@ -1342,12 +1341,11 @@ func todoIndicatorText(todos []engine.TodoItem) string {
 // a transient warning instead of competing with the cwd/token readout.
 func (app *App) renderCtrlCWarningBar() string {
 	inner := max(8, app.width-2*chat_margin_cols)
-	text := truncatePlain(app.ctrl_c_warn, inner)
-	pad := max(0, inner-len([]rune(text)))
+	text := padColumns(truncatePlain(app.ctrl_c_warn, inner), inner)
 	row := fgBgText(
 		app.palette.Text,
 		app.palette.Failure,
-		text+strings.Repeat(" ", pad),
+		text,
 	)
 	margin := strings.Repeat(" ", chat_margin_cols)
 	return fitVisible(margin+row+margin, app.width)
@@ -1369,7 +1367,11 @@ func (app *App) statusLeft(snap engine.StateSnapshot) string {
 		snap.Session.Usage.CostUSD,
 	)
 	if usage := snap.Session.Usage; usage.CacheUsageRounds > 0 {
-		stats += fmt.Sprintf(" · cache %s hit / %s miss", formatTokens(usage.CacheReadTokens), formatTokens(usage.CacheMissTokens))
+		stats += fmt.Sprintf(
+			" · cache %s hit / %s miss",
+			formatTokens(usage.CacheReadTokens),
+			formatTokens(usage.CacheMissTokens),
+		)
 	}
 	if cwd == "" {
 		return stats
