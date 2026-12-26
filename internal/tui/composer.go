@@ -212,15 +212,16 @@ func (c *Composer) VisualRows(width int) []composerRow {
 }
 
 // splitChunkRows breaks one hard-line [start, end) into visual rows, preferring
-// to wrap after the last whitespace that fits so words stay whole.
+// to wrap after the last whitespace that fits so words stay whole. Widths are
+// terminal columns, so a wide glyph consumes two columns of its row.
 func splitChunkRows(runes []rune, start int, end int, width int) []composerRow {
 	if start >= end {
 		return []composerRow{{start: start, end: start}}
 	}
 	rows := make([]composerRow, 0, (end-start)/width+1)
 	for pos := start; pos < end; {
-		limit := min(pos+width, end)
-		if limit == end {
+		limit, _ := rowLimit(runes, pos, end, width)
+		if limit >= end {
 			rows = append(rows, composerRow{start: pos, end: end})
 			break
 		}
@@ -229,6 +230,39 @@ func splitChunkRows(runes []rune, start int, end int, width int) []composerRow {
 		pos = break_at
 	}
 	return rows
+}
+
+// rowLimit returns the exclusive rune index where the row starting at start
+// first exceeds width columns, plus the columns the row occupies. A single
+// glyph wider than the whole row is still emitted alone so callers progress.
+func rowLimit(runes []rune, start int, end int, width int) (int, int) {
+	cols := 0
+	idx := start
+	for idx < end {
+		step := nextColumns(runes[idx], cols)
+		if cols+step > width && idx > start {
+			break
+		}
+		cols += step
+		idx++
+	}
+	return idx, cols
+}
+
+// runeIndexAtColumn maps a goal column onto the rune index inside [start, end)
+// reached by advancing that many columns from start.
+func runeIndexAtColumn(runes []rune, start int, end int, goal int) int {
+	cols := 0
+	idx := start
+	for idx < end {
+		step := nextColumns(runes[idx], cols)
+		if cols+step > goal {
+			break
+		}
+		cols += step
+		idx++
+	}
+	return idx
 }
 
 // lastBreakIndex returns the exclusive end of the next row, breaking just past
@@ -243,8 +277,10 @@ func lastBreakIndex(runes []rune, start int, limit int) int {
 	return limit
 }
 
-// VisualCursor returns the 0-based visual row and column of the cursor. At a
-// wrap boundary the cursor belongs to the start of the following row.
+// VisualCursor returns the 0-based visual row and terminal column of the
+// cursor. At a wrap boundary the cursor belongs to the start of the following
+// row. The column is measured in terminal columns, not runes, so a wide glyph
+// does not pull the caret left of the text it follows.
 func (c *Composer) VisualCursor(rows []composerRow) (int, int) {
 	row := len(rows) - 1
 	for idx, candidate := range rows {
@@ -256,40 +292,40 @@ func (c *Composer) VisualCursor(rows []composerRow) (int, int) {
 		}
 		row = idx
 	}
-	return row, c.cursor - rows[row].start
+	target := rows[row]
+	col := 0
+	for idx := target.start; idx < c.cursor; idx++ {
+		col += nextColumns(c.runes[idx], col)
+	}
+	return row, col
 }
 
 // MoveVisualUp moves the cursor one wrapped row up, preserving the column goal.
 // It reports whether a row was available so callers can fall back to history.
 func (c *Composer) MoveVisualUp(width int) bool {
-	rows := c.VisualRows(width)
-	row, col := c.VisualCursor(rows)
-	if row == 0 {
-		return false
-	}
-	goal := col
-	if c.has_goal {
-		goal = c.goal_col
-	}
-	target := rows[row-1]
-	c.cursor = target.start + min(goal, target.end-target.start)
-	c.goal_col = goal
-	c.has_goal = true
-	return true
+	return c.moveVisualRow(width, -1)
 }
 
+// MoveVisualDown mirrors MoveVisualUp for the row below.
 func (c *Composer) MoveVisualDown(width int) bool {
+	return c.moveVisualRow(width, 1)
+}
+
+// moveVisualRow relocates the cursor by delta visual rows at the goal column,
+// converting the column goal back into a rune index in the target row.
+func (c *Composer) moveVisualRow(width int, delta int) bool {
 	rows := c.VisualRows(width)
 	row, col := c.VisualCursor(rows)
-	if row >= len(rows)-1 {
+	target_row := row + delta
+	if target_row < 0 || target_row >= len(rows) {
 		return false
 	}
 	goal := col
 	if c.has_goal {
 		goal = c.goal_col
 	}
-	target := rows[row+1]
-	c.cursor = target.start + min(goal, target.end-target.start)
+	target := rows[target_row]
+	c.cursor = runeIndexAtColumn(c.runes, target.start, target.end, goal)
 	c.goal_col = goal
 	c.has_goal = true
 	return true

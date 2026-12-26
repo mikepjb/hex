@@ -77,6 +77,8 @@ func StripANSI(text string) string {
 
 // ExtractSelection pulls plain text from a 0-based (col, row) drag selection
 // across rendered screen lines, normalizing reversed drags automatically.
+// Mouse columns are terminal columns, so a wide glyph counts as the two
+// columns it occupies rather than the one rune it is.
 func ExtractSelection(
 	plain_lines []string,
 	start_col int,
@@ -100,15 +102,32 @@ func ExtractSelection(
 		col_from := 0
 		col_to := len(runes)
 		if row == start_row {
-			col_from = max(0, min(start_col, len(runes)))
+			col_from = columnRuneIndex(runes, start_col)
 		}
 		if row == end_row {
-			col_to = max(col_from, min(end_col+1, len(runes)))
+			col_to = max(col_from, columnRuneIndex(runes, end_col+1))
 		}
 		segment := strings.TrimRight(string(runes[col_from:col_to]), " ")
 		out = append(out, segment)
 	}
 	return strings.TrimSpace(strings.Join(out, "\n"))
+}
+
+// columnRuneIndex returns the index of the first rune that begins at or after
+// the given terminal column, clamped to the line. A column landing inside a
+// wide glyph selects that whole glyph, so a drag can never split one in half.
+func columnRuneIndex(runes []rune, column int) int {
+	cols := 0
+	idx := 0
+	for idx < len(runes) {
+		step := nextColumns(runes[idx], cols)
+		if cols+step > column {
+			break
+		}
+		cols += step
+		idx++
+	}
+	return idx
 }
 
 func ExtractLastCodeBlock(markdown string) (string, bool) {
