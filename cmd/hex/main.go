@@ -453,17 +453,46 @@ func (rt *runtimeBundle) modalInfo() tui.ModalInfo {
 }
 
 // profileOptionsLocked lists configured profiles with the models each allows
-// here; callers hold the cfg_mu read lock.
+// here; callers hold the cfg_mu read lock. Cached provider catalogs are merged
+// in so profile pickers offer every discovered model, not just static entries.
 func (rt *runtimeBundle) profileOptionsLocked() []tui.ProfileOption {
 	summaries := rt.cfg.Catalog(rt.hostname)
 	options := make([]tui.ProfileOption, 0, len(summaries))
 	for _, summary := range summaries {
+		profile_cfg := rt.cfg.Profiles[summary.Name]
+		resolved := config.ResolvedProfile{
+			Name:      summary.Name,
+			Providers: profile_cfg.Providers,
+			Models:    profile_cfg.Models,
+		}
 		models := make([]tui.ModelOption, 0, len(summary.Models))
-		for _, choice := range summary.Models {
+		seen := map[string]bool{}
+		addModel := func(choice config.ModelChoice) {
+			key := choice.Provider + "/" + choice.Model
+			if key == "/" || seen[key] {
+				return
+			}
+			if resolved.AllowChoice(choice, rt.cfg, rt.hostname) != nil {
+				return
+			}
+			seen[key] = true
 			models = append(models, tui.ModelOption{
 				Provider: choice.Provider,
 				Model:    choice.Model,
 			})
+		}
+		for _, choice := range summary.Models {
+			addModel(choice)
+		}
+		if rt.cache != nil {
+			for _, provider_name := range sortedProviderNames(rt.cfg.Providers) {
+				for _, model_id := range rt.cache.Models(provider_name) {
+					addModel(config.ModelChoice{
+						Provider: provider_name,
+						Model:    model_id,
+					})
+				}
+			}
 		}
 		options = append(options, tui.ProfileOption{
 			Name:         summary.Name,
@@ -474,6 +503,12 @@ func (rt *runtimeBundle) profileOptionsLocked() []tui.ProfileOption {
 		})
 	}
 	return options
+}
+
+func (rt *runtimeBundle) profileOptions() []tui.ProfileOption {
+	rt.cfg_mu.RLock()
+	defer rt.cfg_mu.RUnlock()
+	return rt.profileOptionsLocked()
 }
 
 // saveProfileModels writes the wizard's picks to config.yaml and applies the
@@ -541,6 +576,7 @@ func (rt *runtimeBundle) refreshModelsAsync(ctx context.Context, app *tui.App) {
 		go func() {
 			if err := <-done; err == nil {
 				app.UpdateModalModels(rt.allowedModels())
+				app.UpdateModalProfiles(rt.profileOptions())
 			}
 		}()
 	}

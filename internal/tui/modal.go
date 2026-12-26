@@ -66,6 +66,13 @@ func (app *App) UpdateModalModels(models []ModelOption) {
 	app.notifyRedraw()
 }
 
+func (app *App) UpdateModalProfiles(profiles []ProfileOption) {
+	app.modal_mu.Lock()
+	app.modal_info.Profiles = profiles
+	app.modal_mu.Unlock()
+	app.notifyRedraw()
+}
+
 func (app *App) getModalInfo() ModalInfo {
 	app.modal_mu.RLock()
 	defer app.modal_mu.RUnlock()
