@@ -13,7 +13,7 @@ import (
 	"hex/internal/provider"
 )
 
-const subagent_rounds_max uint32 = 32
+const subagent_rounds_max uint32 = 64
 
 type SubagentRequest struct {
 	Label   string             `json:"label"`

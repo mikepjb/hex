@@ -73,3 +73,5 @@ Undone work, live-testing feedback, and future features.
   commands like bash so I can investigate the results if they fail etc
 - Are we even reading AGENTS.md? I almost don't want to but should probably at
   least be configurable (following pyramid)
+- need to be able to submit messages while the LLM is working, some kind of
+  queuing/steering mechanism
