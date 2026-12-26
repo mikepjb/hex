@@ -63,10 +63,27 @@ func TestUnixServerStateAndCommands(t *testing.T) {
 		t.Fatalf("unexpected state snapshot: %+v, err=%v", snap, err)
 	}
 
+	events_resp, err := client.Events(ctx)
+	if err != nil {
+		t.Fatalf("GET /events failed: %v", err)
+	}
+	if !hasEventKind(events_resp.Events, "turn_end") {
+		t.Fatalf("expected turn_end event, got %+v", events_resp.Events)
+	}
+
 	cancel()
 	if err := <-err_ch; err != nil {
 		t.Fatalf("ServeUnix returned error: %v", err)
 	}
+}
+
+func hasEventKind(events []engine.EventRecord, kind string) bool {
+	for _, event := range events {
+		if event.Kind == kind {
+			return true
+		}
+	}
+	return false
 }
 
 func TestValidateLoopbackAddr(t *testing.T) {

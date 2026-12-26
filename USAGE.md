@@ -145,5 +145,10 @@ on the job. You can also ask Hex directly inside chat to create, list, or
 delete scheduled jobs.
 
 Daemon JSON API (Unix socket `<data_dir>/hex.sock` or `--listen` loopback):
-`GET /health`, `GET /state`, `POST /command`, `GET/POST /schedules`,
+`GET /health`, `GET /state`, `GET /events`, `POST /command`, `GET/POST /schedules`,
 `DELETE /schedules/{id}`, `POST /schedules/{id}/run`.
+
+`GET /state` includes the latest `verify.Report` as `last_verify`. `GET /events`
+returns the newest engine events (tool, verify, turn, model, error) oldest-first
+as `{sequence, time, kind, detail}` alongside `last_verify`; the window holds
+the last 256 non-streaming events.

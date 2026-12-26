@@ -128,6 +128,7 @@ type StateSnapshot struct {
 	ActiveModal  string         `json:"active_modal,omitempty"`
 	SidebarOpen  bool           `json:"sidebar_open"`
 	LastError    string         `json:"last_error,omitempty"`
+	LastVerify   *verify.Report `json:"last_verify,omitempty"`
 	Layout       *LayoutFrame   `json:"layout,omitempty"`
 }
 

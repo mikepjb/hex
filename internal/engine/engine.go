@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"hex/internal/provider"
+	"hex/internal/verify"
 )
 
 type ModelSwitcherFunc func(provider_name string, model_name string) (provider.Client, error)
@@ -47,10 +48,13 @@ type Engine struct {
 	active_modal    string
 	sidebar_open    bool
 	last_error      string
+	last_verify     *verify.Report
 	layout          *LayoutFrame
 	cancel_turn     context.CancelFunc
 	subscribers     map[uint64]chan Update
 	next_sub_id     uint64
+	events          eventRing
+	next_event_seq  uint64
 }
 
 func New(options Options) *Engine {
@@ -144,11 +148,13 @@ func (eng *Engine) snapshotLocked() StateSnapshot {
 		ActiveModal:  eng.active_modal,
 		SidebarOpen:  eng.sidebar_open,
 		LastError:    eng.last_error,
+		LastVerify:   cloneVerifyReport(eng.last_verify),
 		Layout:       layout_copy,
 	}
 }
 
 func (eng *Engine) notifyLocked(kind string) {
+	eng.recordEventLocked(kind)
 	if len(eng.subscribers) == 0 {
 		return
 	}
@@ -628,6 +634,14 @@ func (eng *Engine) runPostTurnVerify(ctx context.Context) (string, bool) {
 	eng.mu.RUnlock()
 
 	report, err := eng.verifier(ctx, work_dir)
+	eng.mu.Lock()
+	if err != nil {
+		eng.last_verify = nil
+	} else {
+		eng.last_verify = cloneVerifyReport(&report)
+	}
+	eng.notifyLocked("verify")
+	eng.mu.Unlock()
 	if err != nil {
 		return fmt.Sprintf("Verification failed to run: %v", err), false
 	}
