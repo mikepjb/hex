@@ -518,3 +518,79 @@ func TestProfileWizardFlowAndEscBack(t *testing.T) {
 		t.Fatal("expected confirmation notice after saving profile")
 	}
 }
+
+func TestCtrlCClearsClosesAndWarnsInsteadOfQuitting(t *testing.T) {
+	eng := engine.New(engine.Options{
+		ProviderName: "openai",
+		ModelName:    "luna",
+		WorkDir:      t.TempDir(),
+		ModelSwitcher: func(_ string, _ string) (provider.Client, error) {
+			return &provider.FakeClient{}, nil
+		},
+	})
+	app := NewApp(eng, "#78a9ff")
+	app.SetSize(100, 24)
+	app.SetModalInfo(ModalInfo{
+		Models: []ModelOption{{Provider: "openai", Model: "sol"}},
+	})
+
+	// Draft text: first Ctrl+C clears the composer and never quits.
+	app.composer.InsertString("/models")
+	if action := app.HandleKey(KeyEvent{Name: "ctrl+c"}); action != ActionNone {
+		t.Fatalf("expected ctrl+c to clear the draft, got action %q", action)
+	}
+	if app.composer.Value() != "" || app.ctrl_c_warn != "" {
+		t.Fatalf("expected cleared composer without warning, got %q warn=%q",
+			app.composer.Value(), app.ctrl_c_warn)
+	}
+
+	// Suggestion popup with an empty composer is also dismissed.
+	app.composer.InsertString("/ta")
+	if items, _ := app.activeSuggestions(); len(items) == 0 {
+		t.Fatal("expected slash suggestions for /ta")
+	}
+	app.HandleKey(KeyEvent{Name: "ctrl+c"})
+	if app.composer.Value() != "" || app.ctrl_c_warn != "" {
+		t.Fatalf("expected suggestion dismissal first, got %q warn=%q",
+			app.composer.Value(), app.ctrl_c_warn)
+	}
+
+	// Modal: Ctrl+C closes it instead of quitting.
+	app.HandleKey(KeyEvent{Name: "alt+m"})
+	if eng.Snapshot().ActiveModal != ModalModels {
+		t.Fatalf("expected models modal, got %q", eng.Snapshot().ActiveModal)
+	}
+	if action := app.HandleKey(KeyEvent{Name: "ctrl+c"}); action != ActionNone {
+		t.Fatalf("expected ctrl+c to close the modal, got action %q", action)
+	}
+	if eng.Snapshot().ActiveModal != "" {
+		t.Fatalf("expected modal closed, got %q", eng.Snapshot().ActiveModal)
+	}
+
+	// Nothing left to unwind: warn on the status bar and keep the app alive.
+	if action := app.HandleKey(KeyEvent{Name: "ctrl+c"}); action != ActionNone {
+		t.Fatalf("expected ctrl+c to warn instead of quitting, got action %q", action)
+	}
+	if app.ctrl_c_warn == "" {
+		t.Fatal("expected a quit hint after ctrl+c with nothing to clear")
+	}
+	screen, _ := app.RenderFrame()
+	if !strings.Contains(screen, "Ctrl+Q to quit") {
+		t.Fatalf("expected warning overlay in status bar, screen=%q", screen)
+	}
+	last_row := strings.Split(screen, "\r\n")[23]
+	if !strings.Contains(last_row, "Ctrl+Q to quit") {
+		t.Fatalf("expected warning on status bar row, got %q", last_row)
+	}
+
+	// Any subsequent key clears the hint.
+	app.HandleKey(KeyEvent{Name: "ctrl+l"})
+	if app.ctrl_c_warn != "" {
+		t.Fatalf("expected hint cleared by next key, got %q", app.ctrl_c_warn)
+	}
+
+	// Ctrl+Q is the quit binding.
+	if action := app.HandleKey(KeyEvent{Name: "ctrl+q"}); action != ActionQuit {
+		t.Fatalf("expected ctrl+q to quit, got %q", action)
+	}
+}

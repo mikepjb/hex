@@ -80,7 +80,14 @@ type App struct {
 	redraw_ch         chan struct{}
 	subagent_expanded map[string]bool
 	subagent_spans    []subagentRowSpan
+	// ctrl_c_warn overlays the status bar after a Ctrl+C that had nothing to
+	// clear, and clears itself on the next key press.
+	ctrl_c_warn string
 }
+
+// ctrl_c_quit_warning is shown when Ctrl+C has no draft, modal, or turn left
+// to unwind, so the user learns the real quit binding instead of guessing.
+const ctrl_c_quit_warning = "! Ctrl+C has nothing to clear - press Ctrl+Q to quit"
 
 type subagentRowSpan struct {
 	Key      string
@@ -215,11 +222,16 @@ func (app *App) HandleKey(key KeyEvent) KeyAction {
 	case "focus_out":
 		app.focused = false
 		return ActionNone
-	case "ctrl+c", "ctrl+q":
+	case "ctrl+q":
 		return ActionQuit
+	case "ctrl+c":
+		return app.handleInterrupt()
 	case "ctrl+z":
 		return ActionSuspend
 	}
+	// Pressing any key means the user is back at the keyboard, so retire the
+	// Ctrl+C hint before the key is dispatched.
+	app.ctrl_c_warn = ""
 	if active := app.engine.Snapshot().ActiveModal; active != "" {
 		app.handleModalKey(active, key)
 		return ActionNone
@@ -227,6 +239,39 @@ func (app *App) HandleKey(key KeyEvent) KeyAction {
 	return app.handleComposerKey(key)
 }
 
+// handleInterrupt implements Ctrl+C as an unwind: it dismisses the innermost
+// thing the user can see, and only falls back to a quit hint when there is
+// nothing left to dismiss.
+func (app *App) handleInterrupt() KeyAction {
+	snap := app.engine.Snapshot()
+	if snap.ActiveModal != "" {
+		if snap.ActiveModal == ModalProfiles && app.profileWizardBack() {
+			app.ctrl_c_warn = ""
+			return ActionNone
+		}
+		app.closeModal()
+		app.ctrl_c_warn = ""
+		return ActionNone
+	}
+	if snap.Streaming {
+		app.notice = ""
+		app.engine.Cancel()
+		app.ctrl_c_warn = ""
+		return ActionCancel
+	}
+	if items, _ := app.activeSuggestions(); app.composer.Value() != "" || len(items) > 0 {
+		app.composer.Reset()
+		app.picker_idx = 0
+		app.notice = ""
+		app.ctrl_c_warn = ""
+		return ActionNone
+	}
+	app.ctrl_c_warn = ctrl_c_quit_warning
+	app.notice = ""
+	return ActionNone
+}
+
+// handleComposerKey dispatches printable keys into the composer.
 func (app *App) handleComposerKey(key KeyEvent) KeyAction {
 	if action, handled := app.handleComposerNamedKey(key.Name); handled {
 		return action
@@ -1161,6 +1206,9 @@ func (app *App) renderComposerLines(geom frameGeometry) []string {
 }
 
 func (app *App) renderStatusBar(snap engine.StateSnapshot) string {
+	if app.ctrl_c_warn != "" {
+		return app.renderCtrlCWarningBar()
+	}
 	inner := max(8, app.width-2*chat_margin_cols)
 	left := app.statusLeft(snap)
 	right := fmt.Sprintf("(%s) %s", snap.Session.Provider, snap.Session.Model)
@@ -1181,6 +1229,21 @@ func (app *App) renderStatusBar(snap engine.StateSnapshot) string {
 		strings.Repeat(" ", gap) +
 		fgText(app.palette.Accent, right)
 	return fitVisible(margin+bar+margin, app.width)
+}
+
+// renderCtrlCWarningBar takes over the status bar row so the quit hint reads as
+// a transient warning instead of competing with the cwd/token readout.
+func (app *App) renderCtrlCWarningBar() string {
+	inner := max(8, app.width-2*chat_margin_cols)
+	text := truncatePlain(app.ctrl_c_warn, inner)
+	pad := max(0, inner-len([]rune(text)))
+	row := fgBgText(
+		app.palette.Text,
+		app.palette.Failure,
+		text+strings.Repeat(" ", pad),
+	)
+	margin := strings.Repeat(" ", chat_margin_cols)
+	return fitVisible(margin+row+margin, app.width)
 }
 
 func (app *App) statusLeft(snap engine.StateSnapshot) string {

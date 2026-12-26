@@ -299,7 +299,8 @@ func helpModalContent() (string, []string) {
 		"Mouse drag        Highlight & copy plain text",
 		"Esc               Cancel active turn / close modal",
 		"Ctrl+Z            Suspend to shell",
-		"Ctrl+C / Ctrl+Q   Quit",
+		"Ctrl+C            Clear input / close modal / cancel turn",
+		"Ctrl+Q            Quit",
 		"",
 		"Slash: /models /profiles /settings /tasks /skill /copy /new /sessions /load",
 	}
