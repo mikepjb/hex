@@ -74,17 +74,18 @@ type TodoItem struct {
 }
 
 type Session struct {
-	ID        string       `json:"id"`
-	Title     string       `json:"title"`
-	Profile   string       `json:"profile,omitempty"`
-	Provider  string       `json:"provider"`
-	Model     string       `json:"model"`
-	WorkDir   string       `json:"work_dir"`
-	CreatedAt time.Time    `json:"created_at"`
-	UpdatedAt time.Time    `json:"updated_at"`
-	Entries   []Entry      `json:"entries"`
-	Todos     []TodoItem   `json:"todos,omitempty"`
-	Usage     SessionUsage `json:"usage"`
+	ID          string       `json:"id"`
+	Title       string       `json:"title"`
+	Profile     string       `json:"profile,omitempty"`
+	Provider    string       `json:"provider"`
+	Model       string       `json:"model"`
+	WorkDir     string       `json:"work_dir"`
+	CreatedAt   time.Time    `json:"created_at"`
+	UpdatedAt   time.Time    `json:"updated_at"`
+	Entries     []Entry      `json:"entries"`
+	ReplayStart uint64       `json:"replay_start,omitempty"`
+	Todos       []TodoItem   `json:"todos,omitempty"`
+	Usage       SessionUsage `json:"usage"`
 }
 
 type SessionMeta struct {

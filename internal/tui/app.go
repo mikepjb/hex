@@ -1324,6 +1324,11 @@ func (app *App) renderStatusBar(snap engine.StateSnapshot) string {
 			end_col:   chat_margin_cols + indicator_cols - 1,
 		}
 	}
+	const compaction_warning = "Context compacted"
+	if snap.Session.ReplayStart > 0 && left_cols > visibleWidth(compaction_warning)+2 {
+		prefix += fgText(app.palette.Accent, compaction_warning) + "  "
+		left_cols -= visibleWidth(compaction_warning) + 2
+	}
 	if badge := handoffBadgeText(snap.LastVerify); badge != "" &&
 		left_cols > visibleWidth(badge)+3 {
 		prefix += fgText(app.palette.Success, badge) + "  "

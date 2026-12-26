@@ -613,12 +613,12 @@ func (eng *Engine) streamOneRound(ctx context.Context) (provider.Result, error) 
 		specs = eng.tools.Specs()
 	}
 
-	eng.mu.RLock()
+	eng.mu.Lock()
 	req := provider.Request{
 		SessionID:    eng.session.ID,
 		Model:        eng.session.Model,
 		SystemPrompt: eng.system_prompt,
-		Messages:     buildProviderMessages(eng.session.Entries),
+		Messages:     buildProviderMessages(eng.replayEntriesLocked()),
 		Tools:        specs,
 	}
 	// One measure for both the guard and the status bar: the prompt-side cost
@@ -626,7 +626,11 @@ func (eng *Engine) streamOneRound(ctx context.Context) (provider.Result, error) 
 	// since it is never replayed), anchored on the provider's own count when it
 	// reported one.
 	tokens := eng.contextTokensLocked(req)
-	eng.mu.RUnlock()
+	if tokens >= eng.context_max && eng.compactContextLocked(&req) {
+		tokens = eng.session.Usage.ContextTokens
+		eng.notifyLocked("context_compacted")
+	}
+	eng.mu.Unlock()
 
 	if tokens >= eng.context_max {
 		return provider.Result{}, fmt.Errorf(
@@ -866,24 +870,23 @@ func (eng *Engine) recordUsageLocked(usage provider.Usage) {
 	eng.session.Usage.CostUSD += usage.CostUSD
 	eng.session.Usage.ContextTokens = eng.contextTokensLocked(provider.Request{
 		SystemPrompt: eng.system_prompt,
-		Messages:     buildProviderMessages(eng.session.Entries),
+		Messages:     buildProviderMessages(eng.replayEntriesLocked()),
 	})
 }
 
 // contextTokensLocked returns the prompt-side tokens the context window
 // currently holds: the anchored provider count plus an estimate of entries
 // appended after the anchor, or a plain estimate of the request when there is
-// no anchor yet. The result is a high-water mark: context is never released
-// (nothing trims or compacts the transcript), so a provider that reports fewer
-// prompt tokens than a previous round — it may omit reasoning tokens, say —
-// must not make the readout go backwards mid-session.
+// no anchor yet. Compaction resets the high-water mark; provider reporting
+// changes alone do not make the readout go backwards.
 func (eng *Engine) contextTokensLocked(req provider.Request) uint64 {
 	usage := eng.session.Usage
 	candidate := provider.EstimateRequestTokens(req)
 	if usage.AnchorTokens > 0 {
 		// The anchor already paid for the system prompt and tool specs, so only
 		// transcript entries appended since that request need estimating.
-		from := min(usage.AnchorEntries, len(eng.session.Entries))
+		start := int(min(eng.session.ReplayStart, uint64(len(eng.session.Entries))))
+		from := min(max(start, usage.AnchorEntries), len(eng.session.Entries))
 		candidate = usage.AnchorTokens +
 			provider.EstimateTotalTokens(buildProviderMessages(eng.session.Entries[from:]))
 	}

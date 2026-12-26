@@ -885,6 +885,20 @@ func TestHandoffEntryAndStatusBadge(t *testing.T) {
 	}
 }
 
+func TestStatusBarWarnsAfterContextCompaction(t *testing.T) {
+	app := NewApp(engine.New(engine.Options{}), "#78a9ff")
+	app.SetSize(80, 28)
+	snap := engine.StateSnapshot{Session: engine.Session{Model: "luna"}}
+	const warning = "Context compacted"
+	if bar := StripANSI(app.renderStatusBar(snap)); strings.Contains(bar, warning) {
+		t.Fatalf("unexpected compaction warning: %q", bar)
+	}
+	snap.Session.ReplayStart = 3
+	if bar := StripANSI(app.renderStatusBar(snap)); !strings.Contains(bar, warning) {
+		t.Fatalf("missing compaction warning: %q", bar)
+	}
+}
+
 // TestStatusBarShowsHandoffBadge: the badge only appears when the engine's
 // last verify report is handoff-only, so it reads as live session state.
 func TestStatusBarShowsHandoffBadge(t *testing.T) {

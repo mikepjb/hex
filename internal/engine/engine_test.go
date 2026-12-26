@@ -25,6 +25,64 @@ func TestSessionContextCeilingStopsBeforeProviderRequest(t *testing.T) {
 	}
 }
 
+func TestContextCompactionKeepsActiveToolRoundAcrossResume(t *testing.T) {
+	store := NewSessionStore(t.TempDir())
+	client := &provider.FakeClient{Turns: []provider.FakeTurn{{}, {}}}
+	options := Options{Client: client, Store: store, ContextTokensMax: 200}
+	eng := New(options)
+	eng.system_prompt = "system"
+	eng.session.Entries = []Entry{
+		{Kind: EntryUser, Content: strings.Repeat("old ", 300)},
+		{Kind: EntryUser, Content: "current prompt"},
+		{Kind: EntryAssistant, ToolCalls: []provider.ToolCall{{ID: "c1", Name: "read"}}},
+		{Kind: EntryTool, ToolCallID: "c1", Content: "tool result"},
+	}
+	eng.session.Usage.AnchorEntries = 3
+	eng.session.Usage.AnchorTokens = 300
+	eng.session.Usage.ContextTokens = 300
+
+	if _, err := eng.streamOneRound(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(eng.session.Entries) != 4 || eng.session.Usage.ContextTokens >= 200 {
+		t.Fatal("expected intact transcript and a reset context count")
+	}
+	eng.persistSession()
+	resumed := New(options)
+	if _, err := resumed.cmdLoadSession(eng.session.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resumed.streamOneRound(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, request := range client.Requests {
+		messages := request.Messages
+		if len(messages) != 3 || messages[0].Content != "current prompt" ||
+			len(messages[1].ToolCalls) != 1 || messages[1].ToolCalls[0].ID != "c1" ||
+			messages[2].ToolCallID != "c1" || messages[2].Content != "tool result" {
+			t.Fatalf("unexpected replay: %+v", messages)
+		}
+	}
+}
+
+func TestContextCompactionRejectsOversizedActiveTurn(t *testing.T) {
+	client := &provider.FakeClient{}
+	eng := New(Options{Client: client, ContextTokensMax: 100})
+	eng.session.Entries = []Entry{
+		{Kind: EntryUser, Content: "old prompt"},
+		{Kind: EntryUser, Content: "current prompt"},
+		{Kind: EntryAssistant, ToolCalls: []provider.ToolCall{{ID: "c1", Name: "read"}}},
+		{Kind: EntryTool, ToolCallID: "c1", Content: strings.Repeat("data", 100)},
+	}
+	_, err := eng.streamOneRound(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "session context limit reached") {
+		t.Fatalf("expected a context limit error, got %v", err)
+	}
+	if len(client.Requests) != 0 || eng.session.ReplayStart != 0 || len(eng.session.Entries) != 4 {
+		t.Fatal("failed compaction must not send a partial turn or change the transcript")
+	}
+}
+
 func TestSessionCacheUsageAndRequestAffinity(t *testing.T) {
 	read, miss := uint64(0), uint64(5)
 	turns := []provider.FakeTurn{{}, {}}
