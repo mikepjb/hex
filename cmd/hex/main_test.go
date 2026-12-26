@@ -69,3 +69,32 @@ func TestProfileOptionsLockedMergesCachedModels(t *testing.T) {
 		t.Fatalf("work profile should keep explicit model allowlist, got %+v", work.Models)
 	}
 }
+
+func TestResolveListenAddrPrefersFlagAndRejectsNonLoopback(t *testing.T) {
+	cases := []struct {
+		flag_listen string
+		cfg_listen  string
+		want        string
+	}{
+		{flag_listen: "", cfg_listen: "", want: ""},
+		{flag_listen: "", cfg_listen: "127.0.0.1:7788", want: "127.0.0.1:7788"},
+		{flag_listen: "localhost:9000", cfg_listen: "127.0.0.1:7788", want: "localhost:9000"},
+		{flag_listen: "127.0.0.1:1", cfg_listen: "", want: "127.0.0.1:1"},
+	}
+	for _, tc := range cases {
+		got, err := resolveListenAddr(tc.flag_listen, tc.cfg_listen)
+		if err != nil || got != tc.want {
+			t.Fatalf("resolveListenAddr(%q, %q) = %q, %v; want %q",
+				tc.flag_listen, tc.cfg_listen, got, err, tc.want)
+		}
+	}
+
+	for _, bad := range []string{"0.0.0.0:7788", ":7788", "[::]:7788", "192.168.1.5:7788"} {
+		if _, err := resolveListenAddr(bad, ""); err == nil {
+			t.Fatalf("expected flag %q to be rejected", bad)
+		}
+		if _, err := resolveListenAddr("", bad); err == nil {
+			t.Fatalf("expected config listen %q to be rejected", bad)
+		}
+	}
+}

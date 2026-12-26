@@ -19,6 +19,34 @@ func TestLoadMissingReturnsDefaults(t *testing.T) {
 	if cfg.ToolRoundsMax != tool_rounds_default {
 		t.Fatalf("unexpected tool_rounds_max: %d", cfg.ToolRoundsMax)
 	}
+	if cfg.Server.Listen != "" {
+		t.Fatalf("expected empty default server.listen, got %q", cfg.Server.Listen)
+	}
+}
+
+func TestLoadServerListenMustBeLoopback(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	base := "providers:\n  llamacpp:\n    base_url: http://127.0.0.1:7777/v1\n"
+	write := func(listen string) {
+		t.Helper()
+		body := base + "server:\n  listen: \"" + listen + "\"\n"
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write("127.0.0.1:7788")
+	cfg, err := Load(path)
+	if err != nil || cfg.Server.Listen != "127.0.0.1:7788" {
+		t.Fatalf("expected loopback listen to load, got %+v, err=%v", cfg.Server, err)
+	}
+
+	for _, bad := range []string{"0.0.0.0:7788", ":7788", "192.168.1.5:7788", "not-an-addr"} {
+		write(bad)
+		if _, err := Load(path); err == nil {
+			t.Fatalf("expected server.listen %q to be rejected", bad)
+		}
+	}
 }
 
 func TestLoadHostAllowlistAndModelPrecedence(t *testing.T) {

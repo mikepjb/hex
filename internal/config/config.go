@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -98,7 +99,36 @@ type Config struct {
 	ContextTokensMax uint32              `yaml:"context_tokens_max,omitempty"`
 	SystemPrompt     string              `yaml:"system_prompt,omitempty"`
 	AccentColor      string              `yaml:"accent_color,omitempty"`
+	Server           Server              `yaml:"server,omitempty"`
 	Providers        map[string]Provider `yaml:"providers"`
+}
+
+// Server holds daemon HTTP API settings. Listen is empty by default so the
+// daemon only serves the Unix socket; when set it must be a loopback address,
+// never a broadcast/wildcard bind.
+type Server struct {
+	Listen string `yaml:"listen,omitempty"`
+}
+
+// ValidateLoopbackAddr rejects listen addresses that would expose the daemon
+// API beyond the local machine (e.g. 0.0.0.0, ::, a LAN hostname).
+func ValidateLoopbackAddr(addr string) error {
+	trimmed := strings.TrimSpace(addr)
+	if trimmed == "" {
+		return nil
+	}
+	host, _, err := net.SplitHostPort(trimmed)
+	if err != nil {
+		return fmt.Errorf("config: server.listen %q is not a host:port address", trimmed)
+	}
+	if host == "localhost" {
+		return nil
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return fmt.Errorf("config: server.listen must bind to loopback, got %q", host)
+	}
+	return nil
 }
 
 func Defaults() Config {
@@ -230,6 +260,9 @@ func (cfg Config) Validate() error {
 	}
 	if uint32(len(cfg.SystemPrompt)) > system_prompt_bytes_max {
 		return fmt.Errorf("config: system_prompt exceeds %d bytes", system_prompt_bytes_max)
+	}
+	if err := ValidateLoopbackAddr(cfg.Server.Listen); err != nil {
+		return err
 	}
 	for name, provider := range cfg.Providers {
 		if err := validateProvider(name, provider); err != nil {

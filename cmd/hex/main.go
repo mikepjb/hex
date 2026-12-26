@@ -159,10 +159,15 @@ func runServe(args []string) int {
 			fmt.Fprintf(os.Stderr, "hex daemon not running: %v\n", err)
 			return 1
 		}
+		listen_desc := "unix socket only"
+		if health.Listen != "" {
+			listen_desc = health.Listen + " (loopback)"
+		}
 		fmt.Printf(
-			"hex daemon running (pid=%d profile=%s)\n",
+			"hex daemon running (pid=%d profile=%s listen=%s)\n",
 			health.PID,
 			health.DefaultProfile,
+			listen_desc,
 		)
 		return 0
 	}
@@ -200,11 +205,19 @@ func launchDaemon(data_dir string, listen string, profile string) int {
 }
 
 func runServeForeground(data_dir string, listen string, profile string) int {
-	eng, auth_store, _, err := buildRuntime(data_dir, profile)
+	work_dir, _ := os.Getwd()
+	rt, err := buildRuntimeFull(data_dir, profile, work_dir, nil)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "hex serve: %v\n", err)
 		return 1
 	}
+	listen_addr, err := resolveListenAddr(listen, rt.cfg.Server.Listen)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "hex serve: %v\n", err)
+		return 1
+	}
+	eng := rt.engine
+	auth_store := rt.auth_store
 	if err := server.WritePIDFile(data_dir, os.Getpid()); err != nil {
 		fmt.Fprintf(os.Stderr, "hex serve: write pid: %v\n", err)
 		return 1
@@ -215,6 +228,7 @@ func runServeForeground(data_dir string, listen string, profile string) int {
 	defer stop()
 
 	srv := server.New(eng)
+	srv.SetListenAddr(listen_addr)
 	if sched_store, sched_err := schedule.OpenStore(data_dir); sched_err == nil {
 		default_profile := eng.Snapshot().Session.Profile
 		sched := schedule.NewScheduler(
@@ -225,9 +239,9 @@ func runServeForeground(data_dir string, listen string, profile string) int {
 		srv.SetScheduler(sched_store, sched)
 		go sched.Start(ctx)
 	}
-	if listen != "" {
+	if listen_addr != "" {
 		go func() {
-			if tcp_err := srv.ServeTCP(ctx, listen); tcp_err != nil {
+			if tcp_err := srv.ServeTCP(ctx, listen_addr); tcp_err != nil {
 				fmt.Fprintf(os.Stderr, "hex serve tcp: %v\n", tcp_err)
 			}
 		}()
@@ -239,12 +253,21 @@ func runServeForeground(data_dir string, listen string, profile string) int {
 	return 0
 }
 
-func buildRuntime(
-	data_dir string,
-	profile_name string,
-) (*engine.Engine, *auth.Store, string, error) {
-	work_dir, _ := os.Getwd()
-	return buildRuntimeWithAuth(data_dir, profile_name, work_dir, nil)
+// resolveListenAddr prefers an explicit --listen flag over the YAML
+// server.listen setting, and rejects any non-loopback address before the
+// daemon starts listening.
+func resolveListenAddr(flag_listen string, cfg_listen string) (string, error) {
+	if addr := strings.TrimSpace(flag_listen); addr != "" {
+		if err := config.ValidateLoopbackAddr(addr); err != nil {
+			return "", fmt.Errorf("--listen: %w", err)
+		}
+		return addr, nil
+	}
+	addr := strings.TrimSpace(cfg_listen)
+	if err := config.ValidateLoopbackAddr(addr); err != nil {
+		return "", err
+	}
+	return addr, nil
 }
 
 type runtimeBundle struct {

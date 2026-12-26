@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"hex/internal/config"
 	"hex/internal/engine"
 	"hex/internal/schedule"
 	"hex/internal/verify"
@@ -32,6 +33,7 @@ type HealthResponse struct {
 	OK             bool   `json:"ok"`
 	PID            int    `json:"pid"`
 	DefaultProfile string `json:"default_profile,omitempty"`
+	Listen         string `json:"listen,omitempty"`
 }
 
 type Server struct {
@@ -39,6 +41,7 @@ type Server struct {
 	schedules       *schedule.Store
 	scheduler       *schedule.Scheduler
 	default_profile string
+	listen_addr     string
 	mux             *http.ServeMux
 }
 
@@ -62,6 +65,12 @@ func New(eng *engine.Engine) *Server {
 func (srv *Server) SetScheduler(store *schedule.Store, sched *schedule.Scheduler) {
 	srv.schedules = store
 	srv.scheduler = sched
+}
+
+// SetListenAddr records the loopback HTTP address the daemon serves, so
+// /health can report what is actually bound.
+func (srv *Server) SetListenAddr(addr string) {
+	srv.listen_addr = addr
 }
 
 func (srv *Server) Handler() http.Handler {
@@ -134,6 +143,7 @@ func (srv *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 		OK:             true,
 		PID:            os.Getpid(),
 		DefaultProfile: srv.default_profile,
+		Listen:         srv.listen_addr,
 	})
 }
 
@@ -229,16 +239,8 @@ func (srv *Server) handleScheduleRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func validateLoopbackAddr(addr string) error {
-	host, _, err := net.SplitHostPort(strings.TrimSpace(addr))
-	if err != nil {
-		return fmt.Errorf("invalid listen address %q: %w", addr, err)
-	}
-	if host == "localhost" {
-		return nil
-	}
-	ip := net.ParseIP(host)
-	if ip == nil || !ip.IsLoopback() {
-		return fmt.Errorf("server TCP listener must bind to loopback, got %q", host)
+	if err := config.ValidateLoopbackAddr(addr); err != nil {
+		return errors.New(strings.TrimPrefix(err.Error(), "config: "))
 	}
 	return nil
 }
