@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -180,6 +182,10 @@ func validateProfile(name string, profile Profile, providers map[string]Provider
 
 // Save validates and atomically writes the config, so a profile edit can never
 // leave an unloadable config.yaml behind.
+//
+// A symlinked config (e.g. a dotfiles checkout) is resolved first: the atomic
+// rename then replaces the file the link points at, keeping the link intact
+// instead of swapping it for a regular file.
 func Save(path string, cfg Config) error {
 	if err := cfg.Validate(); err != nil {
 		return err
@@ -188,7 +194,34 @@ func Save(path string, cfg Config) error {
 	if err != nil {
 		return fmt.Errorf("marshal config: %w", err)
 	}
-	return writeFileAtomic(path, data, config_file_mode)
+	return writeFileAtomic(resolveSaveTarget(path), data, config_file_mode)
+}
+
+// resolveSaveTarget returns the path an atomic write should replace. When path
+// is a symlink to an existing file, that file is returned so rename(2) does not
+// clobber the link. Dangling links are followed by hand so the target gets
+// created behind the link.
+func resolveSaveTarget(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	target := path
+	// Bounded so a symlink loop cannot spin: unresolved links only.
+	for range 8 {
+		info, err := os.Lstat(target)
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			return target
+		}
+		link, err := os.Readlink(target)
+		if err != nil {
+			return target
+		}
+		if !filepath.IsAbs(link) {
+			link = filepath.Join(filepath.Dir(target), link)
+		}
+		target = filepath.Clean(link)
+	}
+	return target
 }
 
 // WithProfileModels returns a copy of the config with one profile's
