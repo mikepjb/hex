@@ -82,7 +82,7 @@ Chat Keybindings:
   PgUp / PgDn       Scroll chat (mouse wheel & drag-to-copy supported)
   Esc               Cancel active turn or close modal
   Ctrl+Z            Suspend to shell (fg to resume)
-  Ctrl+C / Ctrl+Q   Quit
+  Ctrl+Q            Quit
 
 Slash Commands:
   /models  /settings  /tasks  /help  /skill <name>  /copy  /new  /sessions  /load <id>

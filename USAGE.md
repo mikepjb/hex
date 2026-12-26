@@ -94,7 +94,8 @@ hex auth status          # show provider auth & endpoint status
 | Mouse drag + release | Highlight & copy plain text to clipboard |
 | `Esc` | Cancel active turn / close modal |
 | `Ctrl+Z` | Suspend to shell (`fg` to return) |
-| `Ctrl+C` / `Ctrl+Q` | Quit |
+| `Ctrl+C` | Clear input / dismiss suggestions / close modal / cancel active turn |
+| `Ctrl+Q` | Quit (Ctrl+C with nothing to clear shows a hint) |
 
 | Slash Command | Effect |
 | --- | --- |
