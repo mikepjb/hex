@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -184,10 +185,18 @@ func updateTermSize(fd int, app *App) {
 }
 
 func suspendTerminal(fd int, old_state *term.State) {
+	sigcont := make(chan os.Signal, 1)
+	signal.Notify(sigcont, syscall.SIGCONT)
+	defer signal.Stop(sigcont)
+
 	_, _ = os.Stdout.WriteString(ansi_exit_alt_screen)
 	_ = term.Restore(fd, old_state)
-	_ = syscall.Kill(syscall.Getpid(), syscall.SIGTSTP)
-	// Execution resumes here after the shell sends SIGCONT.
+	// Signal the process group so the shell stops the job; wait for SIGCONT
+	// before re-entering raw mode because Go's multithreaded runtime returns
+	// from Kill before the kernel stops all threads.
+	_ = syscall.Kill(0, syscall.SIGTSTP)
+	<-sigcont
+
 	_, _ = term.MakeRaw(fd)
 	_, _ = os.Stdout.WriteString(ansi_enter_alt_screen)
 }
@@ -197,7 +206,13 @@ func readKeyLoop(file *os.File, out chan<- KeyEvent) {
 	buf := make([]byte, 32)
 	for {
 		n, err := file.Read(buf)
-		if err != nil || n == 0 {
+		if err != nil {
+			if errors.Is(err, syscall.EINTR) {
+				continue
+			}
+			return
+		}
+		if n == 0 {
 			return
 		}
 		for _, ev := range parseInputBytes(buf[:n]) {

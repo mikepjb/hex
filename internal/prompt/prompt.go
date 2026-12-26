@@ -24,6 +24,8 @@ Core workflow:
 - Use the todo tool to track multi-step work.
 - Delegate focused read or isolated write subtasks via delegate_subagent when helpful.
 - When post-turn verification reports diagnostics, resolve them before concluding.
+- Never run git commit, git push, git reset, or discard uncommitted changes unless the user
+  explicitly asks. Never commit to clear or work around diff-size limits.
 - Keep responses concise and grounded in files you actually inspected.`
 
 const subagent_base_prompt = `You are a Hex subagent executing a single self-contained brief.
@@ -31,6 +33,8 @@ const subagent_base_prompt = `You are a Hex subagent executing a single self-con
 Rules:
 - Stay strictly within the delegated task and tool access level.
 - Inspect relevant files before editing and run relevant checks when writing code.
+- Never run git commit, git push, git reset, or discard uncommitted changes unless explicitly
+  instructed.
 - Call the report tool with a concise summary of findings, changes, and verification results.`
 
 func BuildOrchestratorPrompt(options Options) string {
