@@ -16,6 +16,7 @@ import (
 
 	"hex/internal/engine"
 	"hex/internal/schedule"
+	"hex/internal/verify"
 )
 
 const (
@@ -49,6 +50,7 @@ func New(eng *engine.Engine) *Server {
 	}
 	srv.mux.HandleFunc("GET /health", srv.handleHealth)
 	srv.mux.HandleFunc("GET /state", srv.handleState)
+	srv.mux.HandleFunc("GET /events", srv.handleEvents)
 	srv.mux.HandleFunc("POST /command", srv.handleCommand)
 	srv.mux.HandleFunc("GET /schedules", srv.handleScheduleList)
 	srv.mux.HandleFunc("POST /schedules", srv.handleScheduleAdd)
@@ -137,6 +139,20 @@ func (srv *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 
 func (srv *Server) handleState(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, srv.engine.Snapshot())
+}
+
+// handleEvents returns the recorded engine event ring oldest-first, plus the
+// latest verification report so an external harness can inspect a turn without
+// scraping the TUI.
+func (srv *Server) handleEvents(w http.ResponseWriter, _ *http.Request) {
+	events := srv.engine.Events()
+	if events == nil {
+		events = []engine.EventRecord{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"events":      events,
+		"last_verify": srv.engine.LastVerify(),
+	})
 }
 
 func (srv *Server) handleCommand(w http.ResponseWriter, r *http.Request) {
@@ -291,6 +307,18 @@ func (client *Client) State(ctx context.Context) (engine.StateSnapshot, error) {
 	var snap engine.StateSnapshot
 	err := client.doJSON(ctx, http.MethodGet, "/state", nil, &snap)
 	return snap, err
+}
+
+// EventsResponse is the payload of GET /events.
+type EventsResponse struct {
+	Events     []engine.EventRecord `json:"events"`
+	LastVerify *verify.Report       `json:"last_verify"`
+}
+
+func (client *Client) Events(ctx context.Context) (EventsResponse, error) {
+	var resp EventsResponse
+	err := client.doJSON(ctx, http.MethodGet, "/events", nil, &resp)
+	return resp, err
 }
 
 func (client *Client) SendCommand(

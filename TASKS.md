@@ -33,8 +33,13 @@ Undone work, live-testing feedback, and future features.
   jank without vision.
 - [ ] **TUI input & resize commands:** `send_key`, `type_text`, and `resize`
   over `/command` to reproduce rendering bugs deterministically.
-- [ ] **Verification & event ring buffer:** expose latest `verify.Report` and
+- [x] **Verification & event ring buffer:** expose latest `verify.Report` and
   recent engine/provider/tool events on `/state` or `GET /events`.
+  - `StateSnapshot.last_verify` plus `GET /events` returning the last 256
+    non-streaming events (`sequence`, `time`, `kind`, `detail`).
+- [ ] **LLM-triggered verification:** the model can't verify on demand mid-turn
+  (it asked if `hex verify` exists). Expose the verifier as a chat tool, or add
+  a `hex verify` CLI/slash command over the same verifier.
 
 ## 3. Verification Adapters & Extensibility (`PLAN.md` Steps 10 & 12)
 

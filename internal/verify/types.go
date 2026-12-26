@@ -20,18 +20,18 @@ const (
 )
 
 type LineRange struct {
-	Start uint32
-	End   uint32
+	Start uint32 `json:"start"`
+	End   uint32 `json:"end"`
 }
 
 type Diagnostic struct {
-	Path      string
-	LineStart uint32
-	LineEnd   uint32
-	Column    uint32
-	Severity  Severity
-	Rule      string
-	Message   string
+	Path      string   `json:"path"`
+	LineStart uint32   `json:"line_start"`
+	LineEnd   uint32   `json:"line_end"`
+	Column    uint32   `json:"column"`
+	Severity  Severity `json:"severity"`
+	Rule      string   `json:"rule"`
+	Message   string   `json:"message"`
 }
 
 func (diagnostic Diagnostic) Format() string {
@@ -65,8 +65,8 @@ func DefaultOptions(work_dir string) Options {
 }
 
 type Report struct {
-	AddedNonBlankLines uint32
-	Diagnostics        []Diagnostic
+	AddedNonBlankLines uint32       `json:"added_non_blank_lines"`
+	Diagnostics        []Diagnostic `json:"diagnostics"`
 }
 
 func (report Report) HasErrors() bool {
