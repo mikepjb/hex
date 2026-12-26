@@ -105,7 +105,9 @@ func (eng *Engine) eventDetailLocked(kind string) string {
 		if eng.last_verify != nil {
 			detail := fmt.Sprintf("%d diagnostics (%d added lines)",
 				len(eng.last_verify.Diagnostics), eng.last_verify.AddedNonBlankLines)
-			if eng.last_verify.Advisory != "" {
+			if eng.last_verify.HandoffOnly() {
+				detail += ", block over budget: handoff"
+			} else if eng.last_verify.Advisory != "" {
 				detail += ", approaching the block budget"
 			}
 			return detail

@@ -135,7 +135,9 @@ hex auth status          # show provider auth & endpoint status
   work that needs more is split into sequential blocks, each handed back with
   its `verify` count and numbered next steps. At 240 of 300 `verify` adds an
   advisory nudge to hand off, so the agent can stop before the hard limit; the
-  advisory is guidance only and never fails a call. `write` and `edit` also
+  advisory is guidance only and never fails a call. If the budget is the only
+  diagnostic left, the post-turn loop stops retrying and ends the turn with the
+  handoff recorded, since a retry cannot clear it. `write` and `edit` also
   check the file they just mutated and append any rule violations to their own
   output, so mistakes surface on the edit that caused them. Every rule is a hard
   rule: any diagnostic fails the tool call and must be fixed. The same verifier

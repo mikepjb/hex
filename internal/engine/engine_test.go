@@ -149,6 +149,101 @@ func TestEngineToolLoopVerifyFeedbackAndSessionResume(t *testing.T) {
 	}
 }
 
+// TestEngineHandoffOnlyStopsRetrying: an over-budget report with nothing else
+// wrong ends the turn instead of pushing another round, and the handoff is
+// still recorded so the user sees why the turn stopped.
+func TestEngineHandoffOnlyStopsRetrying(t *testing.T) {
+	verify_calls := 0
+	eng := New(Options{
+		ProviderName: "fake",
+		ModelName:    "luna",
+		WorkDir:      t.TempDir(),
+		Client:       newFakeEditTurns(),
+		Tools:        &stubToolExecutor{},
+		Verifier: func(_ context.Context, _ string) (verify.Report, error) {
+			verify_calls++
+			return verify.Report{
+				AddedNonBlankLines: 401,
+				Diagnostics: []verify.Diagnostic{{
+					Path: ".", LineStart: 1, Column: 1,
+					Rule:    verify.RuleDiffAdditionsMax,
+					Message: "added 401 non-blank lines (max 300)",
+				}},
+			}, nil
+		},
+	})
+
+	if err := eng.SendPrompt(context.Background(), "update a.go"); err != nil {
+		t.Fatalf("SendPrompt failed: %v", err)
+	}
+	if verify_calls != 1 {
+		t.Fatalf("expected a single verify run, got %d", verify_calls)
+	}
+
+	handoff := ""
+	for _, entry := range eng.Snapshot().Session.Entries {
+		if entry.Kind == EntryVerify {
+			handoff = entry.Content
+		}
+	}
+	if !strings.Contains(handoff, "hand off the block") {
+		t.Fatalf("expected a handoff verify entry, got %q", handoff)
+	}
+	if !strings.Contains(handoff, verify.RuleDiffAdditionsMax) {
+		t.Fatalf("handoff must still name the budget diagnostic: %q", handoff)
+	}
+}
+
+// TestEngineStillRetriesWhenOtherRulesFail: the budget diagnostic alongside a
+// real defect keeps the normal retry loop, since fixing the defect resolves it.
+// The retry pushes one more model round than the handoff path does.
+func TestEngineStillRetriesWhenOtherRulesFail(t *testing.T) {
+	verify_calls := 0
+	client := newFakeEditTurns()
+	eng := New(Options{
+		ProviderName: "fake",
+		ModelName:    "luna",
+		WorkDir:      t.TempDir(),
+		Client:       client,
+		Tools:        &stubToolExecutor{},
+		Verifier: func(_ context.Context, _ string) (verify.Report, error) {
+			verify_calls++
+			return verify.Report{
+				AddedNonBlankLines: 401,
+				Diagnostics: []verify.Diagnostic{
+					{
+						Path: ".", LineStart: 1, Column: 1,
+						Rule:    verify.RuleDiffAdditionsMax,
+						Message: "added 401 non-blank lines (max 300)",
+					},
+					{
+						Path: "a.go", LineStart: 1, Column: 101,
+						Rule:    "line-length-max",
+						Message: "line is 110 columns (max 100)",
+					},
+				},
+			}, nil
+		},
+	})
+
+	if err := eng.SendPrompt(context.Background(), "update a.go"); err != nil {
+		t.Fatalf("SendPrompt failed: %v", err)
+	}
+	if verify_calls != 1 {
+		t.Fatalf("expected a single verify run, got %d", verify_calls)
+	}
+	if len(client.Requests) != 3 {
+		t.Fatalf("expected the retry to request another round, got %d requests",
+			len(client.Requests))
+	}
+	for _, entry := range eng.Snapshot().Session.Entries {
+		if entry.Kind == EntryVerify &&
+			!strings.Contains(entry.Content, "Verification found issues") {
+			t.Fatalf("expected a normal diagnostics entry, got %q", entry.Content)
+		}
+	}
+}
+
 func TestEngineDispatchCommandsAndLayoutFrame(t *testing.T) {
 	eng := New(Options{ProviderName: "fake", ModelName: "luna"})
 

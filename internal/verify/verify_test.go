@@ -243,6 +243,53 @@ func TestFormatTextShowsAdvisoryBeforeDiagnostics(t *testing.T) {
 	}
 }
 
+func TestHandoffOnlyReport(t *testing.T) {
+	over_budget := Diagnostic{Path: ".", LineStart: 1, Column: 1, Rule: RuleDiffAdditionsMax}
+	other := Diagnostic{Path: "a.go", LineStart: 2, Column: 1, Rule: "line-length-max"}
+
+	if !(Report{Diagnostics: []Diagnostic{over_budget}}).HandoffOnly() {
+		t.Fatal("budget diagnostic alone is a handoff")
+	}
+	if (Report{Diagnostics: []Diagnostic{over_budget, other}}).HandoffOnly() {
+		t.Fatal("another diagnostic must still be fixed, not handed off")
+	}
+	if (Report{Diagnostics: []Diagnostic{other}}).HandoffOnly() {
+		t.Fatal("a non-budget diagnostic is never a handoff")
+	}
+	if (Report{}).HandoffOnly() {
+		t.Fatal("a clean report is not a handoff")
+	}
+}
+
+func TestFormatTextAnnouncesHandoff(t *testing.T) {
+	report := Report{
+		AddedNonBlankLines: 401,
+		Diagnostics: []Diagnostic{{
+			Path: ".", LineStart: 1, Column: 1,
+			Rule:    RuleDiffAdditionsMax,
+			Message: "added 401 non-blank lines (max 300)",
+		}},
+	}
+	text := report.FormatText()
+	if !strings.Contains(text, "block over budget; hand off with next steps") {
+		t.Fatalf("expected handoff line in report text, got:\n%s", text)
+	}
+	if !report.HasDiagnostics() || !report.HandoffOnly() {
+		t.Fatal("handoff is still a hard diagnostic")
+	}
+	more := Report{
+		AddedNonBlankLines: 401,
+		Diagnostics: []Diagnostic{
+			{Path: ".", LineStart: 1, Column: 1, Rule: RuleDiffAdditionsMax},
+			{Path: "a.go", LineStart: 1, Column: 101, Rule: "line-length-max"},
+		},
+	}
+	if strings.Contains(more.FormatText(), "hand off") {
+		t.Fatalf("handoff must not be announced while other rules still fail:\n%s",
+			more.FormatText())
+	}
+}
+
 func runGit(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	cmd := exec.Command("git", args...)

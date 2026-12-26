@@ -34,7 +34,7 @@ func Verify(ctx context.Context, options Options) (Report, error) {
 			LineStart: 1,
 			LineEnd:   1,
 			Column:    1,
-			Rule:      "diff-additions-max",
+			Rule:      RuleDiffAdditionsMax,
 			Message: fmt.Sprintf(
 				"added %d non-blank lines (max %d); split into reviewable blocks",
 				diff_result.AddedNonBlankLines,

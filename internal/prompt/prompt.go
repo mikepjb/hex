@@ -51,6 +51,9 @@ does one block.
   the next steps, and never revert or delete working code to clear it.
 - verify is your odometer: run it as you go instead of waiting for the post-turn
   pass, and use the count it reports to decide when the block is done.
+- A message folded into the turn while the block is over budget is still a
+  handoff: answer it, then report the count and next steps instead of stacking a
+  second block onto an uncommitted one.
 
 ## Planning with the todo tool
 

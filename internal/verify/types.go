@@ -6,6 +6,10 @@ import (
 )
 
 const (
+	// RuleDiffAdditionsMax is the added-line budget rule. The engine treats it
+	// specially: alone it means "hand off", not "keep trying".
+	RuleDiffAdditionsMax string = "diff-additions-max"
+
 	addition_count_default uint32 = 300
 	// advisory_band_divisor puts the "approaching the block budget" nudge in
 	// the last 1/5 of the added-line budget (240 of 300).
@@ -85,6 +89,9 @@ func (report Report) FormatText() string {
 		return builder.String()
 	}
 	fmt.Fprintf(&builder, "verify: %d diagnostics\n", len(report.Diagnostics))
+	if report.HandoffOnly() {
+		builder.WriteString("verify: block over budget; hand off with next steps\n")
+	}
 	builder.WriteString(FormatDiagnostics(report.Diagnostics))
 	return builder.String()
 }
@@ -105,4 +112,20 @@ func FormatDiagnostics(diagnostics []Diagnostic) string {
 // rules, that is the signal to feed diagnostics back and retry.
 func (report Report) HasDiagnostics() bool {
 	return len(report.Diagnostics) > 0
+}
+
+// HandoffOnly reports whether the added-line budget is the only violation left.
+// That diagnostic is a workflow boundary rather than a defect: the block is
+// done and the agent must hand it back, so retrying cannot resolve it and only
+// invites the agent to cram or revert.
+func (report Report) HandoffOnly() bool {
+	if len(report.Diagnostics) == 0 {
+		return false
+	}
+	for _, diagnostic := range report.Diagnostics {
+		if diagnostic.Rule != RuleDiffAdditionsMax {
+			return false
+		}
+	}
+	return true
 }

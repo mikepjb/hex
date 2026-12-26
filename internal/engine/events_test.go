@@ -98,6 +98,34 @@ func eventDetailFor(events []EventRecord, kind string) string {
 	return ""
 }
 
+// TestVerifyEventDetailAnnouncesHandoff: the event ring is the no-vision debug
+// surface, so an over-budget block must read as a handoff there too.
+func TestVerifyEventDetailAnnouncesHandoff(t *testing.T) {
+	eng := New(Options{ProviderName: "fake", ModelName: "luna"})
+	eng.mu.Lock()
+	eng.last_verify = &verify.Report{
+		AddedNonBlankLines: 401,
+		Diagnostics: []verify.Diagnostic{{
+			Path: ".", Rule: verify.RuleDiffAdditionsMax,
+			Message: "added 401 non-blank lines (max 300)",
+		}},
+	}
+	eng.mu.Unlock()
+	if detail := eng.eventDetailLocked("verify"); !strings.Contains(detail, "handoff") {
+		t.Fatalf("expected handoff detail, got %q", detail)
+	}
+
+	eng.mu.Lock()
+	eng.last_verify = &verify.Report{
+		AddedNonBlankLines: 250,
+		Advisory:           "approaching the block budget (250/300)",
+	}
+	eng.mu.Unlock()
+	if detail := eng.eventDetailLocked("verify"); !strings.Contains(detail, "approaching") {
+		t.Fatalf("expected advisory detail, got %q", detail)
+	}
+}
+
 func TestEngineSnapshotVerifyReportIsIsolated(t *testing.T) {
 	eng := New(Options{ProviderName: "fake", ModelName: "luna"})
 	eng.mu.Lock()

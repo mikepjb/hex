@@ -70,7 +70,7 @@ failure to fix, never advice. Enforcement kinds:
 | `consistent-acronym-casing` | Keep acronym casing consistent (`HTTPClient`, `JSONServer`, not `HttpClient`). | `lint` |
 | `top-down-file-order` | Order files top-down with primary entrypoints and types first, followed by methods and helpers. | `review` |
 | `tool-formatted` | Format all source files with the language's standard formatter (`gofmt`, `prettier`, `zig fmt`, etc.). | `fmt` |
-| `line-length-max` | Hard limit all lines to 100 columns. | `lint` |
+| `line-length-max` | Hard limit all lines to 100 columns on code files; prose files (`.md`, `.txt`, `.rst`, `.adoc`) are exempt because markdown tables and links cannot be wrapped. | `lint` |
 | `blank-line-hygiene` | Keep related imports/constants together, separate logical groups/types/functions with a single blank line, and never strip blank lines to game line budgets. | `lint`, `review` |
 | `minimal-dependencies` | Keep external dependencies minimal and justified; prefer standard library solutions first. | `diff-gate`, `review` |
 
@@ -78,7 +78,7 @@ failure to fix, never advice. Enforcement kinds:
 
 | Rule | Description | Enforcement |
 | --- | --- | --- |
-| `diff-additions-max` | A reviewable change block has at most 300 added non-blank lines across all files (tests included; blank lines and vendored/license files excluded; deletions unbounded). Larger work splits into sequential reviewable blocks. | `diff-gate` |
+| `diff-additions-max` | A reviewable change block has at most 300 added non-blank lines across all files (tests included; blank lines and vendored/license files excluded; deletions unbounded). Larger work splits into sequential reviewable blocks: implement the first block that stands on its own, hand back the `verify` count and numbered next steps, then stop. Alone, this diagnostic is a handoff: the turn ends instead of retrying. | `diff-gate` |
 
 ## Implementation notes
 
@@ -100,6 +100,7 @@ failure to fix, never advice. Enforcement kinds:
 - `verify` adds an advisory nudge at 240 of 300 added lines so a handoff can be
   planned before the hard limit. The advisory is guidance only and never fails a
   call; 300 itself stays a hard diagnostic.
-- `line-length-max` exempts prose files (`.md`, `.txt`, `.rst`, `.adoc`):
-  markdown tables and links cannot be wrapped to 100 columns.
+- When the budget is the only remaining diagnostic, the post-turn verify loop
+  stops instead of retrying, records the handoff in the transcript, and ends
+  the turn. Retrying cannot clear it, so a retry only invites cramming.
 - Target languages for later adapters: Go, TypeScript/JavaScript, Java, Zig.

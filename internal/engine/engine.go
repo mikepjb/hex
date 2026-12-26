@@ -594,16 +594,11 @@ func (eng *Engine) runTurnLoop(ctx context.Context) error {
 		if mutated_any && eng.verifier != nil && verify_rounds < verify_rounds_max {
 			feedback, should_retry := eng.runPostTurnVerify(ctx)
 			mutated_any = false
+			if feedback != "" {
+				eng.appendVerifyEntry(feedback)
+			}
 			if should_retry {
 				verify_rounds++
-				eng.mu.Lock()
-				eng.appendEntryLocked(Entry{
-					Kind:      EntryVerify,
-					Content:   feedback,
-					Timestamp: time.Now().UTC(),
-				})
-				eng.notifyLocked("verify_feedback")
-				eng.mu.Unlock()
 				continue
 			}
 		}
@@ -785,6 +780,20 @@ func removeToolActivity(items []ToolActivity, call_id string) []ToolActivity {
 	return items
 }
 
+// appendVerifyEntry records a non-empty verification outcome in the transcript.
+// A retry and a handoff are both visible to the user, so a turn's last verify
+// result is never dropped on the floor.
+func (eng *Engine) appendVerifyEntry(feedback string) {
+	eng.mu.Lock()
+	defer eng.mu.Unlock()
+	eng.appendEntryLocked(Entry{
+		Kind:      EntryVerify,
+		Content:   feedback,
+		Timestamp: time.Now().UTC(),
+	})
+	eng.notifyLocked("verify_feedback")
+}
+
 func (eng *Engine) runPostTurnVerify(ctx context.Context) (string, bool) {
 	eng.mu.RLock()
 	work_dir := eng.session.WorkDir
@@ -806,9 +815,23 @@ func (eng *Engine) runPostTurnVerify(ctx context.Context) (string, bool) {
 		return "", false
 	}
 	var lines []string
-	lines = append(lines, "Verification found issues in your changes:")
+	handoff := report.HandoffOnly()
+	if handoff {
+		// The block is over budget with nothing else wrong: retrying cannot
+		// resolve it, so close the turn with the handoff instead of pushing
+		// another round the agent can only satisfy by cramming or reverting.
+		lines = append(lines, "The reviewable block is over budget and otherwise clean.")
+	} else {
+		lines = append(lines, "Verification found issues in your changes:")
+	}
 	for _, diag := range report.Diagnostics {
 		lines = append(lines, "- "+diag.Format())
+	}
+	if handoff {
+		lines = append(lines, "Stop here: hand off the block with the verify count, "+
+			"the files touched, and numbered next steps. Do not trim, revert, "+
+			"or commit to clear the budget.")
+		return strings.Join(lines, "\n"), false
 	}
 	return strings.Join(lines, "\n"), report.HasDiagnostics()
 }
