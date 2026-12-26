@@ -118,8 +118,12 @@ func entryTexts(eng *Engine, kind EntryKind) []string {
 
 func TestSendPromptQueuesWhileTurnInProgress(t *testing.T) {
 	client := newGatedClient(
-		provider.FakeTurn{Events: []provider.Event{{Kind: provider.EventTextDelta, Text: "first"}}},
-		provider.FakeTurn{Events: []provider.Event{{Kind: provider.EventTextDelta, Text: "second"}}},
+		provider.FakeTurn{Events: []provider.Event{
+			{Kind: provider.EventTextDelta, Text: "first"},
+		}},
+		provider.FakeTurn{Events: []provider.Event{
+			{Kind: provider.EventTextDelta, Text: "second"},
+		}},
 	)
 	eng := New(Options{ProviderName: "fake", ModelName: "luna", Client: client})
 
@@ -227,7 +231,10 @@ func TestCancelAndClearQueueDropQueuedPrompts(t *testing.T) {
 	_ = eng.SendPrompt(context.Background(), "drop me too")
 	eng.Cancel()
 	select {
-	case <-done:
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected cancel to abort the turn with an error")
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("turn did not stop after cancel")
 	}

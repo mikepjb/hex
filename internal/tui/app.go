@@ -727,31 +727,12 @@ func (app *App) renderTranscriptLinesWithMeta(
 	snap engine.StateSnapshot,
 	inner_width int,
 ) ([]string, []string) {
-	var lines []string
-	var keys []string
-	var prev_kind engine.EntryKind
+	lines, keys, prev_kind := app.appendEntryLines(snap.Session.Entries, inner_width)
 	appendLines := func(rendered []string, key string) {
 		lines = append(lines, rendered...)
 		for range rendered {
 			keys = append(keys, key)
 		}
-	}
-	for _, entry := range snap.Session.Entries {
-		rendered := app.renderEntry(entry, inner_width)
-		if len(rendered) == 0 {
-			continue
-		}
-		// Keep consecutive tool entries single-spaced; separate other blocks with 1 blank row.
-		if len(lines) > 0 && (prev_kind != engine.EntryTool || entry.Kind != engine.EntryTool) {
-			lines = append(lines, "")
-			keys = append(keys, "")
-		}
-		key := ""
-		if entry.Kind == engine.EntrySubagent {
-			key = subagentKey(entry.ToolCallID, entry.Summary)
-		}
-		appendLines(rendered, key)
-		prev_kind = entry.Kind
 	}
 	if snap.LiveThinking != "" {
 		if len(lines) > 0 {
@@ -797,6 +778,39 @@ func (app *App) renderTranscriptLinesWithMeta(
 		appendLines([]string{fgText(app.palette.Failure, "error: "+snap.LastError)}, "")
 	}
 	return lines, keys
+}
+
+// appendEntryLines renders transcript entries, keeping consecutive tool entries
+// single-spaced while separating other blocks with one blank row. It returns
+// the kind of the last entry that actually rendered so the sections appended
+// after the transcript keep the same spacing rule.
+func (app *App) appendEntryLines(
+	entries []engine.Entry,
+	inner_width int,
+) ([]string, []string, engine.EntryKind) {
+	var lines []string
+	var keys []string
+	var prev_kind engine.EntryKind
+	for _, entry := range entries {
+		rendered := app.renderEntry(entry, inner_width)
+		if len(rendered) == 0 {
+			continue
+		}
+		if len(lines) > 0 && (prev_kind != engine.EntryTool || entry.Kind != engine.EntryTool) {
+			lines = append(lines, "")
+			keys = append(keys, "")
+		}
+		key := ""
+		if entry.Kind == engine.EntrySubagent {
+			key = subagentKey(entry.ToolCallID, entry.Summary)
+		}
+		lines = append(lines, rendered...)
+		for range rendered {
+			keys = append(keys, key)
+		}
+		prev_kind = entry.Kind
+	}
+	return lines, keys, prev_kind
 }
 
 func (app *App) renderEntry(entry engine.Entry, inner_width int) []string {

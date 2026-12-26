@@ -660,10 +660,7 @@ func TestSubmitWhileStreamingQueuesAndRenders(t *testing.T) {
 	}
 
 	deadline := time.Now().Add(2 * time.Second)
-	for {
-		if len(eng.Snapshot().QueuedPrompts) == 1 {
-			break
-		}
+	for len(eng.Snapshot().QueuedPrompts) != 1 {
 		if time.Now().After(deadline) {
 			t.Fatalf("expected queued prompt in snapshot, got %+v", eng.Snapshot().QueuedPrompts)
 		}
@@ -682,5 +679,33 @@ func TestSubmitWhileStreamingQueuesAndRenders(t *testing.T) {
 	}
 	if snap := eng.Snapshot(); len(snap.QueuedPrompts) != 0 || snap.Streaming {
 		t.Fatalf("expected queue drained and turn finished, got %+v", snap)
+	}
+}
+
+func TestTranscriptSpacingBetweenEntriesAndActiveTools(t *testing.T) {
+	eng := engine.New(engine.Options{ProviderName: "fake", ModelName: "luna"})
+	eng.StartSubagent("s1", "review", "read", "inspect")
+	app := NewApp(eng, "#78a9ff")
+
+	snap := engine.StateSnapshot{
+		Session: engine.Session{
+			Entries: []engine.Entry{
+				{Kind: engine.EntryUser, Content: "inspect"},
+				{Kind: engine.EntryTool, Summary: "read a.go"},
+			},
+		},
+		ActiveTools: []engine.ToolActivity{{
+			ID: "t1", Name: "grep", Summary: "grep needle", Status: engine.ToolRunning,
+		}},
+	}
+	lines, _ := app.renderTranscriptLinesWithMeta(snap, 80)
+	joined := StripANSI(strings.Join(lines, "\n"))
+	// A running tool follows a finished tool entry: both are EntryTool, so no
+	// blank spacer row belongs between them.
+	if strings.Contains(joined, "read a.go\n\n") {
+		t.Fatalf("expected consecutive tool rows single-spaced, got %q", joined)
+	}
+	if !strings.Contains(joined, "grep needle") {
+		t.Fatalf("expected active tool rendered, got %q", joined)
 	}
 }
