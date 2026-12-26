@@ -3,7 +3,7 @@
 Undone work, live-testing feedback, and future features. Completed items land
 as `[x]` in the commit that finishes them and are dropped from this list.
 
-## 1. Self-Verification & LLM Debugging (`PLAN.md` Step 11)
+## 1. Self-Verification & LLM Debugging
 
 - [ ] **TUI <-> server bridge:** expose a control socket from `hex` (or attach
   TUI to `hex serve`) so an LLM can inspect live TUI frames.
@@ -13,7 +13,7 @@ as `[x]` in the commit that finishes them and are dropped from this list.
 - [ ] **TUI input & resize commands:** `send_key`, `type_text`, and `resize`
   over `/command` to reproduce rendering bugs deterministically.
 
-## 2. Verification Adapters & Extensibility (`PLAN.md` Steps 10 & 12)
+## 2. Verification Adapters & Extensibility
 
 - [ ] **Tier 1/2 language verification adapters:** Go (`gofmt`, `go vet`,
   `golangci-lint --new-from-rev=HEAD`, optional `go/analysis`), TS/JS
@@ -66,7 +66,8 @@ as `[x]` in the commit that finishes them and are dropped from this list.
   line and the conversation output.. seems to be 2 chunks of bg color blocks
   that changes (although I don't know why there are 2 non-bg blocks in the line
   or what decides which position they end up in)
-  - **fixed** by `PLAN.md` Step 13 (terminal column-width service). Root cause:
+  - **fixed** by the terminal column-width service (`internal/tui/width.go`).
+    Root cause:
     `visibleWidth` and every pad site counted **runes, not terminal columns**,
     so one 2-column glyph (`💎`, `｜`, `⏳`, `✅`, CJK) made a surface-box row one
     column too wide, the terminal autowrapped, and
@@ -91,6 +92,41 @@ as `[x]` in the commit that finishes them and are dropped from this list.
   current work into <300 insertions chunks. The primary reason for this is
   reducing how much there is to review at one time. We shouldn't be trying to
   cram stuff.
+  - **the gate is unbeatable mid-task, surfaced by the terminal column-width
+    step.** That step was planned as four blocks (A–D) and shipped ~900 added
+    lines; the gate then reported
+    `diff-additions-max: added 902 non-blank lines (max 300)` on every
+    verification pass for three consecutive sessions. The work was finished and
+    correct throughout — the diagnostic was simply not satisfiable without
+    committing or reverting.
+  - root cause: the gate counts added non-blank lines across the **whole working
+    tree** (`verify.CollectDiff`), while the rule is written **per block** ("a
+    reviewable change block has at most 300 added non-blank lines"). Those only
+    agree when there is exactly one uncommitted block on top of HEAD. Work that
+    spans several blocks accumulates and the only exits are commit or revert.
+    `AdditionsMax` is hard-wired in `verify.DefaultOptions`
+    (internal/verify/types.go:56) with no config override, so `hex verify` and
+    `make check` fail for the entire multi-block task however well the work is
+    partitioned. The rule's own rationale is about review size — the user
+    shouldn't have to review more than 300 lines at once — which is a property
+    of the commit/PR boundary, not of the working tree.
+  - second, quieter failure mode: the blocks were planned up front but
+    implemented all at once and verified only at the end, so the gate gave no
+    signal until the situation was unfixable. Nothing in the loop forces the
+    one-block-at-a-time discipline the rule describes, and a hard gate that
+    can't be satisfied mid-task trains the agent to ignore it, poisoning the
+    rule for the cases where it does matter.
+  - options: (1) scope the diff to since the last commit rather than since HEAD
+    — simple, but silently passes a 900-line single commit; (2) **preferred** —
+    keep the count but treat a commit as the block boundary, i.e. implement one
+    block, verify, commit, then ask before starting the next, so verify only
+    ever measures the residual; (3) keep 300 as a warning and make a much higher
+    ceiling (e.g. 900) the hard failure; (4) make `AdditionsMax` configurable
+    (see section 3) so a repo can opt into 300 while long tasks raise it
+    deliberately.
+  - the last step was resolved by hand: the work was committed as seven
+    per-block commits, each ≤251 added lines and each building and passing
+    tests in isolation, after which `hex verify` reported clean.
 - newlines from user messages aren't printed in conversation history
 - **context-token accounting is wrong: the guard and the status bar disagree.**
   Session `dceb456f7ce9dcd7` died with `session context limit reached (128586
@@ -130,3 +166,6 @@ as `[x]` in the commit that finishes them and are dropped from this list.
   is fine and then do 1 PR per commit (human action) or instead get the LLM to
   propose a 300 insertions sized step toward achieving the goal, leaving behind
   next steps? I think probably the latter is better.
+  - folded into the fuller entry on the 300-insertion limit above; the
+    "propose a 300-line step, leave next steps behind" instinct there matches
+    option (2), implementing and committing one block at a time.
