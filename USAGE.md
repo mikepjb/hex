@@ -117,6 +117,10 @@ hex auth status          # show provider auth & endpoint status
 - **Tools:** `read`, `write`, `edit` (with syntax-highlighted diffs), `glob`,
   `grep`, `bash`, `todo`, `verify`, `delegate_subagent` (isolated non-recursive
   subagent running on the profile's `subagent` model), and `schedule_*`.
+- **Planning:** the `todo` tool drives a UI-only task list (never rendered in
+  the conversation) with `pending` / `in_progress` / `completed` / `cancelled`
+  states. The status bar shows `N/M todos` while a list exists, and clicking
+  that indicator (or `/tasks`) opens the tasks modal.
 - **Sandboxing:** `read` works outside the workspace except secret paths
   (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/hex`, `~/.netrc`); `write`/`edit`
   are restricted to the workspace; `bash` runs inside Linux Landlock LSM or

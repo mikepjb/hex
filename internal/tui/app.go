@@ -79,10 +79,22 @@ type App struct {
 	profile_wizard    profileWizardState
 	redraw_ch         chan struct{}
 	subagent_expanded map[string]bool
-	subagent_spans    []subagentRowSpan
+	// subagent_spans maps rendered chat rows to subagent blocks so a click can
+	// expand them. todo_span is the status bar's clickable todo indicator.
+	subagent_spans []subagentRowSpan
+	todo_span      todoRowSpan
 	// ctrl_c_warn overlays the status bar after a Ctrl+C that had nothing to
 	// clear, and clears itself on the next key press.
 	ctrl_c_warn string
+}
+
+// todoRowSpan marks the clickable todo indicator on the status bar row. An
+// empty span (visible false) means no indicator was drawn this frame.
+type todoRowSpan struct {
+	visible   bool
+	row       int
+	start_col int
+	end_col   int
 }
 
 // ctrl_c_quit_warning is shown when Ctrl+C has no draft, modal, or turn left
@@ -189,6 +201,11 @@ func (app *App) HandleMouse(ev MouseEvent) {
 		}
 		app.dragging = false
 		if ev.Col == app.drag_start_col && ev.Row == app.drag_start_row {
+			if app.todo_span.visible && ev.Row == app.todo_span.row &&
+				ev.Col >= app.todo_span.start_col && ev.Col <= app.todo_span.end_col {
+				app.openModal(ModalTasks)
+				return
+			}
 			app.toggleSubagentAtRow(ev.Row)
 			return
 		}
@@ -1249,29 +1266,72 @@ func (app *App) renderComposerLines(geom frameGeometry) []string {
 }
 
 func (app *App) renderStatusBar(snap engine.StateSnapshot) string {
+	app.todo_span = todoRowSpan{}
 	if app.ctrl_c_warn != "" {
 		return app.renderCtrlCWarningBar()
 	}
 	inner := max(8, app.width-2*chat_margin_cols)
-	left := app.statusLeft(snap)
+	margin := strings.Repeat(" ", chat_margin_cols)
 	right := fmt.Sprintf("(%s) %s", snap.Session.Provider, snap.Session.Model)
 	if snap.Session.Provider == "" {
 		right = snap.Session.Model
 	}
-	right_len := len([]rune(right))
+	right_len := visibleWidth(right)
 	avail_left := inner - right_len - 2
-
-	margin := strings.Repeat(" ", chat_margin_cols)
 	if avail_left <= 0 {
 		trimmed := fgText(app.palette.Dim, truncatePlain(right, inner))
 		return fitVisible(margin+trimmed+margin, app.width)
 	}
-	left_fit := truncatePlain(left, avail_left)
-	gap := max(1, inner-len([]rune(left_fit))-right_len)
-	bar := fgText(app.palette.Dim, left_fit) +
+	indicator := todoIndicatorText(snap.Session.Todos)
+	indicator_cols := visibleWidth(indicator)
+	// The todo indicator leads the row so its click target stays put while the
+	// readout shrinks, and yields when no readout would survive.
+	show_indicator := indicator_cols > 0 && avail_left > indicator_cols+2
+	prefix := ""
+	left_cols := avail_left
+	if show_indicator {
+		prefix = fgText(app.palette.Accent, indicator) + "  "
+		left_cols -= indicator_cols + 2
+		app.todo_span = todoRowSpan{
+			visible:   true,
+			row:       app.height - status_bar_rows_height,
+			start_col: chat_margin_cols,
+			end_col:   chat_margin_cols + indicator_cols - 1,
+		}
+	}
+	left_fit := truncatePlain(app.statusLeft(snap), left_cols)
+	gap := max(1, inner-visibleWidth(prefix)-visibleWidth(left_fit)-right_len)
+	bar := prefix +
+		fgText(app.palette.Dim, left_fit) +
 		strings.Repeat(" ", gap) +
 		fgText(app.palette.Accent, right)
 	return fitVisible(margin+bar+margin, app.width)
+}
+
+// todoIndicatorText renders the status bar's todo summary, or "" when the
+// session has no tasks.
+func todoIndicatorText(todos []engine.TodoItem) string {
+	if len(todos) == 0 {
+		return ""
+	}
+	completed := uint32(0)
+	in_progress := false
+	for _, todo := range todos {
+		switch todo.Status {
+		case "completed", "done":
+			completed++
+		case "in_progress":
+			in_progress = true
+		}
+	}
+	marker := "○"
+	if in_progress {
+		marker = "◐"
+	}
+	if completed == uint32(len(todos)) {
+		marker = "●"
+	}
+	return fmt.Sprintf("%s %d/%d todos", marker, completed, uint32(len(todos)))
 }
 
 // renderCtrlCWarningBar takes over the status bar row so the quit hint reads as

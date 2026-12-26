@@ -49,3 +49,20 @@ func TestBuildPromptsLoadAndDedupeAgentsMD(t *testing.T) {
 		t.Fatalf("expected deduplicated AGENTS.md, got:\n%s", deduped)
 	}
 }
+
+func TestOrchestratorPromptTeachesPlanningAndDelegation(t *testing.T) {
+	orch := BuildOrchestratorPrompt(Options{})
+	for _, want := range []string{
+		"## Planning with the todo tool",
+		"## Delegating with delegate_subagent",
+		"exactly one step in_progress",
+	} {
+		if !strings.Contains(orch, want) {
+			t.Fatalf("orchestrator prompt missing %q", want)
+		}
+	}
+	sub := BuildSubagentPrompt(Options{})
+	if strings.Contains(sub, "delegate_subagent") || strings.Contains(sub, "todo tool") {
+		t.Fatalf("subagent prompt should stay delegation-free:\n%s", sub)
+	}
+}

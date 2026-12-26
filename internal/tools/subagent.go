@@ -31,15 +31,34 @@ type SubagentResult struct {
 
 type SubagentRunner func(ctx context.Context, req SubagentRequest) (SubagentResult, error)
 
+const delegate_subagent_description = `Run an isolated subagent with read or write
+access and receive its concise report.
+
+The subagent sees only the task text, not this conversation, so the brief must
+stand alone. Independent calls in one assistant message run before the next
+model round and can be fanned out together.
+
+- Prefer read subagents for investigation: map how another repo implements
+  something, find call sites, summarise a module, review a diff.
+- Use write subagents for self-contained changes in a disjoint file scope.
+- Do not delegate the step you are blocked on; do that locally.
+- Say what to inspect, what to do, what to return, and the report format; ask
+  write subagents to list the files they changed.
+- Subagents cannot delegate further, and their report is all you get back.`
+
 func delegateSubagentSpec() provider.ToolSpec {
 	return provider.ToolSpec{
-		Name: "delegate_subagent",
-		Description: "Run an isolated subagent with read or write access " +
-			"and receive its concise report.",
+		Name:        "delegate_subagent",
+		Description: delegate_subagent_description,
 		Parameters: json.RawMessage(
-			`{"type":"object","properties":{"label":{"type":"string"},` +
-				`"task":{"type":"string"},"access":{"type":"string","enum":["read","write"]},` +
-				`"model":{"type":"string"}},"required":["label","task"]}`,
+			`{"type":"object","properties":{` +
+				`"label":{"type":"string","description":"Short scope label"},` +
+				`"task":{"type":"string","description":"Self-contained brief: what to ` +
+				`inspect or change, what to return, and the report format"},` +
+				`"access":{"type":"string","enum":["read","write"],` +
+				`"description":"read (default) inspects only; write can edit and run bash"},` +
+				`"model":{"type":"string","description":"Optional provider/model override"}},` +
+				`"required":["label","task"]}`,
 		),
 	}
 }

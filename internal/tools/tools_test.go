@@ -137,3 +137,36 @@ func TestScheduleChatTools(t *testing.T) {
 		t.Fatalf("unexpected schedule_delete result: %+v", del_res)
 	}
 }
+
+func TestTodoToolStatusNormalizationAndSummary(t *testing.T) {
+	reg, err := NewRegistry(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := reg.Execute(context.Background(), provider.ToolCall{
+		Name: "todo",
+		Arguments: `{"items":[` +
+			`{"content":"read code","status":"pending"},` +
+			`{"content":"write fix","status":"in_progress"},` +
+			`{"content":"run tests","status":"done"},` +
+			`{"content":"probe old api","status":"skipped"}]}`,
+	})
+	if res.IsError {
+		t.Fatalf("unexpected todo error: %+v", res)
+	}
+	todos := reg.Todos()
+	if len(todos) != 4 || todos[2].Status != "completed" || todos[3].Status != "cancelled" {
+		t.Fatalf("expected normalized statuses, got %+v", todos)
+	}
+	for _, want := range []string{"1/4 completed", "1 in progress", "1 pending", "1 cancelled"} {
+		if !strings.Contains(res.Output, want) {
+			t.Fatalf("expected %q in output, got %q", want, res.Output)
+		}
+	}
+	invalid := reg.Execute(context.Background(), provider.ToolCall{
+		Name: "todo", Arguments: `{"items":[{"content":"mystery","status":"blocked"}]}`,
+	})
+	if !invalid.IsError || len(reg.Todos()) != 4 {
+		t.Fatalf("expected rejected call to keep todos: %+v", invalid)
+	}
+}

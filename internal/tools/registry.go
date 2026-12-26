@@ -195,16 +195,23 @@ func coreToolSpecs() []provider.ToolSpec {
 		},
 		{
 			Name:        "todo",
-			Description: "Replace the current structured task list.",
+			Description: todo_tool_description,
 			Parameters: json.RawMessage(
 				`{"type":"object","properties":{"items":{"type":"array","items":` +
 					`{"type":"object","properties":{"id":{"type":"string"},` +
-					`"content":{"type":"string"},"status":{"type":"string"}},` +
+					`"content":{"type":"string"},"status":{"type":"string",` +
+					`"enum":["pending","in_progress","completed","cancelled"]}},` +
 					`"required":["content","status"]}}},"required":["items"]}`,
 			),
 		},
 	}
 }
+
+const todo_tool_description = `Create or replace the session task list shown to the user in the UI.
+
+Send the full list on every call, and only when the list changes. Mark an item
+in_progress when you start it and completed when it is done; keep exactly one
+in_progress until all are complete. Use cancelled for dropped items.`
 
 func (reg *Registry) Execute(ctx context.Context, call provider.ToolCall) engine.ToolExecution {
 	switch call.Name {
@@ -250,13 +257,13 @@ func (reg *Registry) execTodo(raw_args string) engine.ToolExecution {
 		if content == "" {
 			continue
 		}
+		status, err := normalizeTodoStatus(item.Status)
+		if err != nil {
+			return toolError("todo", err)
+		}
 		id := strings.TrimSpace(item.ID)
 		if id == "" {
 			id = fmt.Sprintf("task-%d", idx+1)
-		}
-		status := strings.TrimSpace(item.Status)
-		if status == "" {
-			status = "pending"
 		}
 		cleaned = append(cleaned, engine.TodoItem{ID: id, Content: content, Status: status})
 	}
@@ -268,10 +275,52 @@ func (reg *Registry) execTodo(raw_args string) engine.ToolExecution {
 		callback(cleaned)
 	}
 
+	summary := todoCountsText(cleaned)
 	return engine.ToolExecution{
-		Output:  fmt.Sprintf("updated %d todo items", len(cleaned)),
+		Output:  summary + ". Continue using the todo tool to track progress.",
 		Summary: fmt.Sprintf("todo (%d items)", len(cleaned)),
 	}
+}
+
+// normalizeTodoStatus maps the model's status words onto the four supported
+// states so a stray "done" or "" never reaches the UI as an unknown status.
+func normalizeTodoStatus(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "pending", "todo":
+		return "pending", nil
+	case "in_progress", "in-progress", "active", "doing":
+		return "in_progress", nil
+	case "completed", "complete", "done":
+		return "completed", nil
+	case "cancelled", "canceled", "skipped":
+		return "cancelled", nil
+	default:
+		return "", fmt.Errorf("invalid todo status %q", raw)
+	}
+}
+
+// todoCountsText reports the list state so the model can see progress without
+// the harness echoing the whole list back into the transcript.
+func todoCountsText(items []engine.TodoItem) string {
+	counts := map[string]uint32{}
+	var active []string
+	for _, item := range items {
+		counts[item.Status]++
+		if item.Status == "in_progress" {
+			active = append(active, fmt.Sprintf("%q", item.Content))
+		}
+	}
+	parts := []string{fmt.Sprintf("%d/%d completed", counts["completed"], len(items))}
+	if counts["in_progress"] > 0 {
+		parts = append(parts, fmt.Sprintf("%d in progress: %s",
+			counts["in_progress"], strings.Join(active, ", ")))
+	}
+	for _, status := range []string{"pending", "cancelled"} {
+		if counts[status] > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", counts[status], status))
+		}
+	}
+	return strings.Join(parts, ", ")
 }
 
 func toolError(summary string, err error) engine.ToolExecution {

@@ -50,16 +50,11 @@ as `[x]` in the commit that finishes them and are dropped from this list.
   that changes (although I don't know why there are 2 non-bg blocks in the line
   or what decides which position they end up in)
 - really long sessions lag when scrolling.
-- hex does not seem to use subagents very often, let's investigate why and see
-  if we can find a way to encourage this use (in order to save tokens and
-  context) - also consider implementing todo list if this would help the
-  orchestrating agent delegate better.
 - generally (and the first part of this todo is to work with the user) I want to
   make the UI much better to use really improve the UX when using hex, some use
   cases come to mind:
   - switching between providers when we run out of credits (and tracking credit
     usage across providers I am auth'd with)
-  - viewing todos
   - moving between sessions
   - generally opening a modal and being able to change "stuff" (I don't feel
     like I can yet do much in hex besides the core workflow)

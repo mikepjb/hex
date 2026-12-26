@@ -709,3 +709,37 @@ func TestTranscriptSpacingBetweenEntriesAndActiveTools(t *testing.T) {
 		t.Fatalf("expected active tool rendered, got %q", joined)
 	}
 }
+
+func TestStatusBarTodoIndicatorOpensTasksModalOnClick(t *testing.T) {
+	eng := engine.New(engine.Options{ProviderName: "openai", ModelName: "luna"})
+	eng.SetTodos([]engine.TodoItem{
+		{ID: "1", Content: "write tests", Status: "completed"},
+		{ID: "2", Content: "ship it", Status: "in_progress"},
+	})
+	app := NewApp(eng, "#78a9ff")
+	app.SetSize(100, 28)
+	screen, _ := app.RenderFrame()
+	if !strings.Contains(StripANSI(screen), "◐ 1/2 todos") {
+		t.Fatalf("expected todo indicator in status bar, screen=%q", screen)
+	}
+	span := app.todo_span
+	app.HandleMouse(MouseEvent{Kind: "press", Col: span.start_col, Row: span.row})
+	app.HandleMouse(MouseEvent{Kind: "release", Col: span.start_col, Row: span.row})
+	if got := eng.Snapshot().ActiveModal; got != ModalTasks {
+		t.Fatalf("expected click on todo indicator to open tasks modal, got %q", got)
+	}
+}
+
+func TestTodoIndicatorTextStates(t *testing.T) {
+	pending := []engine.TodoItem{{Status: "pending"}}
+	partial := []engine.TodoItem{{Status: "completed"}, {Status: "in_progress"}}
+	done := []engine.TodoItem{{Status: "completed"}, {Status: "completed"}}
+	for _, tc := range []struct {
+		todos []engine.TodoItem
+		want  string
+	}{{nil, ""}, {pending, "○ 0/1 todos"}, {done, "● 2/2 todos"}, {partial, "◐ 1/2 todos"}} {
+		if got := todoIndicatorText(tc.todos); got != tc.want {
+			t.Fatalf("got %q want %q", got, tc.want)
+		}
+	}
+}

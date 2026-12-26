@@ -261,6 +261,8 @@ func (app *App) modalContent(snap engine.StateSnapshot) (string, []string, int) 
 				box = "[✓]"
 			case "in_progress":
 				box = "[●]"
+			case "cancelled":
+				box = "[–]"
 			}
 			lines[idx] = fmt.Sprintf("%s%s %s", prefix, box, todo.Content)
 		}

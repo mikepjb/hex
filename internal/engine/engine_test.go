@@ -219,8 +219,14 @@ func TestEngineSwitchModelSessionOnlyAndTodos(t *testing.T) {
 	if err := eng.ToggleTodo("t1"); err != nil {
 		t.Fatalf("ToggleTodo failed: %v", err)
 	}
-	if got := eng.Snapshot().Session.Todos[0].Status; got != "done" {
-		t.Fatalf("expected status done after toggle, got %q", got)
+	if got := eng.Snapshot().Session.Todos[0].Status; got != "completed" {
+		t.Fatalf("expected status completed after toggle, got %q", got)
+	}
+	if err := eng.ToggleTodo("t1"); err != nil {
+		t.Fatalf("second ToggleTodo failed: %v", err)
+	}
+	if got := eng.Snapshot().Session.Todos[0].Status; got != "pending" {
+		t.Fatalf("expected status pending after second toggle, got %q", got)
 	}
 }
 
@@ -259,5 +265,34 @@ func TestEngineSubagentLiveChildUpdates(t *testing.T) {
 	child := snap.ActiveTools[0].Children[0]
 	if child.Running || child.Diff == "" {
 		t.Fatalf("expected completed child with diff, got %+v", child)
+	}
+}
+
+func TestEngineSubagentReportReachesProviderAsToolResult(t *testing.T) {
+	client := &provider.FakeClient{Turns: []provider.FakeTurn{
+		{Events: []provider.Event{{Kind: provider.EventToolCall, ToolCall: &provider.ToolCall{
+			ID: "sub1", Name: "delegate_subagent",
+			Arguments: `{"label":"review","task":"check a.go","access":"read"}`,
+		}}}},
+		{Events: []provider.Event{{Kind: provider.EventTextDelta, Text: "done"}}},
+	}}
+	eng := New(Options{
+		ProviderName: "fake", ModelName: "luna", WorkDir: t.TempDir(),
+		Client: client, Tools: &stubToolExecutor{},
+	})
+	if err := eng.SendPrompt(context.Background(), "review a.go"); err != nil {
+		t.Fatalf("SendPrompt failed: %v", err)
+	}
+	if len(client.Requests) < 2 {
+		t.Fatalf("expected two provider rounds, got %d", len(client.Requests))
+	}
+	matched := false
+	for _, msg := range client.Requests[1].Messages {
+		if msg.Role == provider.RoleTool && msg.ToolCallID == "sub1" {
+			matched = msg.Content == "edited a.go"
+		}
+	}
+	if !matched {
+		t.Fatalf("subagent report missing from second request: %+v", client.Requests[1].Messages)
 	}
 }

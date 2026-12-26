@@ -221,10 +221,11 @@ func (eng *Engine) ToggleTodo(todo_id string) error {
 	for idx := range eng.session.Todos {
 		if eng.session.Todos[idx].ID == todo_id {
 			found = true
-			if eng.session.Todos[idx].Status == "done" {
+			switch eng.session.Todos[idx].Status {
+			case "completed", "done":
 				eng.session.Todos[idx].Status = "pending"
-			} else {
-				eng.session.Todos[idx].Status = "done"
+			default:
+				eng.session.Todos[idx].Status = "completed"
 			}
 			break
 		}
@@ -852,7 +853,10 @@ func buildProviderMessages(entries []Entry) []provider.Message {
 				Thinking:  entry.Thinking,
 				ToolCalls: entry.ToolCalls,
 			})
-		case EntryTool:
+		case EntryTool, EntrySubagent:
+			// Subagent reports must reach the model as the tool result for the
+			// delegate_subagent call, otherwise the provider sees an unanswered
+			// tool call and the delegation is invisible to the orchestrator.
 			messages = append(messages, provider.Message{
 				Role:       provider.RoleTool,
 				ToolCallID: entry.ToolCallID,
