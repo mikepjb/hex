@@ -203,7 +203,8 @@ func suspendTerminal(fd int, old_state *term.State) {
 
 func readKeyLoop(file *os.File, out chan<- KeyEvent) {
 	defer close(out)
-	buf := make([]byte, 32)
+	buf := make([]byte, 256)
+	var pending []byte
 	for {
 		n, err := file.Read(buf)
 		if err != nil {
@@ -215,7 +216,10 @@ func readKeyLoop(file *os.File, out chan<- KeyEvent) {
 		if n == 0 {
 			return
 		}
-		for _, ev := range parseInputBytes(buf[:n]) {
+		pending = append(pending, buf[:n]...)
+		events, leftover := parseInputChunk(pending)
+		pending = leftover
+		for _, ev := range events {
 			out <- ev
 		}
 	}
@@ -245,11 +249,24 @@ var control_key_names = map[byte]string{
 }
 
 func parseInputBytes(data []byte) []KeyEvent {
+	events, _ := parseInputChunk(data)
+	return events
+}
+
+// parseInputChunk parses complete input events and returns any trailing
+// incomplete escape sequence so the next read can finish it instead of
+// decoding the remainder as literal characters (e.g. split SGR mouse reports).
+func parseInputChunk(data []byte) ([]KeyEvent, []byte) {
 	var events []KeyEvent
 	for index := 0; index < len(data); {
 		b := data[index]
 		if b == 0x1b {
-			ev, consumed := parseEscapeSeq(data[index:])
+			ev, consumed, complete := parseEscapeSeq(data[index:])
+			if !complete {
+				leftover := make([]byte, len(data)-index)
+				copy(leftover, data[index:])
+				return events, leftover
+			}
 			events = append(events, ev)
 			index += consumed
 			continue
@@ -265,7 +282,7 @@ func parseInputBytes(data []byte) []KeyEvent {
 		}
 		index += max(1, size)
 	}
-	return events
+	return events, nil
 }
 
 // namedByteKey resolves control bytes and common ASCII keys to key names.
@@ -286,53 +303,81 @@ func namedByteKey(b byte) (string, bool) {
 	return "", false
 }
 
-func parseEscapeSeq(seq []byte) (KeyEvent, int) {
+func parseEscapeSeq(seq []byte) (KeyEvent, int, bool) {
 	if len(seq) == 1 {
-		return KeyEvent{Name: "esc"}, 1
+		return KeyEvent{Name: "esc"}, 1, true
 	}
 	if seq[1] == '\r' || seq[1] == '\n' {
-		return KeyEvent{Name: "alt+enter"}, 2
+		return KeyEvent{Name: "alt+enter"}, 2, true
 	}
 	if seq[1] == 0x7f || seq[1] == 0x08 {
-		return KeyEvent{Name: "alt+backspace"}, 2
+		return KeyEvent{Name: "alt+backspace"}, 2, true
 	}
 	if name, ok := parseAltLetter(seq[1]); ok {
-		return KeyEvent{Name: name}, 2
+		return KeyEvent{Name: name}, 2, true
 	}
-	if seq[1] == '[' && len(seq) >= 3 {
-		if seq[2] == '<' {
-			if ev, consumed, ok := parseSGRMouse(seq); ok {
-				return ev, consumed
-			}
+	if seq[1] == '[' {
+		return parseCSI(seq)
+	}
+	return KeyEvent{Name: "esc"}, 1, true
+}
+
+func parseCSI(seq []byte) (KeyEvent, int, bool) {
+	if len(seq) < 3 {
+		return KeyEvent{}, 0, false
+	}
+	if seq[2] == '<' {
+		ev, consumed, parsed, complete := parseSGRMouse(seq)
+		if !complete {
+			return KeyEvent{}, 0, false
 		}
-		switch seq[2] {
-		case 'I':
-			return KeyEvent{Name: "focus_in"}, 3
-		case 'O':
-			return KeyEvent{Name: "focus_out"}, 3
-		case 'A':
-			return KeyEvent{Name: "up"}, 3
-		case 'B':
-			return KeyEvent{Name: "down"}, 3
-		case 'D':
-			return KeyEvent{Name: "left"}, 3
-		case 'C':
-			return KeyEvent{Name: "right"}, 3
-		case '3':
-			if len(seq) >= 4 && seq[3] == '~' {
-				return KeyEvent{Name: "delete"}, 4
-			}
-		case '5':
-			if len(seq) >= 4 && seq[3] == '~' {
-				return KeyEvent{Name: "pgup"}, 4
-			}
-		case '6':
-			if len(seq) >= 4 && seq[3] == '~' {
-				return KeyEvent{Name: "pgdown"}, 4
-			}
+		if parsed {
+			return ev, consumed, true
+		}
+		return KeyEvent{Name: "esc"}, 1, true
+	}
+	if name, ok := csiKeyName(seq[2]); ok {
+		return KeyEvent{Name: name}, 3, true
+	}
+	if seq[2] == '3' || seq[2] == '5' || seq[2] == '6' {
+		if len(seq) < 4 {
+			return KeyEvent{}, 0, false
+		}
+		if seq[3] == '~' {
+			return KeyEvent{Name: tildeKeyName(seq[2])}, 4, true
 		}
 	}
-	return KeyEvent{Name: "esc"}, 1
+	return KeyEvent{Name: "esc"}, 1, true
+}
+
+func csiKeyName(final byte) (string, bool) {
+	switch final {
+	case 'I':
+		return "focus_in", true
+	case 'O':
+		return "focus_out", true
+	case 'A':
+		return "up", true
+	case 'B':
+		return "down", true
+	case 'D':
+		return "left", true
+	case 'C':
+		return "right", true
+	}
+	return "", false
+}
+
+func tildeKeyName(code byte) string {
+	switch code {
+	case '3':
+		return "delete"
+	case '5':
+		return "pgup"
+	case '6':
+		return "pgdown"
+	}
+	return "esc"
 }
 
 // parseAltLetter maps ESC-prefixed letters to "alt+<letter>" bindings so
@@ -345,6 +390,8 @@ func parseAltLetter(b byte) (string, bool) {
 		return "alt+f", true
 	case 'd', 'D':
 		return "alt+d", true
+	case 'c', 'C':
+		return "alt+c", true
 	case 'm', 'M':
 		return "alt+m", true
 	case 's', 'S':
@@ -355,7 +402,7 @@ func parseAltLetter(b byte) (string, bool) {
 	return "", false
 }
 
-func parseSGRMouse(seq []byte) (KeyEvent, int, bool) {
+func parseSGRMouse(seq []byte) (KeyEvent, int, bool, bool) {
 	end := -1
 	for idx := 3; idx < len(seq); idx++ {
 		if seq[idx] == 'M' || seq[idx] == 'm' {
@@ -364,23 +411,24 @@ func parseSGRMouse(seq []byte) (KeyEvent, int, bool) {
 		}
 	}
 	if end < 0 {
-		return KeyEvent{}, 0, false
+		return KeyEvent{}, 0, false, false
 	}
 	parts := strings.Split(string(seq[3:end]), ";")
 	if len(parts) != 3 {
-		return KeyEvent{}, 0, false
+		return KeyEvent{}, 0, false, true
 	}
 	btn, err1 := strconv.Atoi(parts[0])
 	col, err2 := strconv.Atoi(parts[1])
 	row, err3 := strconv.Atoi(parts[2])
 	if err1 != nil || err2 != nil || err3 != nil {
-		return KeyEvent{}, 0, false
+		return KeyEvent{}, 0, false, true
 	}
 	kind := "press"
+	button := btn &^ 0x1c
 	switch {
-	case btn == 64:
+	case button == 64:
 		kind = "wheel_up"
-	case btn == 65:
+	case button == 65:
 		kind = "wheel_down"
 	case seq[end] == 'm':
 		kind = "release"
@@ -389,5 +437,5 @@ func parseSGRMouse(seq []byte) (KeyEvent, int, bool) {
 	}
 	return KeyEvent{
 		Mouse: &MouseEvent{Kind: kind, Col: max(0, col-1), Row: max(0, row-1)},
-	}, end + 1, true
+	}, end + 1, true, true
 }

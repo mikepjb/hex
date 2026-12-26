@@ -22,6 +22,7 @@ const (
 	model_name_bytes_max    uint32 = 256
 	system_prompt_bytes_max uint32 = 64 << 10
 	accent_color_default    string = "#78a9ff"
+	config_file_mode               = 0o600
 )
 
 type Provider struct {
@@ -78,6 +79,14 @@ func (choice *ModelChoice) UnmarshalYAML(node *yaml.Node) error {
 	default:
 		return errors.New("model choice must be 'provider/model' or {provider, model}")
 	}
+}
+
+// Spec renders the choice as the canonical 'provider/model' reference.
+func (choice ModelChoice) Spec() string {
+	if choice.Provider == "" || choice.Model == "" {
+		return ""
+	}
+	return choice.Provider + "/" + choice.Model
 }
 
 type Config struct {

@@ -13,11 +13,20 @@ const (
 	ModalSettings = "settings"
 	ModalTasks    = "tasks"
 	ModalHelp     = "help"
+	ModalProfiles = "profiles"
 )
 
 type ModelOption struct {
 	Provider string
 	Model    string
+}
+
+type ProfileOption struct {
+	Name         string
+	Orchestrator string
+	Subagent     string
+	IsDefault    bool
+	Models       []ModelOption
 }
 
 type ProviderStatus struct {
@@ -33,6 +42,15 @@ type ModalInfo struct {
 	Subagent     string
 	Models       []ModelOption
 	Providers    []ProviderStatus
+	Profiles     []ProfileOption
+	// SaveProfileModels persists a profile's orchestrator/subagent picks.
+	SaveProfileModels func(
+		profile_name string,
+		orchestrator ModelOption,
+		subagent ModelOption,
+	) error
+	// RefreshModalInfo rebuilds modal metadata after a profile edit.
+	RefreshModalInfo func() ModalInfo
 }
 
 func (app *App) SetModalInfo(info ModalInfo) {
@@ -56,6 +74,7 @@ func (app *App) getModalInfo() ModalInfo {
 
 func (app *App) openModal(name string) {
 	app.modal_idx = 0
+	app.resetProfileWizard()
 	_, _ = app.engine.DispatchCommand(context.Background(), engine.Command{
 		Action: "open_modal",
 		Modal:  name,
@@ -64,6 +83,7 @@ func (app *App) openModal(name string) {
 
 func (app *App) closeModal() {
 	app.modal_idx = 0
+	app.resetProfileWizard()
 	_, _ = app.engine.DispatchCommand(context.Background(), engine.Command{
 		Action: "close_modal",
 	})
@@ -75,6 +95,9 @@ func (app *App) handleModalKey(active string, key KeyEvent) bool {
 	}
 	switch key.Name {
 	case "esc":
+		if active == ModalProfiles && app.profileWizardBack() {
+			return true
+		}
 		app.closeModal()
 	case "up", "ctrl+p", "ctrl+k":
 		if app.modal_idx > 0 {
@@ -107,6 +130,8 @@ func (app *App) activateModalItem(active string) {
 			app.notice = fmt.Sprintf("session model set to %s/%s", chosen.Provider, chosen.Model)
 		}
 		app.closeModal()
+	case ModalProfiles:
+		app.activateProfileWizardStep()
 	case ModalTasks:
 		todos := app.engine.Snapshot().Session.Todos
 		if len(todos) == 0 {
@@ -159,7 +184,7 @@ func (app *App) renderModalOverlay(
 			fgBgText(app.palette.Text, app.palette.Surface, "│ "+trimmed+pad+" │"),
 		)
 	}
-	hint := truncatePlain("Up/Down select · Enter confirm · Esc close", inner_w)
+	hint := truncatePlain(app.modalHint(snap.ActiveModal), inner_w)
 	hint_pad := strings.Repeat(" ", max(0, inner_w-len([]rune(hint))))
 	box_lines = append(
 		box_lines,
@@ -233,6 +258,8 @@ func (app *App) modalContent(snap engine.StateSnapshot) (string, []string, int) 
 			lines[idx] = fmt.Sprintf("%s%s %s", prefix, box, todo.Content)
 		}
 		return "Session Tasks", lines, sel
+	case ModalProfiles:
+		return app.profileModalContent()
 	case ModalHelp:
 		title, lines := helpModalContent()
 		return title, lines, 0
@@ -247,6 +274,7 @@ func helpModalContent() (string, []string) {
 		"Enter             Send prompt / run slash command",
 		"Ctrl+J / Alt+Ent  Insert newline in composer",
 		"Alt+M             Switch session model (profile-scoped)",
+		"Alt+C             Edit a profile's orchestrator and subagent models",
 		"Alt+S             Settings & provider auth status",
 		"Ctrl+X            Expand/collapse subagent details",
 		"Left click        Toggle subagent details (drag copies text)",
@@ -266,7 +294,7 @@ func helpModalContent() (string, []string) {
 		"Ctrl+Z            Suspend to shell",
 		"Ctrl+C / Ctrl+Q   Quit",
 		"",
-		"Slash: /models /settings /tasks /skill /copy /new /sessions /load",
+		"Slash: /models /profiles /settings /tasks /skill /copy /new /sessions /load",
 	}
 }
 
