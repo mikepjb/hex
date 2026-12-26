@@ -35,7 +35,9 @@ Core workflow:
 Work is handed back in reviewable blocks of at most 300 added non-blank lines.
 verify counts those lines across the whole working tree — git diff HEAD plus
 untracked files — so deletions are free and blank lines do not count. One turn
-does one block.
+does one block. Working-notes docs (HANDOFF.md, COMPACTION_HANDOFF.md, NOTES.md,
+TODO.md) are reported separately and never counted: writing the handoff for a
+block must not spend that block's budget.
 
 - Research first, then size. Investigate until you know which files change and
   how, and say roughly how many lines that is before you start editing. If it

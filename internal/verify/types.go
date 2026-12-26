@@ -70,6 +70,10 @@ func DefaultOptions(work_dir string) Options {
 type Report struct {
 	AddedNonBlankLines uint32       `json:"added_non_blank_lines"`
 	Diagnostics        []Diagnostic `json:"diagnostics"`
+	// HandoffDocLines counts added lines in working-notes docs (HANDOFF.md and
+	// friends). They are reported so the author can see them, but they are not
+	// charged to the change-block budget and never scanned for code rules.
+	HandoffDocLines uint32 `json:"handoff_doc_lines,omitempty"`
 	// Advisory carries budget guidance (e.g. approaching the added-line limit).
 	// It is guidance, not a rule: it is never a Diagnostic and never fails a
 	// call.
@@ -81,6 +85,10 @@ type Report struct {
 func (report Report) FormatText() string {
 	var builder strings.Builder
 	fmt.Fprintf(&builder, "verify: %d added non-blank lines\n", report.AddedNonBlankLines)
+	if report.HandoffDocLines > 0 {
+		fmt.Fprintf(&builder, "verify: %d handoff-doc lines (not counted)\n",
+			report.HandoffDocLines)
+	}
 	if report.Advisory != "" {
 		fmt.Fprintf(&builder, "verify: %s\n", report.Advisory)
 	}

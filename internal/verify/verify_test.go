@@ -298,3 +298,48 @@ func runGit(t *testing.T, dir string, args ...string) {
 		t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
 	}
 }
+
+// Writing the handoff doc for a block must not spend the block's budget, or
+// handing off the last block becomes the thing that overruns the limit.
+func TestParseUnifiedDiffExcludesHandoffDocsFromBudget(t *testing.T) {
+	diff_text := strings.Join([]string{
+		"diff --git a/HANDOFF.md b/HANDOFF.md",
+		"+++ b/HANDOFF.md",
+		"@@ -0,0 +1,2 @@",
+		"+# Handoff",
+		"+next steps",
+		"diff --git a/COMPACTION_HANDOFF.md b/COMPACTION_HANDOFF.md",
+		"+++ b/COMPACTION_HANDOFF.md",
+		"@@ -0,0 +1 @@",
+		"+compaction notes",
+		"diff --git a/internal/engine/engine.go b/internal/engine/engine.go",
+		"+++ b/internal/engine/engine.go",
+		"@@ -1 +1,2 @@",
+		"+real_code",
+		"diff --git a/README.md b/README.md",
+		"+++ b/README.md",
+		"@@ -0,0 +1 @@",
+		"+documented behaviour",
+	}, "\n")
+
+	result, err := ParseUnifiedDiff(diff_text)
+	if err != nil {
+		t.Fatalf("ParseUnifiedDiff failed: %v", err)
+	}
+	// Only real_code and the README line: docs are prose under review, but a
+	// handoff doc is working notes, not a deliverable.
+	if result.AddedNonBlankLines != 2 {
+		t.Fatalf("expected 2 budgeted lines, got %d", result.AddedNonBlankLines)
+	}
+	if result.HandoffDocLines != 3 {
+		t.Fatalf("expected 3 handoff-doc lines, got %d", result.HandoffDocLines)
+	}
+	for _, path := range []string{"HANDOFF.md", "COMPACTION_HANDOFF.md"} {
+		if _, ok := result.RangesByPath[path]; ok {
+			t.Fatalf("%s should not be scanned for code diagnostics", path)
+		}
+	}
+	if _, ok := result.RangesByPath["README.md"]; !ok {
+		t.Fatal("README.md should still be diff-scanned")
+	}
+}

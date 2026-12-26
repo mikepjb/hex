@@ -78,7 +78,7 @@ failure to fix, never advice. Enforcement kinds:
 
 | Rule | Description | Enforcement |
 | --- | --- | --- |
-| `diff-additions-max` | A reviewable change block has at most 300 added non-blank lines across all files (tests included; blank lines and vendored/license files excluded; deletions unbounded). Larger work splits into sequential reviewable blocks: implement the first block that stands on its own, hand back the `verify` count and numbered next steps, then stop. Alone, this diagnostic is a handoff: the turn ends instead of retrying. | `diff-gate` |
+| `diff-additions-max` | A reviewable change block has at most 300 added non-blank lines across all files (tests included; blank lines and vendored/license files excluded; deletions unbounded). Working-notes docs (`HANDOFF.md`, `COMPACTION_HANDOFF.md`, `NOTES.md`, `TODO.md` and `<prefix>_*` variants) are reported separately and never counted, so writing the handoff for a block cannot spend that block's budget. Larger work splits into sequential reviewable blocks: implement the first block that stands on its own, hand back the `verify` count and numbered next steps, then stop. Alone, this diagnostic is a handoff: the turn ends instead of retrying. | `diff-gate` |
 
 ## Implementation notes
 

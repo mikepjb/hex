@@ -17,11 +17,36 @@ import (
 type DiffResult struct {
 	RangesByPath       map[string][]LineRange
 	AddedNonBlankLines uint32
+	// HandoffDocLines counts added lines in working-notes docs, reported to the
+	// author but never charged to the change-block budget.
+	HandoffDocLines uint32
 }
 
 // proseExtensions are documentation files: their lines are never wrapped to the
 // code line-length rule (markdown tables and links routinely exceed it).
 var proseExtensions = []string{".md", ".markdown", ".txt", ".rst", ".adoc"}
+
+// handoffDocPrefixes are the working-notes documents an agent writes for its
+// own continuation (HANDOFF.md, COMPACTION_HANDOFF.md, NOTES.md, ...). Their
+// lines are not code under review, so charging them to the change-block budget
+// would make writing the handoff the very thing that trips the limit.
+var handoffDocPrefixes = []string{"handoff", "compaction_handoff", "notes", "todo"}
+
+// isHandoffDoc reports whether the base name is a working-notes document.
+func isHandoffDoc(base string) bool {
+	lower := strings.ToLower(base)
+	ext := filepath.Ext(lower)
+	if !isProsePath(lower) {
+		return false
+	}
+	stem := strings.TrimSuffix(lower, ext)
+	for _, prefix := range handoffDocPrefixes {
+		if stem == prefix || strings.HasPrefix(stem, prefix+"_") {
+			return true
+		}
+	}
+	return false
+}
 
 func isProsePath(path string) bool {
 	ext := strings.ToLower(filepath.Ext(path))
@@ -74,6 +99,11 @@ func ParseUnifiedDiff(diff_text string) (DiffResult, error) {
 			continue
 		}
 		if strings.HasPrefix(line, "@@ ") && current_path != "" {
+			// Working notes hold no code, so there is nothing to scan and no
+			// ranges to record for them.
+			if isHandoffDoc(filepath.Base(current_path)) {
+				continue
+			}
 			line_range, ok, err := parseHunkHeader(line)
 			if err != nil {
 				return DiffResult{}, err
@@ -89,11 +119,18 @@ func ParseUnifiedDiff(diff_text string) (DiffResult, error) {
 		if current_path == "" || IsExcludedPath(current_path) {
 			continue
 		}
-		if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
-			if strings.TrimSpace(line[1:]) != "" {
-				result.AddedNonBlankLines++
-			}
+		added := strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") &&
+			strings.TrimSpace(line[1:]) != ""
+		if !added {
+			continue
 		}
+		// Handoff docs are counted separately so writing the handoff for a
+		// block never eats the budget for the code in that block.
+		if isHandoffDoc(filepath.Base(current_path)) {
+			result.HandoffDocLines++
+			continue
+		}
+		result.AddedNonBlankLines++
 	}
 	return result, nil
 }
@@ -179,10 +216,20 @@ func mergeUntrackedFiles(work_dir string, list_output string, result *DiffResult
 		}
 		lines := strings.Split(content, "\n")
 		line_count := uint32(len(lines))
-		result.RangesByPath[path] = []LineRange{{Start: 1, End: line_count}}
-		for _, line := range lines {
-			if strings.TrimSpace(line) != "" {
-				result.AddedNonBlankLines++
+		if isHandoffDoc(filepath.Base(path)) {
+			// Working notes: still read so they can be reported, but never
+			// scanned for code diagnostics and never charged to the budget.
+			for _, line := range lines {
+				if strings.TrimSpace(line) != "" {
+					result.HandoffDocLines++
+				}
+			}
+		} else {
+			result.RangesByPath[path] = []LineRange{{Start: 1, End: line_count}}
+			for _, line := range lines {
+				if strings.TrimSpace(line) != "" {
+					result.AddedNonBlankLines++
+				}
 			}
 		}
 	}
