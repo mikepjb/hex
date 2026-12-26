@@ -131,7 +131,7 @@ hex auth status          # show provider auth & endpoint status
 ```sh
 hex serve [--profile work]           # start background daemon (macOS & Linux)
 hex serve --foreground               # run in foreground for debugging
-hex serve --listen 127.0.0.1:7788    # optional loopback HTTP API
+hex serve --listen 127.0.0.1:7788    # optional loopback HTTP API (or server.listen)
 hex serve --status / --stop          # check or stop daemon
 
 hex schedule add --name notes --dir ~/notes --every 30m --prompt "scan issues"
@@ -152,3 +152,21 @@ Daemon JSON API (Unix socket `<data_dir>/hex.sock` or `--listen` loopback):
 returns the newest engine events (tool, verify, turn, model, error) oldest-first
 as `{sequence, time, kind, detail}` alongside `last_verify`; the window holds
 the last 256 non-streaming events.
+
+The HTTP listener is opt-in: by default the daemon serves only the Unix socket
+(`0600`, inside a `0700` data dir). To expose the JSON API over TCP, set a
+loopback address either in config or per invocation:
+
+```yaml
+server:
+  listen: 127.0.0.1:7788
+```
+
+```sh
+hex serve --listen 127.0.0.1:7788   # overrides server.listen
+hex serve --status                  # reports the bound listen address
+```
+
+`--listen` takes precedence over `server.listen`. Both are validated: a
+wildcard or non-loopback address (`0.0.0.0`, `:7788`, `[::]`, a LAN IP) is
+rejected at config load / daemon start rather than silently binding.
