@@ -753,7 +753,7 @@ func (app *App) renderTranscriptLinesWithMeta(
 			keys = append(keys, "")
 		}
 		appendLines(app.renderSurfaceBox(
-			"thinking",
+			"",
 			snap.LiveThinking,
 			inner_width,
 			thinking_box_rows_max,
@@ -805,7 +805,7 @@ func (app *App) renderEntry(entry engine.Entry, inner_width int) []string {
 		// Retain thinking blocks in history so layout never jumps on completion.
 		if entry.Thinking != "" {
 			out = append(out, app.renderSurfaceBox(
-				"thought",
+				"",
 				entry.Thinking,
 				inner_width,
 				thinking_box_rows_max,
@@ -1124,13 +1124,15 @@ func (app *App) renderSurfaceBox(
 		wrapped = wrapped[len(wrapped)-max_rows:]
 	}
 	rows := make([]string, 0, len(wrapped)+1)
-	header := truncatePlain(" "+label+" ", box_width)
-	header_pad := max(0, box_width-len([]rune(header)))
-	rows = append(rows, " "+fgBgText(
-		app.palette.AccentDim,
-		app.palette.Surface,
-		header+strings.Repeat(" ", header_pad),
-	)+" ")
+	if label != "" {
+		header := truncatePlain(" "+label+" ", box_width)
+		header_pad := max(0, box_width-len([]rune(header)))
+		rows = append(rows, " "+fgBgText(
+			app.palette.AccentDim,
+			app.palette.Surface,
+			header+strings.Repeat(" ", header_pad),
+		)+" ")
+	}
 	for _, line := range wrapped {
 		padded := " " + truncatePlain(line, max(4, box_width-2))
 		pad := max(0, box_width-len([]rune(padded)))
