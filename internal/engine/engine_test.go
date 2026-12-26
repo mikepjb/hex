@@ -51,8 +51,25 @@ func TestSessionCacheUsageAndRequestAffinity(t *testing.T) {
 	}
 }
 
+func TestEngineReplaysCompleteLongToolOutput(t *testing.T) {
+	output := strings.Repeat("head", 2500) + "middle" + strings.Repeat("tail", 2500)
+	client := newFakeEditTurns()
+	store := NewSessionStore(t.TempDir())
+	eng := New(Options{Client: client, Store: store, Tools: &stubToolExecutor{output: output}})
+	if err := eng.SendPrompt(context.Background(), "edit a.go"); err != nil {
+		t.Fatal(err)
+	}
+	for _, message := range client.Requests[1].Messages {
+		if message.ToolCallID == "c1" && message.Content == output {
+			return
+		}
+	}
+	t.Fatal("next provider request did not replay the complete tool output")
+}
+
 type stubToolExecutor struct {
-	calls []provider.ToolCall
+	calls  []provider.ToolCall
+	output string
 }
 
 func (stub *stubToolExecutor) Specs() []provider.ToolSpec {
@@ -61,8 +78,12 @@ func (stub *stubToolExecutor) Specs() []provider.ToolSpec {
 
 func (stub *stubToolExecutor) Execute(_ context.Context, call provider.ToolCall) ToolExecution {
 	stub.calls = append(stub.calls, call)
+	output := stub.output
+	if output == "" {
+		output = "edited a.go"
+	}
 	return ToolExecution{
-		Output:  "edited a.go",
+		Output:  output,
 		Summary: "edit a.go",
 		Diff:    "--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-old\n+new",
 		Mutated: true,

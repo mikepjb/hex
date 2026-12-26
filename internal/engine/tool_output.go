@@ -9,12 +9,13 @@ import (
 )
 
 const (
+	tool_output_inline_bytes_max  int64 = 64 << 10
 	tool_output_preview_bytes_max int64 = 16 << 10
 	tool_output_spill_bytes_max   int64 = 512 << 10
 )
 
 func boundToolOutput(store *SessionStore, session_id string, output string) string {
-	if int64(len(output)) <= tool_output_preview_bytes_max {
+	if int64(len(output)) <= tool_output_inline_bytes_max {
 		return output
 	}
 	note := "full output unavailable"

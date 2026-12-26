@@ -10,7 +10,7 @@ import (
 
 func TestToolOutputSpill(t *testing.T) {
 	store := NewSessionStore(t.TempDir())
-	output := "start" + strings.Repeat("🦀", 5000) + "end"
+	output := "start" + strings.Repeat("🦀", int(tool_output_inline_bytes_max)/4) + "end"
 	preview := boundToolOutput(store, "session", output)
 	if int64(len(preview)) > tool_output_preview_bytes_max || !utf8.ValidString(preview) ||
 		!strings.HasPrefix(preview, "start") || !strings.HasSuffix(preview, "end") {
