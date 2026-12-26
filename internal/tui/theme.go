@@ -5,7 +5,6 @@ import (
 	"math"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 )
 
 const (
@@ -137,84 +136,4 @@ func bgSeq(bg rgbColor) string {
 
 func fgSeq(fg rgbColor) string {
 	return fmt.Sprintf("\x1b[38;2;%d;%d;%dm", fg.r, fg.g, fg.b)
-}
-
-func visibleWidth(text string) int {
-	width := 0
-	in_escape := false
-	for index := 0; index < len(text); {
-		if text[index] == '\x1b' {
-			in_escape = true
-			index++
-			continue
-		}
-		if in_escape {
-			if (text[index] >= 'a' && text[index] <= 'z') ||
-				(text[index] >= 'A' && text[index] <= 'Z') {
-				in_escape = false
-			}
-			index++
-			continue
-		}
-		_, size := utf8.DecodeRuneInString(text[index:])
-		width++
-		index += size
-	}
-	return width
-}
-
-func truncatePlain(text string, max_cols int) string {
-	if max_cols <= 0 {
-		return ""
-	}
-	runes := []rune(strings.ReplaceAll(strings.ReplaceAll(text, "\r", " "), "\n", " "))
-	if len(runes) <= max_cols {
-		return string(runes)
-	}
-	if max_cols <= 1 {
-		return "…"
-	}
-	return string(runes[:max_cols-1]) + "…"
-}
-
-func fitVisible(line string, width int) string {
-	if width <= 0 {
-		return ""
-	}
-	cur := visibleWidth(line)
-	if cur < width {
-		return line + strings.Repeat(" ", width-cur)
-	}
-	if cur == width {
-		return line
-	}
-	var builder strings.Builder
-	seen := 0
-	in_escape := false
-	for index := 0; index < len(line); {
-		if line[index] == '\x1b' {
-			in_escape = true
-			builder.WriteByte(line[index])
-			index++
-			continue
-		}
-		if in_escape {
-			builder.WriteByte(line[index])
-			if (line[index] >= 'a' && line[index] <= 'z') ||
-				(line[index] >= 'A' && line[index] <= 'Z') {
-				in_escape = false
-			}
-			index++
-			continue
-		}
-		r, size := utf8.DecodeRuneInString(line[index:])
-		if seen >= width {
-			break
-		}
-		builder.WriteRune(r)
-		seen++
-		index += size
-	}
-	builder.WriteString(ansi_reset)
-	return builder.String()
 }
