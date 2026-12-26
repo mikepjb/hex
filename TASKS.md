@@ -61,3 +61,9 @@ Undone work, live-testing feedback, and future features.
   enforced inside the sandbox).
 - [ ] **Configurable rulesets / modes** (e.g. toggling bounded 300-line
   enforcement vs. unrestricted mode).
+
+## 5. Misc/Extras
+
+- Diff/code display could be improved, no syntax highlighting at the moment and
+  the background green/reds aren't the best colors (red actually looks
+  reddy/blue/brown kinda thing.
