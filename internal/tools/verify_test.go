@@ -1,0 +1,78 @@
+package tools
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"hex/internal/provider"
+	"hex/internal/verify"
+)
+
+func TestVerifyToolReportsDiagnosticsAndErrors(t *testing.T) {
+	reg, err := NewRegistry(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	missing := reg.Execute(context.Background(), provider.ToolCall{Name: "verify"})
+	if !missing.IsError || !strings.Contains(missing.Output, "verifier is not configured") {
+		t.Fatalf("expected unconfigured verifier error, got %+v", missing)
+	}
+
+	want_report := verify.Report{
+		AddedNonBlankLines: 12,
+		Diagnostics: []verify.Diagnostic{{
+			Path:      "main.go",
+			LineStart: 3,
+			Column:    101,
+			Severity:  verify.SeverityError,
+			Rule:      "line-length-max",
+			Message:   "line is 120 columns (max 100)",
+		}},
+	}
+	reg.SetVerifier(func(_ context.Context, work_dir string) (verify.Report, error) {
+		if work_dir == "" {
+			t.Fatal("verifier received empty work_dir")
+		}
+		return want_report, nil
+	})
+	if !hasSpec(reg.Specs(), "verify") {
+		t.Fatal("expected verify tool spec once a verifier is configured")
+	}
+
+	res := reg.Execute(context.Background(), provider.ToolCall{Name: "verify"})
+	if !res.IsError || !strings.Contains(res.Output, "line-length-max") ||
+		!strings.Contains(res.Output, "12 added non-blank lines") {
+		t.Fatalf("unexpected verify output: %+v", res)
+	}
+	if !strings.Contains(res.Summary, "1 diagnostics") {
+		t.Fatalf("unexpected verify summary: %q", res.Summary)
+	}
+
+	reg.SetVerifier(func(_ context.Context, _ string) (verify.Report, error) {
+		return verify.Report{AddedNonBlankLines: 4}, nil
+	})
+	clean := reg.Execute(context.Background(), provider.ToolCall{Name: "verify"})
+	if clean.IsError || !strings.Contains(clean.Output, "clean") {
+		t.Fatalf("expected clean verify result, got %+v", clean)
+	}
+
+	reg.SetVerifier(func(_ context.Context, _ string) (verify.Report, error) {
+		return verify.Report{}, errors.New("git diff failed")
+	})
+	failed := reg.Execute(context.Background(), provider.ToolCall{Name: "verify"})
+	if !failed.IsError || !strings.Contains(failed.Output, "git diff failed") {
+		t.Fatalf("expected verifier error surfaced, got %+v", failed)
+	}
+}
+
+func hasSpec(specs []provider.ToolSpec, name string) bool {
+	for _, spec := range specs {
+		if spec.Name == name {
+			return true
+		}
+	}
+	return false
+}

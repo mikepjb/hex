@@ -12,9 +12,6 @@ as `[x]` in the commit that finishes them and are dropped from this list.
   jank without vision.
 - [ ] **TUI input & resize commands:** `send_key`, `type_text`, and `resize`
   over `/command` to reproduce rendering bugs deterministically.
-- [ ] **LLM-triggered verification:** the model can't verify on demand mid-turn
-  (it asked if `hex verify` exists). Expose the verifier as a chat tool, or add
-  a `hex verify` CLI/slash command over the same verifier.
 
 ## 2. Verification Adapters & Extensibility (`PLAN.md` Steps 10 & 12)
 
@@ -53,3 +50,7 @@ as `[x]` in the commit that finishes them and are dropped from this list.
   that changes (although I don't know why there are 2 non-bg blocks in the line
   or what decides which position they end up in)
 - really long sessions lag when scrolling.
+- hex does not seem to use subagents very often, let's investigate why and see
+  if we can find a way to encourage this use (in order to save tokens and
+  context) - also consider implementing todo list if this would help the
+  orchestrating agent delegate better.

@@ -36,6 +36,7 @@ type Registry struct {
 	subagent_on  func(string, string, string, string)
 	child_on     func(string, engine.Entry)
 	schedules    *schedule.Store
+	verifier     VerifyFunc
 }
 
 func NewRegistry(work_dir string, hex_exe string) (*Registry, error) {
@@ -89,6 +90,14 @@ func (reg *Registry) emitSubagentChild(call_id string, entry engine.Entry) {
 	}
 }
 
+// SetVerifier enables the `verify` chat tool so the model can run Hex's
+// verification checks mid-turn instead of waiting for the post-turn pass.
+func (reg *Registry) SetVerifier(verifier VerifyFunc) {
+	reg.mu.Lock()
+	reg.verifier = verifier
+	reg.mu.Unlock()
+}
+
 func (reg *Registry) SetScheduleStore(store *schedule.Store) {
 	reg.mu.Lock()
 	reg.schedules = store
@@ -111,10 +120,14 @@ func (reg *Registry) Specs() []provider.ToolSpec {
 	specs := coreToolSpecs()
 	reg.mu.RLock()
 	has_subagent := reg.subagent_run != nil
+	has_verifier := reg.verifier != nil
 	has_schedules := reg.schedules != nil
 	reg.mu.RUnlock()
 	if has_subagent {
 		specs = append(specs, delegateSubagentSpec())
+	}
+	if has_verifier {
+		specs = append(specs, verifyToolSpec())
 	}
 	if has_schedules {
 		specs = append(specs, scheduleToolSpecs()...)
@@ -205,6 +218,8 @@ func (reg *Registry) Execute(ctx context.Context, call provider.ToolCall) engine
 		return reg.execBash(ctx, call.Arguments)
 	case "todo":
 		return reg.execTodo(call.Arguments)
+	case "verify":
+		return reg.execVerify(ctx)
 	case "delegate_subagent":
 		return reg.execDelegateSubagent(ctx, call)
 	case "schedule_create":

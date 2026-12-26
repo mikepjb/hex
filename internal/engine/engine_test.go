@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"hex/internal/provider"
@@ -143,6 +144,52 @@ func TestEngineDispatchCommandsAndLayoutFrame(t *testing.T) {
 	res, err = eng.DispatchCommand(context.Background(), Command{Action: "close_modal"})
 	if err != nil || res.State.ActiveModal != "" {
 		t.Fatalf("close_modal failed: %+v, err=%v", res, err)
+	}
+}
+
+func TestEngineVerifyCommandUpdatesLastVerify(t *testing.T) {
+	eng := New(Options{
+		ProviderName: "fake",
+		ModelName:    "luna",
+		WorkDir:      "/tmp/hex-verify-test",
+	})
+
+	res, err := eng.DispatchCommand(context.Background(), Command{Action: "verify"})
+	if err == nil || res.OK {
+		t.Fatalf("expected verify without a verifier to fail, got %+v, err=%v", res, err)
+	}
+
+	report := verify.Report{
+		AddedNonBlankLines: 7,
+		Diagnostics: []verify.Diagnostic{{
+			Path:      "main.go",
+			LineStart: 2,
+			Column:    1,
+			Severity:  verify.SeverityWarning,
+			Rule:      "blank-line-hygiene",
+			Message:   "collapse consecutive blank lines",
+		}},
+	}
+	eng.verifier = func(_ context.Context, work_dir string) (verify.Report, error) {
+		if work_dir != "/tmp/hex-verify-test" {
+			t.Fatalf("verifier work_dir = %q", work_dir)
+		}
+		return report, nil
+	}
+
+	res, err = eng.DispatchCommand(context.Background(), Command{Action: "verify"})
+	if err != nil || !res.OK {
+		t.Fatalf("verify command failed: %+v, err=%v", res, err)
+	}
+	if !strings.Contains(res.Message, "blank-line-hygiene") {
+		t.Fatalf("expected diagnostics in message, got %q", res.Message)
+	}
+	last := eng.LastVerify()
+	if last == nil || last.AddedNonBlankLines != 7 || len(last.Diagnostics) != 1 {
+		t.Fatalf("expected last_verify populated, got %+v", last)
+	}
+	if res.State == nil || res.State.LastVerify == nil {
+		t.Fatalf("expected snapshot to include last_verify, got %+v", res.State)
 	}
 }
 

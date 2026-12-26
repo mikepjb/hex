@@ -299,6 +299,8 @@ func (eng *Engine) DispatchCommand(ctx context.Context, cmd Command) (CommandRes
 		}
 		eng.SetLayoutFrame(*cmd.Layout)
 		return eng.resultWithState(nil)
+	case "verify":
+		return eng.cmdVerify(ctx)
 	case "switch_model":
 		return eng.resultWithState(eng.SwitchModel(cmd.Provider, cmd.Model))
 	case "toggle_todo":
@@ -320,6 +322,33 @@ func (eng *Engine) resultWithState(err error) (CommandResult, error) {
 	}
 	snap := eng.Snapshot()
 	return CommandResult{OK: true, State: &snap}, nil
+}
+
+// cmdVerify runs the configured verifier on demand and returns its diagnostics
+// as the command message so the TUI slash command (or a JSON client) can show
+// verification output mid-turn instead of waiting for the post-turn pass.
+func (eng *Engine) cmdVerify(ctx context.Context) (CommandResult, error) {
+	eng.mu.RLock()
+	verifier := eng.verifier
+	work_dir := eng.session.WorkDir
+	eng.mu.RUnlock()
+	if verifier == nil {
+		return eng.resultWithState(errors.New("verifier is not configured"))
+	}
+	report, err := verifier(ctx, work_dir)
+	if err != nil {
+		eng.mu.Lock()
+		eng.last_verify = nil
+		eng.notifyLocked("verify")
+		eng.mu.Unlock()
+		return eng.resultWithState(err)
+	}
+	eng.mu.Lock()
+	eng.last_verify = cloneVerifyReport(&report)
+	eng.notifyLocked("verify")
+	snap := eng.snapshotLocked()
+	eng.mu.Unlock()
+	return CommandResult{OK: true, Message: report.FormatText(), State: &snap}, nil
 }
 
 func (eng *Engine) cmdSetModal(modal string) (CommandResult, error) {
