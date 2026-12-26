@@ -113,8 +113,10 @@ func padColumns(text string, cols int) string {
 // truncatePlain collapses newlines to spaces and clips text to max_cols
 // terminal columns, marking the cut with an ellipsis. A wide glyph that would
 // straddle the budget is dropped whole, so the result never exceeds max_cols.
+// Tabs become spaces up front for the same reason wrapPlain expands them: the
+// column budget is only meaningful if the terminal renders what was counted.
 func truncatePlain(text string, max_cols int) string {
-	return clipColumns(flattenPlain(text), max_cols, ellipsis_columns)
+	return clipColumns(expandTabs(flattenPlain(text)), max_cols, ellipsis_columns)
 }
 
 func flattenPlain(text string) string {
@@ -152,12 +154,58 @@ func clipColumns(text string, max_cols int, reserve int) string {
 	return builder.String()
 }
 
+// expandTabs rewrites tab bytes as the spaces our tab-stop math already
+// credits them with. A raw tab must never reach the terminal: the terminal
+// expands it against screen-absolute stops of its own, so the rendered row
+// comes out wider than computed, autowraps, and leaves stale cells behind.
+// Expanding with nextColumns keeps visibleWidth unchanged, so callers that
+// padded or clipped around the tab math stay consistent.
+func expandTabs(text string) string {
+	if !strings.ContainsRune(text, '\t') {
+		return text
+	}
+	var builder strings.Builder
+	builder.Grow(len(text))
+	column := 0
+	in_escape := false
+	for index := 0; index < len(text); {
+		if text[index] == '\x1b' {
+			in_escape = true
+			builder.WriteByte(text[index])
+			index++
+			continue
+		}
+		if in_escape {
+			builder.WriteByte(text[index])
+			if (text[index] >= 'a' && text[index] <= 'z') ||
+				(text[index] >= 'A' && text[index] <= 'Z') {
+				in_escape = false
+			}
+			index++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(text[index:])
+		index += size
+		step := nextColumns(r, column)
+		if r == '\t' {
+			builder.WriteString(strings.Repeat(" ", step))
+		} else {
+			builder.WriteRune(r)
+		}
+		column += step
+	}
+	return builder.String()
+}
+
 // fitVisible pads or clips a rendered line to exactly width terminal columns,
-// preserving SGR escapes so background fills reach the row's right edge.
+// preserving SGR escapes so background fills reach the row's right edge. Tabs
+// are expanded to spaces first so a raw tab can never disagree with the
+// terminal's own screen-absolute expansion.
 func fitVisible(line string, width int) string {
 	if width <= 0 {
 		return ""
 	}
+	line = expandTabs(line)
 	cur := visibleWidth(line)
 	if cur < width {
 		return line + strings.Repeat(" ", width-cur)

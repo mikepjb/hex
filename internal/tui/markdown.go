@@ -173,8 +173,10 @@ func (renderer *MarkdownRenderer) styleInline(line string) string {
 // wrapPlain wraps text to width terminal columns, keeping words whole where a
 // word fits on a row of its own and hard-breaking the ones that never fit.
 // Width is measured in columns, not runes, so a row of wide glyphs can't
-// overshoot the budget it was given.
+// overshoot the budget it was given. Tabs are expanded first so every row's
+// padding is counted in spaces the terminal cannot re-interpret.
 func wrapPlain(text string, width int) []string {
+	text = expandTabs(text)
 	if width <= 0 || visibleWidth(text) <= width {
 		return []string{text}
 	}
