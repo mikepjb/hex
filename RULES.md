@@ -1,7 +1,8 @@
 # Hex Rules Catalog
 
 Rules use descriptive names that state the invariant directly rather than naming
-an author or style guide. Enforcement kinds:
+an author or style guide. All enforced rules are hard rules: a violation is a
+failure to fix, never advice. Enforcement kinds:
 
 - `lint`: deterministic line/indent, token, or AST check in the rule engine or
   language adapter
@@ -83,12 +84,13 @@ an author or style guide. Enforcement kinds:
 
 - Start with a fast, language-agnostic verification engine in Go using line/indent
   scanning and `rg` where helpful, scoped to added lines via `git diff -U0`.
-- Purely lexical rules (`line-length-max`, `diff-additions-max`, etc.) are hard
-  errors; structural heuristics (`function-length-max`, `hoist-loop-invariant-if`,
-  `no-scalar-loop-wrapper`, `no-internal-param-guard`) start as deterministic
-  checks with explicit allowlists/exclusions and escalate to AST/language
-  adapters (`go/analysis`, ESLint, Checkstyle, `std.zig.Ast`) only when
-  heuristics are too noisy.
+- Every mechanically enforced rule is a hard rule: a diagnostic is a failure
+  that must be resolved, not advice, so there is no severity/advisory tier.
+  Structural heuristics (`function-length-max`, `hoist-loop-invariant-if`,
+  `no-scalar-loop-wrapper`, `no-internal-param-guard`) get explicit
+  allowlists/exclusions and escalate to AST/language adapters (`go/analysis`,
+  ESLint, Checkstyle, `std.zig.Ast`) when heuristics are too noisy, rather than
+  being downgraded.
 - Rules marked `review` stay in prompts and review checklists rather than
   becoming brittle regexes.
 - Target languages for later adapters: Go, TypeScript/JavaScript, Java, Zig.

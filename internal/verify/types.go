@@ -5,13 +5,6 @@ import (
 	"strings"
 )
 
-type Severity string
-
-const (
-	SeverityError   Severity = "error"
-	SeverityWarning Severity = "warning"
-)
-
 const (
 	addition_count_default uint32 = 300
 	line_length_default    uint32 = 100
@@ -27,23 +20,23 @@ type LineRange struct {
 	End   uint32 `json:"end"`
 }
 
+// Diagnostic is a single rule violation. Every rule is a hard rule: there is
+// no advisory tier, so any diagnostic must be resolved before a turn ends.
 type Diagnostic struct {
-	Path      string   `json:"path"`
-	LineStart uint32   `json:"line_start"`
-	LineEnd   uint32   `json:"line_end"`
-	Column    uint32   `json:"column"`
-	Severity  Severity `json:"severity"`
-	Rule      string   `json:"rule"`
-	Message   string   `json:"message"`
+	Path      string `json:"path"`
+	LineStart uint32 `json:"line_start"`
+	LineEnd   uint32 `json:"line_end"`
+	Column    uint32 `json:"column"`
+	Rule      string `json:"rule"`
+	Message   string `json:"message"`
 }
 
 func (diagnostic Diagnostic) Format() string {
 	return fmt.Sprintf(
-		"%s:%d:%d: [%s] %s: %s",
+		"%s:%d:%d: %s: %s",
 		diagnostic.Path,
 		diagnostic.LineStart,
 		diagnostic.Column,
-		diagnostic.Severity,
 		diagnostic.Rule,
 		diagnostic.Message,
 	)
@@ -82,7 +75,15 @@ func (report Report) FormatText() string {
 		return builder.String()
 	}
 	fmt.Fprintf(&builder, "verify: %d diagnostics\n", len(report.Diagnostics))
-	for _, diagnostic := range report.Diagnostics {
+	builder.WriteString(FormatDiagnostics(report.Diagnostics))
+	return builder.String()
+}
+
+// FormatDiagnostics renders diagnostics as one "- path:line:col: rule: message"
+// line each, used by both report and per-edit feedback.
+func FormatDiagnostics(diagnostics []Diagnostic) string {
+	var builder strings.Builder
+	for _, diagnostic := range diagnostics {
 		builder.WriteString("- ")
 		builder.WriteString(diagnostic.Format())
 		builder.WriteString("\n")
@@ -90,11 +91,8 @@ func (report Report) FormatText() string {
 	return strings.TrimRight(builder.String(), "\n")
 }
 
-func (report Report) HasErrors() bool {
-	for _, diagnostic := range report.Diagnostics {
-		if diagnostic.Severity == SeverityError {
-			return true
-		}
-	}
-	return false
+// HasDiagnostics reports whether any rule was violated. Since rules are hard
+// rules, that is the signal to feed diagnostics back and retry.
+func (report Report) HasDiagnostics() bool {
+	return len(report.Diagnostics) > 0
 }

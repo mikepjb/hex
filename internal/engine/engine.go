@@ -800,7 +800,7 @@ func (eng *Engine) runPostTurnVerify(ctx context.Context) (string, bool) {
 	for _, diag := range report.Diagnostics {
 		lines = append(lines, "- "+diag.Format())
 	}
-	return strings.Join(lines, "\n"), report.HasErrors()
+	return strings.Join(lines, "\n"), report.HasDiagnostics()
 }
 
 func (eng *Engine) appendEntryLocked(entry Entry) {

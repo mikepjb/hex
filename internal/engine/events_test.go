@@ -43,7 +43,7 @@ func newVerifyEventEngine(work_dir string) *Engine {
 				AddedNonBlankLines: 12,
 				Diagnostics: []verify.Diagnostic{{
 					Path: "a.go", LineStart: 1, Column: 101,
-					Severity: verify.SeverityError, Rule: "line-length-max",
+					Rule:    "line-length-max",
 					Message: "line is 110 columns (max 100)",
 				}},
 			}, nil

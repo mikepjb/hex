@@ -708,7 +708,7 @@ func runVerify() int {
 		return 1
 	}
 	fmt.Println(report.FormatText())
-	if report.HasErrors() {
+	if report.HasDiagnostics() {
 		return 1
 	}
 	return 0

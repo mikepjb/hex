@@ -34,7 +34,6 @@ func Verify(ctx context.Context, options Options) (Report, error) {
 			LineStart: 1,
 			LineEnd:   1,
 			Column:    1,
-			Severity:  SeverityError,
 			Rule:      "diff-additions-max",
 			Message: fmt.Sprintf(
 				"added %d non-blank lines (max %d); split into reviewable blocks",
@@ -108,7 +107,6 @@ func checkLineRules(
 				LineStart: line_number,
 				LineEnd:   line_number,
 				Column:    options.LineLengthMax + 1,
-				Severity:  SeverityError,
 				Rule:      "line-length-max",
 				Message: fmt.Sprintf(
 					"line is %d columns (max %d)",
@@ -123,7 +121,6 @@ func checkLineRules(
 				LineStart: line_number,
 				LineEnd:   line_number,
 				Column:    1,
-				Severity:  SeverityWarning,
 				Rule:      "blank-line-hygiene",
 				Message:   "collapse consecutive blank lines into a single blank line",
 			})
@@ -136,7 +133,6 @@ func checkLineRules(
 					LineStart: line_number,
 					LineEnd:   line_number,
 					Column:    1,
-					Severity:  SeverityWarning,
 					Rule:      "equal-length-paired-names",
 					Message:   "avoid 'dest'/'dst'; prefer equal-length 'source'/'target'",
 				})
@@ -183,7 +179,6 @@ func checkFunctionLengths(
 					LineStart: func_start,
 					LineEnd:   line_number,
 					Column:    1,
-					Severity:  SeverityWarning,
 					Rule:      "function-length-max",
 					Message: fmt.Sprintf(
 						"function spans %d lines (max %d)",
@@ -317,7 +312,6 @@ func checkLoopBodyIfs(
 				LineStart: line_number,
 				LineEnd:   line_number,
 				Column:    1,
-				Severity:  SeverityWarning,
 				Rule:      "hoist-loop-invariant-if",
 				Message:   "condition appears loop-invariant; consider hoisting",
 			})

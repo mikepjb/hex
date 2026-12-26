@@ -150,7 +150,6 @@ func TestSlashVerifyRunsVerifier(t *testing.T) {
 					Path:      "a.go",
 					LineStart: 1,
 					Column:    1,
-					Severity:  verify.SeverityError,
 					Rule:      "diff-additions-max",
 					Message:   "too many lines",
 				}},

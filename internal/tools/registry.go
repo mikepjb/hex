@@ -37,6 +37,9 @@ type Registry struct {
 	child_on     func(string, engine.Entry)
 	schedules    *schedule.Store
 	verifier     VerifyFunc
+	// edit_diagnostics_on reports whether write/edit run the per-file rule
+	// checks inline, so rule violations surface on the edit that caused them.
+	edit_diagnostics_on bool
 }
 
 func NewRegistry(work_dir string, hex_exe string) (*Registry, error) {
@@ -45,8 +48,9 @@ func NewRegistry(work_dir string, hex_exe string) (*Registry, error) {
 		return nil, err
 	}
 	return &Registry{
-		policy:  policy,
-		hex_exe: hex_exe,
+		policy:              policy,
+		hex_exe:             hex_exe,
+		edit_diagnostics_on: true,
 	}, nil
 }
 

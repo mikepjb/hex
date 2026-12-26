@@ -76,7 +76,7 @@ func TestEngineToolLoopVerifyFeedbackAndSessionResume(t *testing.T) {
 				return verify.Report{
 					Diagnostics: []verify.Diagnostic{{
 						Path: "a.go", LineStart: 1, Column: 101,
-						Severity: verify.SeverityError, Rule: "line-length-max",
+						Rule:    "line-length-max",
 						Message: "line is 110 columns (max 100)",
 					}},
 				}, nil
@@ -165,7 +165,6 @@ func TestEngineVerifyCommandUpdatesLastVerify(t *testing.T) {
 			Path:      "main.go",
 			LineStart: 2,
 			Column:    1,
-			Severity:  verify.SeverityWarning,
 			Rule:      "blank-line-hygiene",
 			Message:   "collapse consecutive blank lines",
 		}},

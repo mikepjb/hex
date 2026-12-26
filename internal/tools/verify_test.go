@@ -27,7 +27,6 @@ func TestVerifyToolReportsDiagnosticsAndErrors(t *testing.T) {
 			Path:      "main.go",
 			LineStart: 3,
 			Column:    101,
-			Severity:  verify.SeverityError,
 			Rule:      "line-length-max",
 			Message:   "line is 120 columns (max 100)",
 		}},
@@ -75,4 +74,56 @@ func hasSpec(specs []provider.ToolSpec, name string) bool {
 		}
 	}
 	return false
+}
+
+func TestWriteAndEditReportInlineRuleViolations(t *testing.T) {
+	reg, err := NewRegistry(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	long_line := strings.Repeat("x", 120)
+	write_res := reg.Execute(context.Background(), provider.ToolCall{
+		Name:      "write",
+		Arguments: `{"path":"long.go","content":"package demo\nvar x = ` + long_line + `\n"}`,
+	})
+	if !write_res.IsError || !write_res.Mutated {
+		t.Fatalf("expected violation flagged on write, got %+v", write_res)
+	}
+	if !strings.Contains(write_res.Output, "line-length-max") ||
+		!strings.Contains(write_res.Output, "long.go:2") {
+		t.Fatalf("expected line-length-max diagnostic in output, got %q", write_res.Output)
+	}
+	if !strings.Contains(write_res.Summary, "1 diagnostics") {
+		t.Fatalf("expected diagnostic count in summary, got %q", write_res.Summary)
+	}
+
+	clean_res := reg.Execute(context.Background(), provider.ToolCall{
+		Name:      "write",
+		Arguments: `{"path":"clean.go","content":"package demo\n\nvar x = 1\n"}`,
+	})
+	if clean_res.IsError || strings.Contains(clean_res.Output, "rule violations") {
+		t.Fatalf("expected clean write, got %+v", clean_res)
+	}
+
+	edit_res := reg.Execute(context.Background(), provider.ToolCall{
+		Name: "edit",
+		Arguments: `{"path":"clean.go","old_string":"var x = 1",` +
+			`"new_string":"var x = 1\n\n\nvar y = 2"}`,
+	})
+	if !edit_res.IsError {
+		t.Fatalf("expected blank-line-hygiene flagged on edit, got %+v", edit_res)
+	}
+	if !strings.Contains(edit_res.Output, "blank-line-hygiene") {
+		t.Fatalf("expected blank-line-hygiene diagnostic, got %q", edit_res.Output)
+	}
+
+	fixed := reg.Execute(context.Background(), provider.ToolCall{
+		Name: "edit",
+		Arguments: `{"path":"clean.go","old_string":"var x = 1\n\n\nvar y = 2",` +
+			`"new_string":"var x = 1\n\nvar y = 2"}`,
+	})
+	if fixed.IsError {
+		t.Fatalf("expected violation cleared after fix, got %+v", fixed)
+	}
 }

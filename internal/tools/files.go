@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"hex/internal/engine"
+	"hex/internal/verify"
 )
 
 func (reg *Registry) execRead(raw_args string) engine.ToolExecution {
@@ -74,12 +75,13 @@ func (reg *Registry) execWrite(raw_args string) engine.ToolExecution {
 		return toolError("write "+args.Path, err)
 	}
 	rel := displayPath(reg.policy.WorkDir, resolved)
-	return engine.ToolExecution{
-		Output:  fmt.Sprintf("wrote %s (%d bytes)", rel, len(args.Content)),
-		Summary: "write " + rel,
-		Diff:    buildUnifiedDiff(rel, previous, args.Content),
-		Mutated: true,
-	}
+	return reg.mutatedFileResult(
+		"write",
+		rel,
+		fmt.Sprintf("wrote %s (%d bytes)", rel, len(args.Content)),
+		buildUnifiedDiff(rel, previous, args.Content),
+		args.Content,
+	)
 }
 
 func (reg *Registry) execEdit(raw_args string) engine.ToolExecution {
@@ -122,12 +124,62 @@ func (reg *Registry) execEdit(raw_args string) engine.ToolExecution {
 		return toolError("edit "+args.Path, err)
 	}
 	rel := displayPath(reg.policy.WorkDir, resolved)
-	return engine.ToolExecution{
-		Output:  fmt.Sprintf("edited %s (%d replacement(s))", rel, count),
-		Summary: "edit " + rel,
-		Diff:    buildUnifiedDiff(rel, original, updated),
-		Mutated: true,
+	return reg.mutatedFileResult(
+		"edit",
+		rel,
+		fmt.Sprintf("edited %s (%d replacement(s))", rel, count),
+		buildUnifiedDiff(rel, original, updated),
+		updated,
+	)
+}
+
+// mutatedFileResult builds the tool result for a file mutation and, when
+// inline diagnostics are on, appends any rule violations in the new content
+// to the output so the model sees them on the very next round instead of only
+// in the post-turn verification pass.
+func (reg *Registry) mutatedFileResult(
+	tool_name string,
+	rel_path string,
+	output string,
+	diff string,
+	content string,
+) engine.ToolExecution {
+	diagnostics := reg.inlineDiagnostics(rel_path, content)
+	if len(diagnostics) == 0 {
+		return engine.ToolExecution{
+			Output:  output,
+			Summary: tool_name + " " + rel_path,
+			Diff:    diff,
+			Mutated: true,
+		}
 	}
+	return engine.ToolExecution{
+		Output: fmt.Sprintf(
+			"%s\nrule violations in %s (must be fixed):\n%s",
+			output,
+			rel_path,
+			verify.FormatDiagnostics(diagnostics),
+		),
+		Summary: fmt.Sprintf("%s %s (%d diagnostics)", tool_name, rel_path, len(diagnostics)),
+		Diff:    diff,
+		Mutated: true,
+		IsError: true,
+	}
+}
+
+// inlineDiagnostics runs the per-file rule checks over the whole file: the
+// caller has the full content in hand, so the changed lines are the whole file
+// and no diff scoping is needed.
+func (reg *Registry) inlineDiagnostics(rel_path string, content string) []verify.Diagnostic {
+	reg.mu.RLock()
+	enabled := reg.edit_diagnostics_on
+	reg.mu.RUnlock()
+	if !enabled {
+		return nil
+	}
+	line_count := uint32(len(strings.Split(content, "\n")))
+	ranges := []verify.LineRange{{Start: 1, End: line_count}}
+	return verify.CheckFile(rel_path, content, ranges, verify.DefaultOptions(reg.policy.WorkDir))
 }
 
 func readBoundedText(path string, bytes_max int64) (string, error) {

@@ -43,6 +43,6 @@ func (reg *Registry) execVerify(ctx context.Context) engine.ToolExecution {
 	return engine.ToolExecution{
 		Output:  report.FormatText(),
 		Summary: summary,
-		IsError: report.HasErrors(),
+		IsError: report.HasDiagnostics(),
 	}
 }

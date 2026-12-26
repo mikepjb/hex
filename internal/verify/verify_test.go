@@ -93,7 +93,7 @@ func TestCheckFileFunctionLengthMax(t *testing.T) {
 	}
 	builder.WriteString("}\n")
 
-	// Touched inside the 72-line function -> should report warning.
+	// Touched inside the 72-line function -> reports a violation.
 	diags := CheckFile(
 		"demo.go",
 		builder.String(),
@@ -101,7 +101,7 @@ func TestCheckFileFunctionLengthMax(t *testing.T) {
 		DefaultOptions("."),
 	)
 	if len(diags) != 1 || diags[0].Rule != "function-length-max" {
-		t.Fatalf("expected function-length-max warning, got %+v", diags)
+		t.Fatalf("expected function-length-max diagnostic, got %+v", diags)
 	}
 
 	// Untouched line outside function -> should report nothing.
@@ -166,7 +166,7 @@ func TestVerifyDiffAdditionsMaxInGitRepo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Verify failed: %v", err)
 	}
-	if report.AddedNonBlankLines != 5 || !report.HasErrors() {
+	if report.AddedNonBlankLines != 5 || !report.HasDiagnostics() {
 		t.Fatalf("expected 5 added lines with error, got %+v", report)
 	}
 
@@ -175,7 +175,7 @@ func TestVerifyDiffAdditionsMaxInGitRepo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Verify failed: %v", err)
 	}
-	if report_ok.HasErrors() {
+	if report_ok.HasDiagnostics() {
 		t.Fatalf("expected pass at exact boundary 5, got %+v", report_ok)
 	}
 }
