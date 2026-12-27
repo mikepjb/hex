@@ -891,8 +891,10 @@ func TestModelModalFuzzyFilterAndSelection(t *testing.T) {
 	}
 	screen, _ := app.RenderFrame()
 	plain := StripANSI(screen)
-	if !strings.Contains(plain, "filter:\"sonnet\"") {
-		t.Fatalf("expected filter query in modal title, screen=%q", plain)
+	// The query is drawn with a caret where the next rune lands, so the
+	// readline motions have something to show for themselves.
+	if !strings.Contains(plain, "filter:\"sonnet▏\"") {
+		t.Fatalf("expected filter query and caret in modal title, screen=%q", plain)
 	}
 	if strings.Contains(plain, "google/gemini-neon") {
 		t.Fatalf("expected non-matching model hidden, screen=%q", plain)
@@ -1241,5 +1243,103 @@ func TestExpandedToolOutputNamesClippedRows(t *testing.T) {
 	// One summary row plus the box, which stays inside its own budget.
 	if len(rows) > 1+tool_output_rows_max+2 {
 		t.Fatalf("box grew past its row budget: %d rows", len(rows))
+	}
+}
+
+// The model picker's query is a text field, so the prompt's readline bindings
+// work there too: Ctrl+A/Ctrl+E, word motion, and the kills. Without them a
+// mistyped query could only be backspaced from the end.
+func TestModelModalFilterReadlineBindings(t *testing.T) {
+	eng := engine.New(engine.Options{
+		ProviderName: "google",
+		ModelName:    "gemini-neon",
+	})
+	app := NewApp(eng, "#78a9ff")
+	app.SetSize(100, 30)
+	app.SetModalInfo(ModalInfo{Models: []ModelOption{
+		{Provider: "openai", Model: "sonnet"},
+	}})
+	app.HandleKey(KeyEvent{Name: "alt+m"})
+	typeText := func(text string) {
+		for _, r := range text {
+			app.HandleKey(KeyEvent{Rune: r})
+		}
+	}
+	typeText("openai sonnet")
+	if got := app.modal_filter.Value(); got != "openai sonnet" {
+		t.Fatalf("expected the typed query, got %q", got)
+	}
+	// Ctrl+W kills back to the previous whitespace boundary.
+	app.HandleKey(KeyEvent{Name: "ctrl+w"})
+	if got := app.modal_filter.Value(); got != "openai " {
+		t.Fatalf("ctrl+w must kill the last word, got %q", got)
+	}
+	// Ctrl+A moves to the start, so typing lands before what is there.
+	app.HandleKey(KeyEvent{Name: "ctrl+a"})
+	typeText("x")
+	if got := app.modal_filter.Value(); got != "xopenai " {
+		t.Fatalf("ctrl+a must move to the line start, got %q", got)
+	}
+	// Ctrl+E moves to the end again.
+	app.HandleKey(KeyEvent{Name: "ctrl+e"})
+	typeText("y")
+	if got := app.modal_filter.Value(); got != "xopenai y" {
+		t.Fatalf("ctrl+e must move to the line end, got %q", got)
+	}
+	// Ctrl+U kills from the cursor to the start of the query.
+	app.HandleKey(KeyEvent{Name: "ctrl+u"})
+	if got := app.modal_filter.Value(); got != "" {
+		t.Fatalf("ctrl+u must kill to the line start, got %q", got)
+	}
+	// Ctrl+Y yanks the kill buffer back.
+	app.HandleKey(KeyEvent{Name: "ctrl+y"})
+	if got := app.modal_filter.Value(); got != "xopenai y" {
+		t.Fatalf("ctrl+y must yank the killed text back, got %q", got)
+	}
+}
+
+// Ctrl+K in the picker's field kills to the end of the query rather than moving
+// the selection: it is a text field first. The selection keeps Ctrl+P/Ctrl+N.
+func TestModelModalCtrlKEditsTheQueryNotTheSelection(t *testing.T) {
+	eng := engine.New(engine.Options{
+		ProviderName: "openai",
+		ModelName:    "sol",
+	})
+	app := NewApp(eng, "#78a9ff")
+	app.SetSize(100, 30)
+	app.SetModalInfo(ModalInfo{Models: []ModelOption{
+		{Provider: "openai", Model: "alpha-one"},
+		{Provider: "openai", Model: "alpha-two"},
+	}})
+	app.HandleKey(KeyEvent{Name: "alt+m"})
+	for _, r := range "alpha" {
+		app.HandleKey(KeyEvent{Rune: r})
+	}
+	app.HandleKey(KeyEvent{Name: "down"})
+	if app.modal_idx != 1 {
+		t.Fatalf("expected the selection on row 2, got %d", app.modal_idx)
+	}
+	// Ctrl+K kills from the cursor to the end of the query: at the end of a
+	// query it is a no-op, and crucially it does not move the selection up.
+	app.HandleKey(KeyEvent{Name: "ctrl+k"})
+	if got := app.modal_filter.Value(); got != "alpha" {
+		t.Fatalf("ctrl+k at the end of the query must not edit it, got %q", got)
+	}
+	if app.modal_idx != 1 {
+		t.Fatalf("ctrl+k must not move the selection, got %d", app.modal_idx)
+	}
+	// From the start of the query it clears what follows, which is the kill a
+	// readline user expects.
+	app.HandleKey(KeyEvent{Name: "ctrl+a"})
+	app.HandleKey(KeyEvent{Name: "ctrl+k"})
+	if got := app.modal_filter.Value(); got != "" {
+		t.Fatalf("ctrl+k from the start must clear the query, got %q", got)
+	}
+	// Typing after a kill puts the selection back on the first match.
+	for _, r := range "two" {
+		app.HandleKey(KeyEvent{Rune: r})
+	}
+	if app.modal_idx != 0 {
+		t.Fatalf("a new query must reset the selection, got %d", app.modal_idx)
 	}
 }

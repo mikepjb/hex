@@ -58,36 +58,41 @@ type KeyEvent struct {
 }
 
 type App struct {
-	engine            *engine.Engine
-	palette           Palette
-	markdown          *MarkdownRenderer
-	anim              *SparkAnim
-	tool_anim         *SparkAnim
-	composer          Composer
-	history           *InputHistory
-	kill_buffer       string
-	width             int
-	height            int
-	scroll_lines      int
-	frame_seq         uint64
-	turn_started      time.Time
-	git_branch        string
-	home_dir          string
-	notice            string
-	copy_fn           CopyFunc
-	files_cache       []string
-	picker_idx        int
-	last_plain        []string
-	dragging          bool
-	drag_start_col    int
-	drag_start_row    int
-	focused           bool
-	cursor_row        int
-	cursor_col        int
-	modal_mu          sync.RWMutex
-	modal_info        ModalInfo
-	modal_idx         int
-	modal_filter      string
+	engine         *engine.Engine
+	palette        Palette
+	markdown       *MarkdownRenderer
+	anim           *SparkAnim
+	tool_anim      *SparkAnim
+	composer       Composer
+	history        *InputHistory
+	kill_buffer    string
+	width          int
+	height         int
+	scroll_lines   int
+	frame_seq      uint64
+	turn_started   time.Time
+	git_branch     string
+	home_dir       string
+	notice         string
+	copy_fn        CopyFunc
+	files_cache    []string
+	picker_idx     int
+	last_plain     []string
+	dragging       bool
+	drag_start_col int
+	drag_start_row int
+	focused        bool
+	cursor_row     int
+	cursor_col     int
+	modal_mu       sync.RWMutex
+	modal_info     ModalInfo
+	modal_idx      int
+	// modal_filter is the model picker's fuzzy query. It is a Composer rather
+	// than a string so the modal gets the same readline bindings the prompt has:
+	// Ctrl+A/Ctrl+E, Ctrl+W, Ctrl+U/K, word motion, and a cursor the query is
+	// edited at instead of always appended to.
+	modal_filter      Composer
+	modal_kill_buffer string
 	profile_wizard    profileWizardState
 	redraw_ch         chan struct{}
 	frame_recording   bool

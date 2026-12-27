@@ -82,12 +82,12 @@ func (app *App) getModalInfo() ModalInfo {
 // visibleModelOptions applies the model picker's fuzzy filter to the profile's
 // selectable models.
 func (app *App) visibleModelOptions() []ModelOption {
-	return FilterModelOptions(app.getModalInfo().Models, app.modal_filter)
+	return FilterModelOptions(app.getModalInfo().Models, app.modal_filter.Value())
 }
 
 func (app *App) openModal(name string) {
 	app.modal_idx = 0
-	app.modal_filter = ""
+	app.modal_filter.Reset()
 	app.resetProfileWizard()
 	_, _ = app.engine.DispatchCommand(context.Background(), engine.Command{
 		Action: "open_modal",
@@ -97,7 +97,7 @@ func (app *App) openModal(name string) {
 
 func (app *App) closeModal() {
 	app.modal_idx = 0
-	app.modal_filter = ""
+	app.modal_filter.Reset()
 	app.resetProfileWizard()
 	_, _ = app.engine.DispatchCommand(context.Background(), engine.Command{
 		Action: "close_modal",
@@ -118,6 +118,12 @@ func (app *App) handleModalKey(active string, key KeyEvent) bool {
 	if active == "" {
 		return false
 	}
+	// The model picker's query is a text field, so its readline bindings are
+	// claimed before the list navigation below: Ctrl+K kills to the end of the
+	// query in a field, and only moves the selection in a plain list.
+	if active == ModalModels && app.handleModalFilterEditKey(key.Name) {
+		return true
+	}
 	switch key.Name {
 	case "esc":
 		if active == ModalProfiles && app.profileWizardBack() {
@@ -134,30 +140,65 @@ func (app *App) handleModalKey(active string, key KeyEvent) bool {
 		app.modal_idx++
 	case "enter":
 		app.activateModalItem(active)
-	case "backspace":
-		if active == ModalModels {
-			app.modal_filter = trimLastRune(app.modal_filter)
-			app.modal_idx = 0
-		}
 	default:
 		if key.Rune == ' ' && active == ModalTasks {
 			app.activateModalItem(active)
 			return true
 		}
 		if active == ModalModels && key.Rune >= 32 {
-			app.modal_filter += string(key.Rune)
+			app.modal_filter.Insert(key.Rune)
 			app.modal_idx = 0
 		}
 	}
 	return true
 }
 
-func trimLastRune(text string) string {
-	runes := []rune(text)
-	if len(runes) == 0 {
-		return ""
+// handleModalFilterEditKey runs the prompt's readline bindings against the model
+// picker's query, reporting whether the key was one of them. The query is a
+// one-line field, so the bindings that move by line or by visual row are left
+// out: the modal has no second row to reach, and up/down already move the
+// selection.
+func (app *App) handleModalFilterEditKey(name string) bool {
+	before := app.modal_filter.Value()
+	switch name {
+	case "backspace":
+		app.modal_filter.Backspace()
+	case "delete":
+		app.modal_filter.Delete()
+	case "ctrl+a":
+		app.modal_filter.MoveLineStart()
+	case "ctrl+e":
+		app.modal_filter.MoveLineEnd()
+	case "ctrl+b", "left":
+		app.modal_filter.MoveLeft()
+	case "ctrl+f", "right":
+		app.modal_filter.MoveRight()
+	case "alt+b":
+		app.modal_filter.MoveWordLeft()
+	case "alt+f":
+		app.modal_filter.MoveWordRight()
+	case "ctrl+u":
+		app.modal_kill_buffer = app.modal_filter.KillToLineStart()
+	case "ctrl+k":
+		app.modal_kill_buffer = app.modal_filter.KillToLineEnd()
+	case "ctrl+w":
+		app.modal_kill_buffer = app.modal_filter.KillWordBackward()
+	case "alt+backspace":
+		app.modal_kill_buffer = app.modal_filter.KillWordBackwardWord()
+	case "alt+d":
+		app.modal_kill_buffer = app.modal_filter.KillWordForward()
+	case "ctrl+y":
+		app.modal_filter.InsertString(app.modal_kill_buffer)
+	default:
+		return false
 	}
-	return string(runes[:len(runes)-1])
+	// A query that did not change leaves the visible list as it was, so it must
+	// leave the selection there too: Ctrl+K at the end of the query, or a
+	// motion key, would otherwise throw away where the user had scrolled to.
+	if app.modal_filter.Value() != before {
+		app.modal_idx = 0
+	}
+	return true
 }
 
 func (app *App) activateModalItem(active string) {
@@ -276,9 +317,9 @@ func (app *App) modalContent(snap engine.StateSnapshot) (string, []string, int) 
 func (app *App) modelModalContent(snap engine.StateSnapshot) (string, []string, int) {
 	opts := app.visibleModelOptions()
 	if len(opts) == 0 {
-		if app.modal_filter != "" {
+		if filter := app.modal_filter.Value(); filter != "" {
 			return "Switch Session Model", []string{
-				fmt.Sprintf("No models match %q.", app.modal_filter),
+				fmt.Sprintf("No models match %q.", filter),
 			}, 0
 		}
 		return "Switch Session Model", []string{
@@ -300,8 +341,13 @@ func (app *App) modelModalContent(snap engine.StateSnapshot) (string, []string, 
 		lines[idx] = fmt.Sprintf("%s%s/%s%s", prefix, opt.Provider, opt.Model, active_tag)
 	}
 	title := fmt.Sprintf("Switch Session Model (%d available)", len(opts))
-	if app.modal_filter != "" {
-		title = fmt.Sprintf("Switch Session Model filter:%q", app.modal_filter)
+	if filter := app.modal_filter.Value(); filter != "" {
+		// The query is a field now, not a string appended to: the caret is
+		// drawn where the next rune lands so Ctrl+A/Ctrl+E have something to
+		// show for themselves.
+		title = fmt.Sprintf(
+			"Switch Session Model filter:\"%s\"", filterWithCaret(app.modal_filter),
+		)
 	}
 	return title, lines, sel
 }
@@ -390,4 +436,12 @@ func settingsModalContent(snap engine.StateSnapshot, info ModalInfo) (string, []
 	}
 	lines = append(lines, "", "Sign in: hex auth login hyper|openai | hex auth set <prov>")
 	return "Hex Settings & Providers", lines
+}
+
+// filterWithCaret renders the model picker's query with a caret at the cursor,
+// so a query being edited in the middle reads that way.
+func filterWithCaret(filter Composer) string {
+	runes := filter.Runes()
+	cursor := min(filter.Cursor(), len(runes))
+	return string(runes[:cursor]) + "▏" + string(runes[cursor:])
 }
