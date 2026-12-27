@@ -15,15 +15,22 @@ import (
 )
 
 const (
-	thinking_box_rows_max        int     = 8
-	tool_preview_rows_max        int     = 8
-	tool_summary_cols_max        int     = 72
-	nested_tools_max_collapsed   int     = 10
-	nested_diff_preview_rows_max int     = 4
-	subagent_report_rows_max     int     = 8
-	composer_input_rows_max      int     = 6
-	status_bar_rows_height       int     = 1
-	status_tokens_unit           float64 = 1000.0
+	thinking_box_rows_max        int = 8
+	tool_preview_rows_max        int = 8
+	tool_summary_cols_max        int = 72
+	nested_tools_max_collapsed   int = 10
+	nested_diff_preview_rows_max int = 4
+	subagent_report_rows_max     int = 8
+	// tool_output_rows_max bounds an expanded tool result on screen. Stored
+	// content is already bounded by the spill marker, but wrapped preview lines
+	// of a full result would still push the rest of the transcript out of view.
+	tool_output_rows_max int = 16
+	// tool_expand_prefix marks a clickable row's expansion key as a tool result
+	// rather than a subagent block, so one map can hold both.
+	tool_expand_prefix      string  = "tool:"
+	composer_input_rows_max int     = 6
+	status_bar_rows_height  int     = 1
+	status_tokens_unit      float64 = 1000.0
 )
 
 const queued_prompt_notice = "queued - will fold into the running turn (Ctrl+C cancels both)"
@@ -214,7 +221,7 @@ func (app *App) HandleMouse(ev MouseEvent) {
 				app.openModal(ModalTasks)
 				return
 			}
-			app.toggleSubagentAtRow(ev.Row)
+			app.toggleAtRow(ev.Row)
 			return
 		}
 		selected := ExtractSelection(
@@ -343,7 +350,7 @@ func (app *App) handleComposerNamedKey(name string) (KeyAction, bool) {
 		app.toggleTasksModal()
 		return ActionNone, true
 	case "ctrl+x":
-		app.toggleAllSubagents()
+		app.toggleAllDetails()
 		return ActionNone, true
 	}
 	if action, handled := app.handleComposerEditKey(name); handled {
@@ -831,8 +838,9 @@ func (app *App) appendEntryLines(
 			keys = append(keys, "")
 		}
 		key := ""
-		if entry.Kind == engine.EntrySubagent {
-			key = subagentKey(entry.ToolCallID, entry.Summary)
+		if entry.Kind == engine.EntrySubagent ||
+			(entry.Kind == engine.EntryTool && strings.TrimSpace(entry.Content) != "") {
+			key = entryExpandKey(entry)
 		}
 		lines = append(lines, rendered...)
 		for range rendered {
@@ -841,6 +849,51 @@ func (app *App) appendEntryLines(
 		prev_kind = entry.Kind
 	}
 	return lines, keys, prev_kind
+}
+
+// renderToolEntry draws a finished tool call: one summary row, its diff
+// preview, and - when the row is expanded - what the tool actually returned.
+// The result is shown through the same surface box as the live echo of a
+// running command, so expanding a row does not change its shape.
+func (app *App) renderToolEntry(entry engine.Entry, inner_width int) []string {
+	icon := fgText(app.palette.Success, "✓")
+	if entry.IsError {
+		icon = fgText(app.palette.Failure, "✗")
+	}
+	stats := app.renderDiffStats(entry.Diff)
+	summary_cols := min(inner_width-3, tool_summary_cols_max) - visibleWidth(stats)
+	summary := truncatePlain(entry.Summary, max(1, summary_cols))
+	out := []string{icon + " " + fgText(app.palette.Muted, summary) + stats}
+	if entry.Diff != "" {
+		diff_lines := app.diffPreviewLines(
+			entry.Diff, max(8, inner_width-2), tool_preview_rows_max,
+		)
+		for _, dl := range diff_lines {
+			out = append(out, " "+dl)
+		}
+	}
+	if !app.isExpanded(entryExpandKey(entry)) || strings.TrimSpace(entry.Content) == "" {
+		return out
+	}
+	return append(out, app.renderSurfaceBox(
+		"",
+		engine.SanitizeToolOutput(entry.Content),
+		inner_width,
+		tool_output_rows_max,
+	)...)
+}
+
+// entryExpandKey names a clickable transcript block in the shared expansion
+// map. A subagent and a tool entry scope their keys differently so a click on
+// one never toggles the other.
+func entryExpandKey(entry engine.Entry) string {
+	if entry.Kind == engine.EntrySubagent {
+		return subagentKey(entry.ToolCallID, entry.Summary)
+	}
+	if entry.ToolCallID != "" {
+		return tool_expand_prefix + entry.ToolCallID
+	}
+	return tool_expand_prefix + entry.Summary
 }
 
 func (app *App) renderEntry(entry engine.Entry, inner_width int) []string {
@@ -877,24 +930,7 @@ func (app *App) renderEntry(entry engine.Entry, inner_width int) []string {
 		}
 		return out
 	case engine.EntryTool:
-		icon := fgText(app.palette.Success, "✓")
-		if entry.IsError {
-			icon = fgText(app.palette.Failure, "✗")
-		}
-		stats := app.renderDiffStats(entry.Diff)
-		summary_cols := min(inner_width-3, tool_summary_cols_max) - visibleWidth(stats)
-		summary := truncatePlain(entry.Summary, max(1, summary_cols))
-		header := icon + " " + fgText(app.palette.Muted, summary) + stats
-		out := []string{header}
-		if entry.Diff != "" {
-			diff_lines := app.diffPreviewLines(
-				entry.Diff, max(8, inner_width-2), tool_preview_rows_max,
-			)
-			for _, dl := range diff_lines {
-				out = append(out, " "+dl)
-			}
-		}
-		return out
+		return app.renderToolEntry(entry, inner_width)
 	case engine.EntrySubagent:
 		lines, _ := app.renderSubagentBlock(
 			entry.ToolCallID, entry.Label, entry.Access, entry.Task, entry.Summary,
@@ -977,11 +1013,15 @@ func subagentKey(call_id string, summary string) string {
 	return summary
 }
 
-func (app *App) isSubagentExpanded(key string) bool {
+// isExpanded reports whether a clickable transcript block is showing its
+// details. Subagent blocks key on their call id directly, tool results on
+// their prefixed key, and both live in one map because a click only ever has a
+// rendered row to go on.
+func (app *App) isExpanded(key string) bool {
 	return app.subagent_expanded[key]
 }
 
-func (app *App) toggleSubagentAtRow(row int) {
+func (app *App) toggleAtRow(row int) {
 	for _, span := range app.subagent_spans {
 		if row >= span.StartRow && row <= span.EndRow {
 			app.subagent_expanded[span.Key] = !app.subagent_expanded[span.Key]
@@ -990,12 +1030,22 @@ func (app *App) toggleSubagentAtRow(row int) {
 	}
 }
 
-func (app *App) toggleAllSubagents() {
-	snap := app.engine.Snapshot()
+// toggleAllDetails expands or collapses every block that has details to show:
+// subagents (child tool calls and diffs) and finished tool results (their
+// output). One key press covers both so the user does not have to click each
+// row of a long turn.
+func (app *App) toggleAllDetails() {
+	app.toggleDetails(expandableKeys(app.engine.Snapshot()))
+}
+
+// expandableKeys names every transcript block that can be opened, in document
+// order, so a toggle-all covers exactly what a click could reach.
+func expandableKeys(snap engine.StateSnapshot) []string {
 	var keys []string
 	for _, entry := range snap.Session.Entries {
-		if entry.Kind == engine.EntrySubagent {
-			keys = append(keys, subagentKey(entry.ToolCallID, entry.Summary))
+		if entry.Kind == engine.EntrySubagent ||
+			(entry.Kind == engine.EntryTool && strings.TrimSpace(entry.Content) != "") {
+			keys = append(keys, entryExpandKey(entry))
 		}
 	}
 	for _, tool := range snap.ActiveTools {
@@ -1003,6 +1053,12 @@ func (app *App) toggleAllSubagents() {
 			keys = append(keys, subagentKey(tool.ID, tool.Summary))
 		}
 	}
+	return keys
+}
+
+// toggleDetails opens every key when any of them is closed, and closes them all
+// otherwise, so one press never leaves a half-expanded view behind.
+func (app *App) toggleDetails(keys []string) {
 	if len(keys) == 0 {
 		return
 	}
@@ -1100,7 +1156,7 @@ func (app *App) renderSubagentBlock(
 			boldFgText(app.palette.Muted, "Task: ")+
 			fgText(app.palette.Text, truncatePlain(task, max(8, inner_width-8))))
 	}
-	expanded := app.isSubagentExpanded(key)
+	expanded := app.isExpanded(key)
 	has_report := !running && strings.TrimSpace(report) != ""
 	child_lines := app.renderSubagentChildren(children, expanded, has_report, inner_width)
 	lines = append(lines, child_lines...)
@@ -1203,6 +1259,21 @@ func (app *App) renderSurfaceBox(
 	)
 }
 
+// boxRows clips wrapped rows to max_rows, keeping the newest rows and naming
+// what was dropped. A silent clip reads as a complete result: a long failure
+// that ends a screenful too late would look like it said nothing. The hint
+// takes a row from the budget so a clipped box never grows past max_rows.
+func boxRows(wrapped []string, max_rows int, hint string) []string {
+	if len(wrapped) <= max_rows || max_rows < 2 {
+		return wrapped
+	}
+	keep := max_rows - 1
+	cut := len(wrapped) - keep
+	return append([]string{
+		fmt.Sprintf("… %d more %s above", cut, hint),
+	}, wrapped[cut:]...)
+}
+
 // renderSurfaceBoxStyled is renderSurfaceBox with explicit body and header
 // colours so a box can carry a state (a handoff, say) instead of reading as
 // neutral chrome.
@@ -1220,9 +1291,7 @@ func (app *App) renderSurfaceBoxStyled(
 	for _, raw := range raw_lines {
 		wrapped = append(wrapped, wrapPlain(raw, max(4, box_width-2))...)
 	}
-	if len(wrapped) > max_rows {
-		wrapped = wrapped[len(wrapped)-max_rows:]
-	}
+	wrapped = boxRows(wrapped, max_rows, "lines")
 	rows := make([]string, 0, len(wrapped)+1)
 	if label != "" {
 		header := padColumns(truncatePlain(" "+label+" ", box_width), box_width)

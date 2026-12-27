@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -413,7 +414,7 @@ func TestSubagentTreeRenderCollapseExpandAndDiffStats(t *testing.T) {
 	app.subagent_spans = []subagentRowSpan{{Key: key, StartRow: 2, EndRow: 5}}
 	app.HandleMouse(MouseEvent{Kind: "press", Col: 4, Row: 3})
 	app.HandleMouse(MouseEvent{Kind: "release", Col: 4, Row: 3})
-	if !app.isSubagentExpanded(key) {
+	if !app.isExpanded(key) {
 		t.Fatal("expected single left click to expand subagent block")
 	}
 }
@@ -1064,5 +1065,112 @@ func TestActiveToolPreviewSurvivesWideAndLongLines(t *testing.T) {
 		if got := visibleWidth(row); got > 76 {
 			t.Fatalf("live box row ran to %d columns: %q", got, StripANSI(row))
 		}
+	}
+}
+
+// TestToolEntryOutputExpandsOnClick: a finished tool row shows only its summary
+// and diff, so a failed command's output stays hidden until the user opens it.
+// Clicking the row reveals the sanitized result and clicking again closes it.
+func TestToolEntryOutputExpandsOnClick(t *testing.T) {
+	app := NewApp(engine.New(engine.Options{}), "#78a9ff")
+	entry := engine.Entry{
+		Kind:       engine.EntryTool,
+		ToolCallID: "c1",
+		Summary:    "bash go test ./...",
+		Content:    "--- FAIL: TestThing\n\x1b[31mboom\x1b[0m\n",
+		IsError:    true,
+	}
+	if rows := app.renderEntry(entry, 80); len(rows) != 1 {
+		t.Fatalf("expected a collapsed row to be one line, got %q", rows)
+	}
+	click_row := func(row int) {
+		app.HandleMouse(MouseEvent{Kind: "press", Col: 2, Row: row})
+		app.HandleMouse(MouseEvent{Kind: "release", Col: 2, Row: row})
+	}
+	key := entryExpandKey(entry)
+	app.subagent_spans = []subagentRowSpan{{Key: key, StartRow: 0, EndRow: 1}}
+	click_row(0)
+
+	joined := StripANSI(strings.Join(app.renderEntry(entry, 80), "\n"))
+	if !strings.Contains(joined, "--- FAIL: TestThing") || !strings.Contains(joined, "boom") {
+		t.Fatalf("expected the tool output under the row, got %q", joined)
+	}
+	if strings.Contains(joined, "\x1b") {
+		t.Fatalf("output escapes reached the frame: %q", joined)
+	}
+	click_row(0)
+	if rows := app.renderEntry(entry, 80); len(rows) != 1 {
+		t.Fatalf("expected a second click to collapse the row, got %q", rows)
+	}
+}
+
+// TestToolEntryOutputStaysHiddenWhenEmpty: most tool results are one short line
+// the summary already conveys, so an empty or blank result gets no row key and
+// cannot be expanded into an empty box.
+func TestToolEntryOutputStaysHiddenWhenEmpty(t *testing.T) {
+	app := NewApp(engine.New(engine.Options{}), "#78a9ff")
+	entry := engine.Entry{Kind: engine.EntryTool, ToolCallID: "c1", Summary: "read a.go"}
+	app.subagent_expanded[entryExpandKey(entry)] = true
+	if rows := app.renderEntry(entry, 80); len(rows) != 1 {
+		t.Fatalf("expected no box for a blank result, got %q", rows)
+	}
+	snap := engine.StateSnapshot{Session: engine.Session{Entries: []engine.Entry{entry}}}
+	if _, keys := app.renderTranscriptLinesWithMeta(snap, 80); len(keys) != 1 || keys[0] != "" {
+		t.Fatalf("expected no clickable key for a blank result, got %q", keys)
+	}
+}
+
+// TestToggleAllDetailsCoversToolOutput: Ctrl+X is the keyboard route to the
+// same expansion, so one press must open both subagent blocks and tool results,
+// and the next press must close them all again.
+func TestToggleAllDetailsCoversToolOutput(t *testing.T) {
+	app := NewApp(engine.New(engine.Options{ProviderName: "fake", ModelName: "luna"}), "#78a9ff")
+	snap := engine.StateSnapshot{
+		Session: engine.Session{Entries: []engine.Entry{
+			{Kind: engine.EntryTool, ToolCallID: "c1", Summary: "bash make", Content: "boom"},
+			{Kind: engine.EntryTool, ToolCallID: "c2", Summary: "read a.go"},
+			{Kind: engine.EntrySubagent, ToolCallID: "s1", Summary: "subagent review (read)"},
+		}},
+	}
+	keys := expandableKeys(snap)
+	want := []string{"tool:c1", "s1"}
+	if strings.Join(keys, ",") != strings.Join(want, ",") {
+		t.Fatalf("expected %v expandable, got %v", want, keys)
+	}
+	app.toggleDetails(keys)
+	if !app.isExpanded("tool:c1") || !app.isExpanded("s1") {
+		t.Fatal("expected the first press to open every key")
+	}
+	app.toggleDetails(keys)
+	if app.isExpanded("tool:c1") || app.isExpanded("s1") {
+		t.Fatal("expected the second press to close every key")
+	}
+}
+
+// TestExpandedToolOutputNamesClippedRows: an expanded result longer than the
+// box budget keeps its newest rows and says how many it dropped, so a clipped
+// failure never reads as a complete one.
+func TestExpandedToolOutputNamesClippedRows(t *testing.T) {
+	app := NewApp(engine.New(engine.Options{}), "#78a9ff")
+	var content strings.Builder
+	for idx := 1; idx <= 60; idx++ {
+		fmt.Fprintf(&content, "line %d\n", idx)
+	}
+	entry := engine.Entry{
+		Kind: engine.EntryTool, ToolCallID: "c1", Summary: "bash make test",
+		Content: content.String(), IsError: true,
+	}
+	app.subagent_expanded[entryExpandKey(entry)] = true
+	rows := app.renderEntry(entry, 80)
+	joined := StripANSI(strings.Join(rows, "\n"))
+	if !strings.Contains(joined, "line 60") {
+		t.Fatalf("expected the newest output kept, got %q", joined)
+	}
+	if !strings.Contains(joined, "more lines above") {
+		t.Fatalf("expected the clip named, got %q", joined)
+	}
+	// One summary row plus the box, which stays inside its own budget.
+	if len(rows) > 1+tool_output_rows_max+2 {
+		t.Fatalf("box grew past its row budget: %d rows", len(rows))
 	}
 }

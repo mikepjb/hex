@@ -53,8 +53,6 @@ as `[x]` in the commit that finishes them and are dropped from this list.
   reddy/blue/brown kinda thing. We DO have syntax highlighting if the LLM
   responds with a code block though so I can see the chroma dep we have is at
   least being used somewhere.
-- Would also be nice to be able to click to show/hide outputs from other
-  commands like bash so I can investigate the results if they fail etc
 - Consider making `AGENTS.md` loading configurable. Hex already loads it from
   the configuration and working directories.
 - Recheck in a real terminal that the seam above the animation row has no stale

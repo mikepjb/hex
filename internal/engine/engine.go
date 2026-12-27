@@ -679,7 +679,7 @@ func (eng *Engine) handleStreamEvent(event provider.Event) {
 // The tail is sanitized once here, at the boundary where raw tool bytes enter
 // the frame, so no renderer has to re-derive what is safe to draw.
 func (eng *Engine) SetActiveToolOutput(call_id string, output string) {
-	output = sanitizeToolPreview(output)
+	output = SanitizeToolOutput(output)
 	eng.mu.Lock()
 	defer eng.mu.Unlock()
 	for idx := range eng.active_tools {

@@ -44,14 +44,14 @@ func boundToolOutput(store *SessionStore, session_id string, output string) stri
 	return strings.ToValidUTF8(output[:head], "?") + marker + strings.ToValidUTF8(output[tail:], "?")
 }
 
-// sanitizeToolPreview makes streamed tool output safe to place in a frame. A
+// SanitizeToolOutput makes streamed tool output safe to place in a frame. A
 // command writes whatever bytes it likes, so the tail can carry escape
 // sequences and control bytes that would move the terminal's cursor or repaint
 // cells the renderer already counted. Escape sequences are dropped, a lone
 // carriage return becomes a line break (a progress bar rewrites one line, and
 // keeping the CR would make the row lie about its own width), and the remaining
 // control bytes are removed.
-func sanitizeToolPreview(text string) string {
+func SanitizeToolOutput(text string) string {
 	var builder strings.Builder
 	builder.Grow(len(text))
 	for index := 0; index < len(text); {

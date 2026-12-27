@@ -46,7 +46,7 @@ func TestSanitizeToolPreviewDropsEscapeSequences(t *testing.T) {
 		{"newline and tab kept", "a\n\tb", "a\n\tb"},
 	}
 	for _, test_case := range cases {
-		if got := sanitizeToolPreview(test_case.in); got != test_case.want {
+		if got := SanitizeToolOutput(test_case.in); got != test_case.want {
 			t.Fatalf("%s: want %q, got %q", test_case.name, test_case.want, got)
 		}
 	}
