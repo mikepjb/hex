@@ -50,6 +50,36 @@ type lspManager struct {
 	sessions map[string]*lspSession
 }
 
+// Shutdown stops every language server this process started. Callers that run
+// one verification and exit (the `hex verify` CLI) call it so no server
+// outlives the check that needed it.
+func ShutdownLSP() {
+	default_lsp_manager.shutdown()
+}
+
+func (manager *lspManager) shutdown() {
+	manager.mu.Lock()
+	sessions := make([]*lspSession, 0, len(manager.sessions))
+	for _, session := range manager.sessions {
+		sessions = append(sessions, session)
+	}
+	manager.sessions = map[string]*lspSession{}
+	manager.mu.Unlock()
+	for _, session := range sessions {
+		session.stop()
+	}
+}
+
+func (session *lspSession) stop() {
+	session.starting.Lock()
+	defer session.starting.Unlock()
+	if session.client == nil {
+		return
+	}
+	session.client.kill()
+	session.client = nil
+}
+
 func newLSPManager() *lspManager {
 	return &lspManager{sessions: map[string]*lspSession{}}
 }
@@ -143,15 +173,16 @@ func (adapter *lspAdapter) Available() bool {
 		lookPathLocal(adapter.server.Command)
 }
 
-// Run opens the changed files in the server and returns the diagnostics the
-// change caused.
+// Run opens the changed files, plus the files that import them, and returns
+// the diagnostics the change caused.
 //
 // The server only publishes for documents it has open (it advertises no
-// diagnosticProvider, so there is no pull path), which means a change that
-// breaks a file the change did not touch is invisible unless that file is
-// open too. Opening the whole workspace to catch it is too slow for every
-// turn, so this first cut reports the changed files only; cross-file
-// breakage needs the importer open and belongs to a later block.
+// diagnosticProvider, so there is no pull path), so a change that breaks a
+// file it did not touch is invisible unless that file is open too. Opening
+// the whole workspace costs ~12s and surfaces the project's pre-existing
+// findings on a mid-sized repo, so instead the direct importers of the changed
+// modules are opened — the files a shape change can break. Transitive
+// breakage is left to the project's own typecheck and test run.
 func (adapter *lspAdapter) Run(
 	ctx context.Context,
 	request Request,
@@ -160,7 +191,9 @@ func (adapter *lspAdapter) Run(
 	if err != nil {
 		return nil, err
 	}
-	paths := request.pathsFor(adapter.Languages())
+	changed := request.pathsFor(adapter.Languages())
+	paths := append([]string{}, changed...)
+	paths = append(paths, importersOf(ctx, request.WorkDir, changed)...)
 	timeout := time.Duration(lsp_cold_timeout_ms) * time.Millisecond
 	version := int32(1)
 	var pending bool
@@ -196,4 +229,11 @@ func pathToURI(full_path string) string {
 
 func lookPathLocal(command string) bool {
 	return resolveBinary(".", command) != ""
+}
+
+// ReportsCrossFile lets findings through for files the change did not edit:
+// the importers the adapter opened are exactly the files a shape change can
+// break, and their findings are never on a changed line.
+func (adapter *lspAdapter) ReportsCrossFile() bool {
+	return true
 }

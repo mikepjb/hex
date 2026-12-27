@@ -512,3 +512,93 @@ func TestLSPAdapterSkipsWhenServerMissing(t *testing.T) {
 		t.Fatal("a missing server must be reported as skipped")
 	}
 }
+
+// The reason the LSP tier exists: a shape change to one module must report
+// the importer the change did not edit. The importer is opened by the
+// adapter's own scan, so the finding is never on a changed line.
+func TestLSPAdapterReportsImporterBreakage(t *testing.T) {
+	if resolveBinary(".", "typescript-language-server") == "" {
+		t.Skip("typescript-language-server not installed")
+	}
+	typescript_path := "/home/mikepjb/src/js-evergreen/node_modules/typescript"
+	if _, err := os.Stat(typescript_path); err != nil {
+		t.Skip("no typescript installation to link")
+	}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "node_modules"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "node_modules", "typescript")
+	if err := os.Symlink(typescript_path, link); err != nil {
+		t.Fatal(err)
+	}
+	config := `{"compilerOptions":{"target":"ES2020","module":"ESNext",` +
+		`"moduleResolution":"bundler","strict":true,"noEmit":true},"include":["src"]}`
+	writeFileOrFail(t, filepath.Join(dir, "tsconfig.json"), config)
+	// widget takes a string now, so page.ts's widget(1) no longer compiles.
+	widget := "export const widget = (n: string): string => n\n"
+	page := "import { widget } from './widget'\n" +
+		"export const render = () => widget(1)\n"
+	writeFileOrFail(t, filepath.Join(dir, "src", "widget.ts"), widget)
+	writeFileOrFail(t, filepath.Join(dir, "src", "page.ts"), page)
+	adapter := &lspAdapter{server: defaultLSPServers()[0]}
+	request := Request{WorkDir: dir, Ranges: map[string][]LineRange{
+		"src/widget.ts": {{Start: 1, End: 1}},
+	}}
+	diagnostics, err := adapter.Run(context.Background(), request)
+	if err != nil {
+		t.Fatalf("run failed: %v", err)
+	}
+	kept := filterFindings(adapter, diagnostics, request.Ranges)
+	found_importer := false
+	for _, diagnostic := range kept {
+		if strings.HasSuffix(diagnostic.Path, "page.ts") {
+			found_importer = true
+		}
+	}
+	if !found_importer {
+		t.Fatalf("expected a diagnostic for the importer page.ts, got %+v", kept)
+	}
+}
+
+func writeFileOrFail(t *testing.T, path string, body string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFilterFindingsKeepsCrossFileFindingsOnlyForCrossFileChecks(t *testing.T) {
+	ranges := map[string][]LineRange{"src/a.ts": {{Start: 1, End: 1}}}
+	diagnostics := []Diagnostic{
+		{Path: "src/a.ts", LineStart: 1, Rule: "lint/x"},
+		{Path: "src/a.ts", LineStart: 9, Rule: "lint/x"},
+		{Path: "src/importer.ts", LineStart: 4, Rule: "lsp/2345"},
+	}
+	plain := filterFindings(&fakeAdapter{name: "plain"}, diagnostics, ranges)
+	if len(plain) != 1 || plain[0].LineStart != 1 {
+		t.Fatalf("a plain check keeps only changed-line findings, got %+v", plain)
+	}
+	cross := filterFindings(&crossFileFake{name: "cross"}, diagnostics, ranges)
+	if len(cross) != 2 {
+		t.Fatalf("a cross-file check keeps the importer finding too, got %+v", cross)
+	}
+}
+
+type crossFileFake struct{ name string }
+
+func (adapter *crossFileFake) Name() string        { return adapter.name }
+func (adapter *crossFileFake) Languages() []string { return []string{".ts"} }
+func (adapter *crossFileFake) Gate() Gate          { return GateLint }
+func (adapter *crossFileFake) Available() bool     { return true }
+func (adapter *crossFileFake) ReportsCrossFile() bool {
+	return true
+}
+func (adapter *crossFileFake) Run(ctx context.Context, request Request) ([]Diagnostic, error) {
+	_ = ctx
+	_ = request
+	return nil, nil
+}

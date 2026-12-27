@@ -348,3 +348,11 @@ var errLSPUnavailable = errors.New("language server unavailable")
 // file's diagnostics, so the result is incomplete rather than clean. The
 // adapter surfaces it as a skipped note instead of an error.
 var errLSPPending = errors.New("language server diagnostics pending")
+
+// kill stops the language server process.
+func (wrapper *lspClient) kill() {
+	if wrapper.client == nil {
+		return
+	}
+	wrapper.client.Kill()
+}

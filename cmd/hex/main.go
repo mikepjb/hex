@@ -821,6 +821,9 @@ func runVerify() int {
 		return 1
 	}
 	report, err := verify.Verify(context.Background(), verify.DefaultOptions(work_dir))
+	// One-shot check: stop any language server it started so nothing outlives
+	// the command.
+	verify.ShutdownLSP()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "hex verify: %v\n", err)
 		return 1

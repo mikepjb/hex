@@ -79,9 +79,38 @@ func runAdapters(
 			skipped = append(skipped, fmt.Sprintf("%s skipped: %v", adapter.Name(), err))
 			continue
 		}
-		diagnostics = append(diagnostics, filterToRanges(found, request.Ranges)...)
+		diagnostics = append(diagnostics, filterFindings(adapter, found, request.Ranges)...)
 	}
 	return diagnostics, skipped
+}
+
+// crossFileAdapter is implemented by checks that may report on a file the
+// change did not edit, such as a language server reporting the importer a
+// shape change broke.
+type crossFileAdapter interface {
+	ReportsCrossFile() bool
+}
+
+// filterFindings keeps a check's findings that land on a changed line, plus —
+// for a check that reports across files — any finding in a file the change did
+// not touch, which is the whole point of opening the importers.
+func filterFindings(
+	adapter Adapter,
+	diagnostics []Diagnostic,
+	ranges map[string][]LineRange,
+) []Diagnostic {
+	kept := filterToRanges(diagnostics, ranges)
+	cross_file, ok := adapter.(crossFileAdapter)
+	if !ok || !cross_file.ReportsCrossFile() {
+		return kept
+	}
+	for _, diagnostic := range diagnostics {
+		if _, changed := ranges[diagnostic.Path]; changed {
+			continue
+		}
+		kept = append(kept, diagnostic)
+	}
+	return kept
 }
 
 // filterToRanges keeps only findings that land on a changed line. A tool sees
