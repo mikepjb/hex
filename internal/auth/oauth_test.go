@@ -64,6 +64,79 @@ func TestHyperDeviceSignInAndRefresh(t *testing.T) {
 	}
 }
 
+// The authorization server answers a malformed parameter with a flat 400
+// "Invalid authorize request" that names nothing, so the shape of the
+// request is asserted here rather than left to be discovered by anyone
+// running `hex auth login openai`.
+func TestOpenAIAuthURLParameterSet(t *testing.T) {
+	host_id := "urn:uuid:0b5f8e2c-1a44-4d3e-9f61-7c2d8ab9e410"
+	parsed, err := url.Parse(
+		buildOpenAIAuthURL(
+			"https://auth.openai.com",
+			openai_default_resource,
+			"http://127.0.0.1:1455/auth/callback",
+			"state-value",
+			"verifier-value",
+			host_id,
+		),
+	)
+	if err != nil {
+		t.Fatalf("buildOpenAIAuthURL returned an unparseable URL: %v", err)
+	}
+	if parsed.Path != "/api/accounts/authorize" {
+		t.Fatalf("unexpected authorize path %q", parsed.Path)
+	}
+	q := parsed.Query()
+
+	// agent_name_hint is undocumented but mandatory: without it the server
+	// rejects the request the same way it rejects a bad host id.
+	for _, want := range []string{
+		"agent_name_hint", "client_id", "code_challenge",
+		"code_challenge_method", "ext_agent_host_id", "nonce",
+		"redirect_uri", "response_type", "resource", "scope", "state",
+	} {
+		if !q.Has(want) {
+			t.Errorf("authorize URL is missing %q", want)
+		}
+	}
+	if q.Get("client_id") != openai_dynamic_client_id {
+		t.Errorf("client_id = %q, want %q", q.Get("client_id"), openai_dynamic_client_id)
+	}
+	if q.Get("code_challenge_method") != "S256" {
+		t.Errorf("code_challenge_method = %q, want S256", q.Get("code_challenge_method"))
+	}
+	if q.Get("ext_agent_host_id") != host_id {
+		t.Errorf("ext_agent_host_id = %q, want %q", q.Get("ext_agent_host_id"), host_id)
+	}
+	// The state doubles as the CSRF token the callback handler compares
+	// against, so it has to round-trip verbatim.
+	if q.Get("state") != "state-value" {
+		t.Errorf("state = %q, want the value passed in", q.Get("state"))
+	}
+}
+
+// An empty host id must drop the parameter rather than send it blank: the
+// server rejects a blank one exactly as it rejects a malformed one.
+func TestOpenAIAuthURLWithoutHostID(t *testing.T) {
+	parsed, err := url.Parse(
+		buildOpenAIAuthURL(
+			"https://auth.openai.com",
+			openai_default_resource,
+			"http://127.0.0.1:1455/auth/callback",
+			"state-value",
+			"verifier-value",
+			"",
+		),
+	)
+	if err != nil {
+		t.Fatalf("buildOpenAIAuthURL returned an unparseable URL: %v", err)
+	}
+	if parsed.Query().Has("ext_agent_host_id") {
+		got := parsed.Query().Get("ext_agent_host_id")
+		t.Errorf("ext_agent_host_id should be absent, got %q", got)
+	}
+}
+
 func TestOpenAIOAuthPKCESignInAndVaultPersistence(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/accounts/oauth/token" {

@@ -52,3 +52,32 @@ func TestStoreSaveReloadRedactionAndEnvFallback(t *testing.T) {
 		t.Fatalf("expected stored key precedence over env, got %q (ok=%v)", got, ok)
 	}
 }
+
+// The agent host identity has to survive restarts: the authorization server
+// keys per-host attribution off it, so a fresh urn:uuid per sign-in would
+// look like a new machine every time.
+func TestStoreHostIDIsStableAcrossReload(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "auth.json")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := store.HostID()
+	if !strings.HasPrefix(first, "urn:uuid:") {
+		t.Fatalf("HostID = %q, want a urn:uuid", first)
+	}
+	if again := store.HostID(); again != first {
+		t.Fatalf("HostID changed within a process: %q then %q", first, again)
+	}
+	if err := store.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	reloaded, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.HostID(); got != first {
+		t.Fatalf("HostID changed across reload: %q then %q", first, got)
+	}
+}

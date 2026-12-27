@@ -71,7 +71,7 @@ func runAuthLogin(store *auth.Store, args []string) int {
 	case "openai":
 		sess, err = auth.SignInOpenAI(
 			ctx,
-			auth.OpenAIConfig{},
+			auth.OpenAIConfig{HostID: store.HostID()},
 			auth.OpenBrowser,
 			func(auth_url string) {
 				fmt.Printf("Opening browser for OpenAI sign-in:\n%s\n", auth_url)

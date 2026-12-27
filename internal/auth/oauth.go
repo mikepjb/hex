@@ -228,6 +228,10 @@ type OpenAIConfig struct {
 	Issuer     string
 	Resource   string
 	HTTPClient *http.Client
+	// HostID is the urn:uuid this machine is registered under with the
+	// authorization server. Empty skips ext_agent_host_id, which the
+	// server also accepts but which loses per-host attribution.
+	HostID string
 }
 
 func SignInOpenAI(
@@ -244,8 +248,8 @@ func SignInOpenAI(
 	defer func() { _ = listener.Close() }()
 
 	redirect_uri := "http://" + listener.Addr().String() + "/auth/callback"
-	state, verifier, host_id := randomToken(), randomToken(), randomToken()
-	auth_url := buildOpenAIAuthURL(issuer, resource, redirect_uri, state, verifier, host_id)
+	state, verifier := randomToken(), randomToken()
+	auth_url := buildOpenAIAuthURL(issuer, resource, redirect_uri, state, verifier, cfg.HostID)
 
 	code_ch, stop_srv := serveOAuthCallback(listener, state)
 	defer stop_srv()
@@ -277,7 +281,7 @@ func SignInOpenAI(
 		"code_verifier": {verifier},
 		"redirect_uri":  {redirect_uri},
 		"resource":      {resource},
-	}, client_id, host_id)
+	}, client_id)
 }
 
 func normalizeOpenAIConfig(cfg OpenAIConfig) (string, string, *http.Client) {
@@ -307,7 +311,6 @@ func buildOpenAIAuthURL(
 	challenge := sha256.Sum256([]byte(verifier))
 	query := url.Values{
 		"client_id":             {openai_dynamic_client_id},
-		"ext_agent_host_id":     {host_id},
 		"redirect_uri":          {redirect_uri},
 		"response_type":         {"code"},
 		"scope":                 {openai_scopes},
@@ -316,7 +319,16 @@ func buildOpenAIAuthURL(
 		"nonce":                 {randomToken()},
 		"code_challenge_method": {"S256"},
 		"code_challenge":        {base64.RawURLEncoding.EncodeToString(challenge[:])},
-		"agent_name_hint":       {"Hex"},
+		// agent_name_hint is not optional: the authorization server rejects
+		// the request outright when it is missing, and it is not a
+		// parameter RFC 6749 knows about, so nothing else prompts for it.
+		"agent_name_hint": {"Hex"},
+	}
+	// ext_agent_host_id identifies the machine, not the request: the
+	// authorization server answers an opaque token with the same flat 400
+	// as a missing parameter, and only a urn:uuid is accepted.
+	if host_id != "" {
+		query.Set("ext_agent_host_id", host_id)
 	}
 	return issuer + "/api/accounts/authorize?" + query.Encode()
 }
@@ -342,7 +354,7 @@ func RefreshOpenAI(ctx context.Context, cfg OpenAIConfig, sess OAuthSession) (OA
 		"client_id":     {sess.ClientID},
 		"refresh_token": {sess.RefreshToken},
 		"resource":      {resource},
-	}, sess.ClientID, sess.HostID)
+	}, sess.ClientID)
 }
 
 type oauthCallbackResult struct {
@@ -397,7 +409,6 @@ func exchangeOpenAIToken(
 	issuer string,
 	form url.Values,
 	client_id string,
-	host_id string,
 ) (OAuthSession, error) {
 	endpoint := issuer + "/api/accounts/oauth/token"
 	req, err := http.NewRequestWithContext(
@@ -442,7 +453,6 @@ func exchangeOpenAIToken(
 		AccessToken:  token.AccessToken,
 		RefreshToken: refresh,
 		ClientID:     client_id,
-		HostID:       host_id,
 		ExpiresAt:    parseTokenExpiry(token.ExpiresIn, 0, ""),
 	}, nil
 }
@@ -545,4 +555,13 @@ func randomToken() string {
 	buf := make([]byte, 32)
 	_, _ = io.ReadFull(rand.Reader, buf)
 	return base64.RawURLEncoding.EncodeToString(buf)
+}
+
+// randomUUID returns a random RFC 4122 version 4 UUID.
+func randomUUID() string {
+	var b [16]byte
+	_, _ = io.ReadFull(rand.Reader, b[:])
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }

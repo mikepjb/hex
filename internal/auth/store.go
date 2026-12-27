@@ -24,7 +24,6 @@ type OAuthSession struct {
 	AccessToken  string    `json:"access_token"`
 	RefreshToken string    `json:"refresh_token"`
 	ClientID     string    `json:"client_id,omitempty"`
-	HostID       string    `json:"host_id,omitempty"`
 	Email        string    `json:"email,omitempty"`
 	ExpiresAt    time.Time `json:"expires_at"`
 }
@@ -36,6 +35,7 @@ func (sess OAuthSession) Valid(now time.Time) bool {
 type diskPayload struct {
 	Secrets map[string]string       `json:"secrets,omitempty"`
 	OAuth   map[string]OAuthSession `json:"oauth,omitempty"`
+	HostID  string                  `json:"host_id,omitempty"`
 }
 
 type Store struct {
@@ -44,6 +44,7 @@ type Store struct {
 	path       string
 	secrets    map[string]string
 	oauth      map[string]OAuthSession
+	host_id    string
 }
 
 func Path(config_path string, getenv func(string) string) string {
@@ -78,6 +79,7 @@ func Open(path string) (*Store, error) {
 	if decoded.OAuth != nil {
 		store.oauth = decoded.OAuth
 	}
+	store.host_id = decoded.HostID
 	return store, nil
 }
 
@@ -89,6 +91,7 @@ func (store *Store) Save() error {
 	snap := diskPayload{
 		Secrets: make(map[string]string, len(store.secrets)),
 		OAuth:   make(map[string]OAuthSession, len(store.oauth)),
+		HostID:  store.host_id,
 	}
 	for provider, secret := range store.secrets {
 		snap.Secrets[provider] = secret
@@ -134,6 +137,19 @@ func (store *Store) SetOAuth(provider string, session OAuthSession) error {
 	store.oauth[name] = session
 	store.mu.Unlock()
 	return nil
+}
+
+// HostID returns this machine's agent host identity, minting and remembering
+// one on first use. The authorization server identifies an agent host by a
+// urn:uuid that has to outlive the process, so it is stored beside the
+// tokens in auth.json; the caller's Save persists a freshly minted one.
+func (store *Store) HostID() string {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if store.host_id == "" {
+		store.host_id = "urn:uuid:" + randomUUID()
+	}
+	return store.host_id
 }
 
 func (store *Store) GetOAuth(provider string) (OAuthSession, bool) {
