@@ -14,18 +14,10 @@ import (
 	"hex/internal/verify"
 )
 
-func TestSubagentDelegationAndUsageRollup(t *testing.T) {
-	work_dir := t.TempDir()
-	info_path := filepath.Join(work_dir, "info.txt")
-	if err := os.WriteFile(info_path, []byte("hello subagent"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	reg, err := NewRegistry(work_dir, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	sub_fake := &provider.FakeClient{
+// subFake reads info.txt and reports, spending real prompt tokens so the
+// parent can show usage both rolled up and on the delegated block.
+func subFake() *provider.FakeClient {
+	return &provider.FakeClient{
 		Turns: []provider.FakeTurn{
 			{
 				Events: []provider.Event{
@@ -47,12 +39,10 @@ func TestSubagentDelegationAndUsageRollup(t *testing.T) {
 			{Events: []provider.Event{{Kind: provider.EventTextDelta, Text: "done"}}},
 		},
 	}
+}
 
-	reg.SetSubagentRunner(func(ctx context.Context, req SubagentRequest) (SubagentResult, error) {
-		return RunSubagent(ctx, reg, sub_fake, "openai", "luna", "sub prompt", work_dir, req)
-	})
-
-	parent_fake := &provider.FakeClient{
+func parentFake() *provider.FakeClient {
+	return &provider.FakeClient{
 		Turns: []provider.FakeTurn{
 			{
 				Events: []provider.Event{
@@ -66,13 +56,29 @@ func TestSubagentDelegationAndUsageRollup(t *testing.T) {
 			{Events: []provider.Event{{Kind: provider.EventTextDelta, Text: "all set"}}},
 		},
 	}
+}
 
+func TestSubagentDelegationAndUsageRollup(t *testing.T) {
+	work_dir := t.TempDir()
+	info_path := filepath.Join(work_dir, "info.txt")
+	if err := os.WriteFile(info_path, []byte("hello subagent"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := NewRegistry(work_dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub_fake := subFake()
+	reg.SetSubagentRunner(func(ctx context.Context, req SubagentRequest) (SubagentResult, error) {
+		return RunSubagent(ctx, reg, sub_fake, "openai", "luna", "sub prompt", work_dir, req)
+	})
 	eng := engine.New(engine.Options{
 		ProfileName: "work", ProviderName: "google", ModelName: "gemini-neon",
-		WorkDir: work_dir, Client: parent_fake, Tools: reg,
+		WorkDir: work_dir, Client: parentFake(), Tools: reg,
 	})
 	reg.SetTodoCallback(eng.SetTodos)
-	reg.SetSubagentCallbacks(eng.StartSubagent, eng.AppendSubagentChild)
+	reg.SetSubagentCallbacks(
+		eng.StartSubagent, eng.AppendSubagentChild, eng.SetSubagentUsage)
 
 	if err := eng.SendPrompt(context.Background(), "inspect info.txt"); err != nil {
 		t.Fatalf("parent SendPrompt failed: %v", err)
@@ -97,6 +103,11 @@ func TestSubagentDelegationAndUsageRollup(t *testing.T) {
 	}
 	if len(subagent_entry.Children) != 1 || subagent_entry.Children[0].Summary != "read info.txt" {
 		t.Fatalf("expected nested read child entry, got %+v", subagent_entry.Children)
+	}
+	// The child engine's context usage is mirrored on the parent's entry so the
+	// block title can show it.
+	if subagent_entry.ContextTokens == 0 {
+		t.Fatalf("expected subagent context usage on the entry, got %+v", subagent_entry)
 	}
 }
 

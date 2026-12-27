@@ -49,6 +49,9 @@ type Registry struct {
 	agent_limits engine.Limits
 	subagent_on  func(string, string, string, string)
 	child_on     func(string, engine.Entry)
+	// subagent_usage reports a running subagent's context-window usage against
+	// its delegate call id, so the parent transcript can show it live.
+	subagent_usage func(call_id string, tokens uint64)
 	// tool_output streams a running tool's output to the transcript, when the
 	// owner of the registry (the engine) asked for it.
 	tool_output func(call_id string, output string)
@@ -122,10 +125,12 @@ func (reg *Registry) attachLiveOutput(buf *cappedBuffer, call_id string) {
 func (reg *Registry) SetSubagentCallbacks(
 	on_start func(call_id string, label string, access string, task string),
 	on_child func(call_id string, entry engine.Entry),
+	on_usage func(call_id string, tokens uint64),
 ) {
 	reg.mu.Lock()
 	reg.subagent_on = on_start
 	reg.child_on = on_child
+	reg.subagent_usage = on_usage
 	reg.mu.Unlock()
 }
 
@@ -144,6 +149,16 @@ func (reg *Registry) emitSubagentChild(call_id string, entry engine.Entry) {
 	reg.mu.RUnlock()
 	if callback != nil {
 		callback(call_id, entry)
+	}
+}
+
+// emitSubagentUsage forwards a running subagent's context usage to the engine.
+func (reg *Registry) emitSubagentUsage(call_id string, tokens uint64) {
+	reg.mu.RLock()
+	callback := reg.subagent_usage
+	reg.mu.RUnlock()
+	if callback != nil {
+		callback(call_id, tokens)
 	}
 }
 

@@ -74,7 +74,7 @@ func (eng *Engine) compactContextLocked(
 	eng.session.ReplayStart = uint64(boundary)
 	eng.session.Usage.AnchorTokens = 0
 	eng.session.Usage.AnchorEntries = 0
-	eng.session.Usage.ContextTokens = tokens
+	eng.applyContextTokensLocked(tokens)
 	*request = base
 	return true, nil
 }

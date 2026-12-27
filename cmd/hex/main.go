@@ -415,6 +415,7 @@ func buildRuntimeFull(
 	registry.SetSubagentCallbacks(
 		eng.StartSubagent,
 		eng.AppendSubagentChild,
+		eng.SetSubagentUsage,
 	)
 	registry.SetToolOutput(eng.SetActiveToolOutput)
 	return &runtimeBundle{

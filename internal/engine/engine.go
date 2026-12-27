@@ -28,6 +28,11 @@ type Options struct {
 	Store            *SessionStore
 	ContextTokensMax uint64
 	ToolRoundsMax    uint32
+	// OnContextTokens reports this engine's own context-window usage whenever it
+	// changes. A subagent engine sets it so the parent can show live usage in the
+	// delegated block's title; nil for a top-level engine, whose readout is the
+	// status bar.
+	OnContextTokens func(tokens uint64)
 }
 
 type Engine struct {
@@ -50,6 +55,7 @@ type Engine struct {
 	sidebar_open    bool
 	last_error      string
 	last_verify     *verify.Report
+	on_context      func(tokens uint64)
 	layout          *LayoutFrame
 	cancel_turn     context.CancelFunc
 	subscribers     map[uint64]chan Update
@@ -76,6 +82,7 @@ func New(options Options) *Engine {
 		system_prompt:   options.SystemPrompt,
 		context_max:     limits.ContextTokensMax,
 		tool_rounds_max: limits.ToolRoundsMax,
+		on_context:      options.OnContextTokens,
 		subscribers:     make(map[uint64]chan Update),
 		session: Session{
 			ID:        NewSessionID(),
@@ -717,6 +724,26 @@ func (eng *Engine) StartSubagent(call_id string, label string, access string, ta
 	eng.mu.Unlock()
 }
 
+// SetSubagentUsage records a running subagent's context-window usage on its
+// active tool row so the delegated block's title can show live usage. A call that
+// already finished (and so left active_tools) is dropped: its entry carries the
+// last value reported.
+func (eng *Engine) SetSubagentUsage(call_id string, tokens uint64) {
+	eng.mu.Lock()
+	defer eng.mu.Unlock()
+	for idx := range eng.active_tools {
+		if eng.active_tools[idx].ID != call_id {
+			continue
+		}
+		if eng.active_tools[idx].ContextTokens == tokens {
+			return
+		}
+		eng.active_tools[idx].ContextTokens = tokens
+		eng.notifyLocked("subagent_usage")
+		return
+	}
+}
+
 func (eng *Engine) AppendSubagentChild(call_id string, child Entry) {
 	eng.mu.Lock()
 	for idx := range eng.active_tools {
@@ -813,6 +840,7 @@ func (eng *Engine) executeToolCalls(ctx context.Context, calls []provider.ToolCa
 			entry.Access = snapshot.Access
 			entry.Task = snapshot.Task
 			entry.Model = snapshot.Model
+			entry.ContextTokens = snapshot.ContextTokens
 			entry.Children = slices.Clone(snapshot.Children)
 		}
 		eng.appendEntryLocked(entry)
@@ -920,10 +948,27 @@ func (eng *Engine) recordUsageLocked(usage provider.Usage) {
 	eng.session.Usage.TotalInputTokens += usage.InputTokens
 	eng.session.Usage.TotalOutputTokens += usage.OutputTokens
 	eng.session.Usage.CostUSD += usage.CostUSD
-	eng.session.Usage.ContextTokens = eng.contextTokensLocked(provider.Request{
+	eng.applyContextTokensLocked(eng.contextTokensLocked(provider.Request{
 		SystemPrompt: eng.system_prompt,
 		Messages:     eng.replayMessagesLocked(),
-	})
+	}))
+}
+
+// applyContextTokensLocked records this engine's context-window usage and
+// reports it to the owner, if any. A subagent's parent uses the report to put
+// live usage on the delegated block's title; the orchestrator has no owner and
+// reports through the status bar instead.
+func (eng *Engine) applyContextTokensLocked(tokens uint64) {
+	if tokens == eng.session.Usage.ContextTokens {
+		return
+	}
+	eng.session.Usage.ContextTokens = tokens
+	if eng.on_context == nil {
+		return
+	}
+	// Lock order is subagent-then-parent: a parent engine never reaches into a
+	// child's lock, so calling the hook under the lock cannot deadlock.
+	eng.on_context(tokens)
 }
 
 // contextTokensLocked returns the prompt-side tokens the context window

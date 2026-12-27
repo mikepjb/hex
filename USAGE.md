@@ -24,7 +24,7 @@ one `orchestrator` model plus one `subagent` model:
 default_profile: personal
 accent_color: "#78a9ff"
 tool_rounds_max: 128
-context_tokens_max: 128000
+context_tokens_max: 256000
 
 profiles:
   personal:
@@ -59,11 +59,14 @@ mutates `config.yaml` or profile defaults.
 `tool_rounds_max` and `context_tokens_max` are the budgets **every** agent runs
 under: the orchestrator and each delegated subagent inherit the same values, so
 a subagent is never cut off at a smaller allowance than the turn that spawned
-it. Both default to 128 rounds and 128000 context tokens. The round budget caps
-at 256 and the context limit at 128000, so the context ceiling stays a real
+it. Both default to 128 rounds and 256000 context tokens. The round budget caps
+at 256 and the context limit at 256000, so the context ceiling stays a real
 limit: blowing it stops the turn loudly instead of being quietly compacted away.
-A config that asks for more than the ceiling is rejected at load rather than
-clamped, so Hex never runs at a smaller budget than the file states.
+Context usage above 128000 tokens is flagged in yellow — in the status-bar
+readout and on each subagent block's title — so a session nearing the ceiling is
+visible before anything is compacted. A config that asks for more than the
+ceiling is rejected at load rather than clamped, so Hex never runs at a smaller
+budget than the file states.
 
 ## 3. Connect Providers (`hex auth`)
 

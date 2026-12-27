@@ -18,7 +18,7 @@ const (
 	file_bytes_max          int64  = 64 << 10
 	tool_rounds_default     uint32 = 128
 	tool_rounds_max         uint32 = 256
-	context_tokens_default  uint32 = 128_000
+	context_tokens_default  uint32 = 256_000
 	context_tokens_max      uint32 = context_tokens_default
 	model_name_bytes_max    uint32 = 256
 	system_prompt_bytes_max uint32 = 64 << 10

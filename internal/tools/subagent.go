@@ -19,6 +19,9 @@ type SubagentRequest struct {
 	Access  string             `json:"access"`
 	Model   string             `json:"model,omitempty"`
 	OnChild func(engine.Entry) `json:"-"`
+	// OnUsage reports the subagent engine's live context usage against the
+	// delegate call. Like OnChild it is set by the registry, never by the model.
+	OnUsage func(tokens uint64) `json:"-"`
 	// Limits are the orchestrator's budgets, copied in by the registry so a
 	// delegated agent runs under the same limit set as every other agent. The
 	// field is json:"-" so a model cannot raise its own budget by passing
@@ -101,6 +104,9 @@ func (reg *Registry) execDelegateSubagent(
 	reg.emitSubagentStart(call.ID, req.Label, req.Access, req.Task)
 	req.OnChild = func(entry engine.Entry) {
 		reg.emitSubagentChild(call.ID, entry)
+	}
+	req.OnUsage = func(tokens uint64) {
+		reg.emitSubagentUsage(call.ID, tokens)
 	}
 
 	res, err := runner(ctx, req)
@@ -267,6 +273,7 @@ func RunSubagent(
 		Tools:            sub_tools,
 		ToolRoundsMax:    req.Limits.ToolRoundsMax,
 		ContextTokensMax: req.Limits.ContextTokensMax,
+		OnContextTokens:  req.OnUsage,
 	})
 	if err := sub_engine.SendPrompt(ctx, req.Task); err != nil {
 		return SubagentResult{}, err

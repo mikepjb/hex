@@ -935,6 +935,7 @@ func (app *App) renderEntry(entry engine.Entry, inner_width int) []string {
 		lines, _ := app.renderSubagentBlock(
 			entry.ToolCallID, entry.Label, entry.Access, entry.Task, entry.Summary,
 			entry.Content, entry.Children, entry.Running, entry.IsError, inner_width,
+			entry.ContextTokens,
 		)
 		return lines
 	case engine.EntryVerify:
@@ -952,7 +953,7 @@ func (app *App) renderActiveToolWithKey(
 		return app.renderSubagentBlock(
 			tool.ID, tool.Label, tool.Access, tool.Task, tool.Summary,
 			"", tool.Children, tool.Status == engine.ToolRunning,
-			tool.Status == engine.ToolFailed, inner_width,
+			tool.Status == engine.ToolFailed, inner_width, tool.ContextTokens,
 		)
 	}
 	return app.renderActiveTool(tool, inner_width), ""
@@ -1120,6 +1121,26 @@ func (app *App) subagentIcon(running bool, is_error bool) string {
 	}
 }
 
+// contextWarnColor returns the colour a context readout should use: yellow
+// once usage passes engine.ContextWarnTokens, fallback otherwise.
+func (app *App) contextWarnColor(over bool, fallback rgbColor) rgbColor {
+	if over {
+		return app.palette.Warning
+	}
+	return fallback
+}
+
+// subagentUsageSuffix renders the bracketed context-usage tail of a subagent
+// title, or "" when no usage has been reported yet. It turns yellow past the
+// warn threshold, matching the status bar.
+func (app *App) subagentUsageSuffix(tokens uint64) string {
+	if tokens == 0 {
+		return ""
+	}
+	color := app.contextWarnColor(tokens > engine.ContextWarnTokens, app.palette.Dim)
+	return fgText(color, " ["+formatTokens(tokens)+"]")
+}
+
 func (app *App) subagentTitle(label string, access string, summary string) string {
 	label = strings.TrimSpace(label)
 	access = strings.TrimSpace(access)
@@ -1135,6 +1156,17 @@ func (app *App) subagentTitle(label string, access string, summary string) strin
 	return fmt.Sprintf("Create Subagent → %s (%s)", label, access)
 }
 
+// subagentTitleLine builds the block header: the plain title plus its bracketed
+// context usage, which sits outside the bold so the yellow warn state reads as
+// a state marker rather than as part of the name.
+func (app *App) subagentTitleLine(
+	title string,
+	context_tokens uint64,
+) string {
+	return boldFgText(app.palette.AccentBright, title) +
+		app.subagentUsageSuffix(context_tokens)
+}
+
 func (app *App) renderSubagentBlock(
 	call_id string,
 	label string,
@@ -1146,11 +1178,12 @@ func (app *App) renderSubagentBlock(
 	running bool,
 	is_error bool,
 	inner_width int,
+	context_tokens uint64,
 ) ([]string, string) {
 	key := subagentKey(call_id, summary)
 	icon := app.subagentIcon(running, is_error)
 	title := app.subagentTitle(label, access, summary)
-	lines := []string{icon + " " + boldFgText(app.palette.AccentBright, title)}
+	lines := []string{icon + " " + app.subagentTitleLine(title, context_tokens)}
 	if task != "" {
 		lines = append(lines, fgText(app.palette.Dim, "│  ")+
 			boldFgText(app.palette.Muted, "Task: ")+
@@ -1433,10 +1466,10 @@ func (app *App) renderStatusBar(snap engine.StateSnapshot) string {
 		prefix += fgText(app.palette.Success, badge) + "  "
 		left_cols -= visibleWidth(badge) + 2
 	}
-	left_fit := truncatePlain(app.statusLeft(snap), left_cols)
+	left_fit := app.statusLeftLine(snap, left_cols)
 	gap := max(1, inner-visibleWidth(prefix)-visibleWidth(left_fit)-right_len)
 	bar := prefix +
-		fgText(app.palette.Dim, left_fit) +
+		left_fit +
 		strings.Repeat(" ", gap) +
 		fgText(app.palette.Accent, right)
 	return fitVisible(margin+bar+margin, app.width)
@@ -1509,24 +1542,50 @@ func (app *App) renderCtrlCWarningBar() string {
 	return fitVisible(margin+row+margin, app.width)
 }
 
-func (app *App) statusLeft(snap engine.StateSnapshot) string {
-	cwd := formatCwd(snap.Session.WorkDir, app.home_dir)
-	if app.git_branch != "" {
+// statusLeftText splits the status bar's left readout into its cwd prefix and
+// its context readout, plus whether the readout is past the warn threshold.
+// Returning segments rather than one string lets the token count carry its own
+// colour without a second pass over ANSI escape codes.
+func statusLeftText(snap engine.StateSnapshot, home_dir string, git_branch string) (
+	cwd string, stats string, warn bool,
+) {
+	cwd = formatCwd(snap.Session.WorkDir, home_dir)
+	if git_branch != "" {
 		if cwd == "" {
-			cwd = "(" + app.git_branch + ")"
+			cwd = "(" + git_branch + ")"
 		} else {
-			cwd += " (" + app.git_branch + ")"
+			cwd += " (" + git_branch + ")"
 		}
 	}
-	stats := fmt.Sprintf(
+	stats = fmt.Sprintf(
 		"%s / %s",
 		formatTokens(snap.Session.Usage.ContextTokens),
 		formatTokens(snap.Session.Usage.ContextWindow),
 	)
+	return cwd, stats, snap.Session.Usage.ContextTokens > engine.ContextWarnTokens
+}
+
+// statusLeftLine renders the left readout clipped to cols terminal columns: the
+// cwd in dim and the context readout in dim or, past the warn threshold, in
+// yellow. The token count gets the budget first — a clipped cwd still says where
+// the session is, while a clipped readout could hide that it is over.
+func (app *App) statusLeftLine(snap engine.StateSnapshot, cols int) string {
+	cwd, stats, warn := statusLeftText(snap, app.home_dir, app.git_branch)
+	sep := "  "
 	if cwd == "" {
-		return stats
+		sep = ""
 	}
-	return cwd + "  " + stats
+	if cols <= visibleWidth(stats)+visibleWidth(sep) {
+		cwd, sep = "", ""
+	} else if cols < visibleWidth(cwd)+visibleWidth(sep)+visibleWidth(stats) {
+		cwd = truncatePlain(cwd, cols-visibleWidth(sep)-visibleWidth(stats))
+	}
+	if cols < visibleWidth(stats) {
+		stats = truncatePlain(stats, cols)
+	}
+	return fgText(app.palette.Dim, cwd) +
+		fgText(app.palette.Dim, sep) +
+		fgText(app.contextWarnColor(warn, app.palette.Dim), stats)
 }
 
 func formatTokens(count uint64) string {

@@ -34,12 +34,12 @@ func TestSessionContextCeilingStopsBeforeProviderRequest(t *testing.T) {
 	client := &provider.FakeClient{}
 	// The ceiling clamps a configured budget, so asking for more than the cap
 	// still stops at the cap instead of letting the turn run unbounded.
-	eng := New(Options{Client: client, ContextTokensMax: 200_000})
+	eng := New(Options{Client: client, ContextTokensMax: context_tokens_max + 1})
 	eng.session.Entries = []Entry{
-		{Kind: EntryUser, Content: strings.Repeat("abcd", int(context_tokens_max))},
+		{Kind: EntryUser, Content: strings.Repeat("abcd", 2*int(context_tokens_max))},
 	}
 	_, err := eng.streamOneRound(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "limit 128000") ||
+	if err == nil || !strings.Contains(err.Error(), "limit 256000") ||
 		len(client.Requests) != 0 {
 		t.Fatalf(
 			"got error %v and %d requests; want context limit error and no requests",

@@ -12,10 +12,13 @@ const (
 	session_file_bytes_max int64  = 16 << 20
 	verify_rounds_max      uint32 = 3
 	tool_rounds_default    uint32 = 128
-	// context_tokens_max is a hard ceiling, deliberately below any budget worth
-	// working at: if a turn blows through this it should be loud, not silently
-	// compacted away, so the limit stays visible rather than being tuned to fit.
-	context_tokens_max    uint64 = 128_000
+	// context_tokens_max is the hard ceiling the engine guard clamps to and
+	// compaction fires at.
+	context_tokens_max uint64 = 256_000
+	// ContextWarnTokens is where a context readout turns yellow: past it an
+	// agent is close enough to the ceiling that the user should see it, while
+	// still well short of silent compaction.
+	ContextWarnTokens     uint64 = 128_000
 	subscriber_buffer_cap uint32 = 64
 )
 
@@ -65,6 +68,9 @@ type Entry struct {
 	Running    bool                `json:"running,omitempty"`
 	Children   []Entry             `json:"children,omitempty"`
 	Timestamp  time.Time           `json:"timestamp"`
+	// ContextTokens is the subagent's own context-window usage, streamed live
+	// while it runs and kept for the finished block so the title can show it.
+	ContextTokens uint64 `json:"context_tokens,omitempty"`
 	// Handoff marks a verify entry that closes an over-budget block: the block
 	// is complete and handed back, not broken, so the transcript can style it
 	// as a handoff instead of as a defect report.
@@ -140,6 +146,8 @@ type ToolActivity struct {
 	Model    string     `json:"model,omitempty"`
 	Children []Entry    `json:"children,omitempty"`
 	Status   ToolStatus `json:"status"`
+	// ContextTokens mirrors the running subagent's context usage for its title.
+	ContextTokens uint64 `json:"context_tokens,omitempty"`
 }
 
 type LayoutRect struct {

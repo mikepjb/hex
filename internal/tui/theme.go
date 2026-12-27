@@ -40,6 +40,9 @@ type Palette struct {
 	DiffRemoveBg rgbColor
 	Success      rgbColor
 	Failure      rgbColor
+	// Warning marks context usage past the engine warn threshold; a warm yellow
+	// distinct from both the accent and the failure red.
+	Warning rgbColor
 }
 
 func PaletteFor(accent string) Palette {
@@ -61,6 +64,7 @@ func PaletteFor(accent string) Palette {
 		DiffRemoveBg: rgbColor{0x3a, 0x30, 0x30},
 		Success:      rgbColor{0x3f, 0xb9, 0x50},
 		Failure:      rgbColor{0xf8, 0x51, 0x49},
+		Warning:      rgbColor{0xe5, 0xc3, 0x51},
 	}
 }
 

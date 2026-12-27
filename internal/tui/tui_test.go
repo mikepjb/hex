@@ -130,7 +130,7 @@ func TestAppThinkingMarginToolSummaryDiffAndStatusStats(t *testing.T) {
 	if !strings.Contains(screen, "considering edge cases") {
 		t.Fatal("expected thinking block retained in history")
 	}
-	if !strings.Contains(screen, "1.2k / 128.0k") {
+	if !strings.Contains(screen, "1.2k / 256.0k") {
 		t.Fatalf("expected real token stats in status bar, screen=%q", screen)
 	}
 
@@ -373,7 +373,7 @@ func TestSubagentTreeRenderCollapseExpandAndDiffStats(t *testing.T) {
 	})
 
 	collapsed, key := app.renderSubagentBlock(
-		"sub1", "review", "write", "fix bugs", "", "all fixed", children, false, false, 100,
+		"sub1", "review", "write", "fix bugs", "", "all fixed", children, false, false, 100, 0,
 	)
 	joined := strings.Join(collapsed, "\n")
 	plain := StripANSI(joined)
@@ -398,7 +398,7 @@ func TestSubagentTreeRenderCollapseExpandAndDiffStats(t *testing.T) {
 
 	app.subagent_expanded[key] = true
 	expanded, _ := app.renderSubagentBlock(
-		"sub1", "review", "write", "fix bugs", "", "all fixed", children, false, false, 100,
+		"sub1", "review", "write", "fix bugs", "", "all fixed", children, false, false, 100, 0,
 	)
 	joined_expanded := strings.Join(expanded, "\n")
 	plain_expanded := StripANSI(joined_expanded)
@@ -416,6 +416,75 @@ func TestSubagentTreeRenderCollapseExpandAndDiffStats(t *testing.T) {
 	app.HandleMouse(MouseEvent{Kind: "release", Col: 4, Row: 3})
 	if !app.isExpanded(key) {
 		t.Fatal("expected single left click to expand subagent block")
+	}
+}
+
+// TestStatusBarContextWarnColor: the token readout is dim under the warn
+// threshold and yellow past it, so an agent nearing the ceiling is visible
+// without the ceiling itself having been hit.
+func TestStatusBarContextWarnColor(t *testing.T) {
+	app := NewApp(engine.New(engine.Options{}), "#78a9ff")
+	app.SetSize(100, 28)
+	warn_seq := fgSeq(app.palette.Warning)
+	for _, tc := range []struct {
+		name       string
+		tokens     uint64
+		want_warns bool
+	}{{
+		name: "under", tokens: engine.ContextWarnTokens, want_warns: false,
+	}, {
+		name: "over", tokens: engine.ContextWarnTokens + 1, want_warns: true,
+	}} {
+		snap := engine.StateSnapshot{Session: engine.Session{Usage: engine.SessionUsage{
+			ContextTokens: tc.tokens, ContextWindow: 256_000,
+		}}}
+		bar := app.renderStatusBar(snap)
+		plain := StripANSI(bar)
+		if !strings.Contains(plain, " / 256.0k") {
+			t.Fatalf("%s: missing readout, bar=%q", tc.name, plain)
+		}
+		if got := strings.Contains(bar, warn_seq); got != tc.want_warns {
+			t.Fatalf("%s: warn colour present=%v want=%v bar=%q",
+				tc.name, got, tc.want_warns, plain)
+		}
+	}
+}
+
+// TestSubagentTitleShowsContextUsage: the delegated block names its own context
+// usage in brackets at the end, dim below the warn threshold and yellow above it.
+func TestSubagentTitleShowsContextUsage(t *testing.T) {
+	app := NewApp(engine.New(engine.Options{}), "#78a9ff")
+	warn_seq := fgSeq(app.palette.Warning)
+	// want is the whole plain header, so a subagent that has not reported usage
+	// yet is shown with no bracketed suffix at all rather than a misleading zero.
+	base := "✓ Create Subagent → review (read)"
+	for _, tc := range []struct {
+		name       string
+		tokens     uint64
+		want       string
+		want_warns bool
+	}{{
+		name: "no usage yet", tokens: 0, want: base, want_warns: false,
+	}, {
+		name: "under", tokens: 40_000, want: base + " [40.0k]", want_warns: false,
+	}, {
+		name: "over", tokens: engine.ContextWarnTokens + 1,
+		want: base + " [128.0k]", want_warns: true,
+	}, {
+		name: "well over", tokens: 200_000, want: base + " [200.0k]", want_warns: true,
+	}} {
+		lines, _ := app.renderSubagentBlock(
+			"sub1", "review", "read", "task", "", "report", nil, false, false, 100, tc.tokens,
+		)
+		header := lines[0]
+		plain := StripANSI(header)
+		if plain != tc.want {
+			t.Fatalf("%s: header %q want %q", tc.name, plain, tc.want)
+		}
+		if got := strings.Contains(header, warn_seq); got != tc.want_warns {
+			t.Fatalf("%s: warn colour present=%v want=%v header=%q",
+				tc.name, got, tc.want_warns, plain)
+		}
 	}
 }
 
