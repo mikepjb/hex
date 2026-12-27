@@ -272,19 +272,52 @@ func buildUnifiedDiff(rel_path string, before string, after string) string {
 
 	var builder strings.Builder
 	fmt.Fprintf(&builder, "--- a/%s\n+++ b/%s\n", rel_path, rel_path)
-	fmt.Fprintf(
-		&builder,
-		"@@ -%d,%d +%d,%d @@\n",
-		prefix+1,
-		old_end-prefix,
-		prefix+1,
-		new_end-prefix,
-	)
-	for idx := prefix; idx < old_end; idx++ {
-		builder.WriteString("-" + old_lines[idx] + "\n")
+	anchors := uniqueDiffLines(old_lines[prefix:old_end])
+	new_positions := uniqueDiffLines(new_lines[prefix:new_end])
+	old_start, new_start := prefix, prefix
+	for new_index := prefix; new_index < new_end; new_index++ {
+		line := new_lines[new_index]
+		old_offset := anchors[line]
+		if old_offset == 0 || new_positions[line] == 0 {
+			continue
+		}
+		old_index := prefix + old_offset - 1
+		if old_index < old_start {
+			continue
+		}
+		writeDiffHunk(&builder, old_start, new_start,
+			old_lines[old_start:old_index], new_lines[new_start:new_index])
+		old_start, new_start = old_index+1, new_index+1
 	}
-	for idx := prefix; idx < new_end; idx++ {
-		builder.WriteString("+" + new_lines[idx] + "\n")
-	}
+	writeDiffHunk(&builder, old_start, new_start,
+		old_lines[old_start:old_end], new_lines[new_start:new_end])
 	return strings.TrimRight(builder.String(), "\n")
+}
+
+func uniqueDiffLines(lines []string) map[string]int {
+	positions := make(map[string]int, len(lines))
+	for index, line := range lines {
+		if _, exists := positions[line]; exists {
+			positions[line] = 0
+			continue
+		}
+		positions[line] = index + 1
+	}
+	return positions
+}
+
+func writeDiffHunk(
+	builder *strings.Builder, old_start, new_start int, old_lines, new_lines []string,
+) {
+	if len(old_lines)+len(new_lines) == 0 {
+		return
+	}
+	fmt.Fprintf(builder, "@@ -%d,%d +%d,%d @@\n",
+		old_start+1, len(old_lines), new_start+1, len(new_lines))
+	for _, line := range old_lines {
+		fmt.Fprintf(builder, "-%s\n", line)
+	}
+	for _, line := range new_lines {
+		fmt.Fprintf(builder, "+%s\n", line)
+	}
 }

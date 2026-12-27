@@ -121,6 +121,15 @@ func TestWriteAndEditReportInlineRuleViolations(t *testing.T) {
 		t.Fatalf("unrelated edit should not report the existing violation: %+v", untouched)
 	}
 
+	disjoint := reg.Execute(context.Background(), provider.ToolCall{
+		Name: "write",
+		Arguments: `{"path":"long.go","content":"package demo\nvar x = ` +
+			long_line + `\nvar y = 1\n"}`,
+	})
+	if disjoint.IsError || !disjoint.Mutated || strings.Count(disjoint.Diff, "@@ -") != 2 {
+		t.Fatalf("disjoint changes should not flag the line between them: %+v", disjoint)
+	}
+
 	clean_res := reg.Execute(context.Background(), provider.ToolCall{
 		Name:      "write",
 		Arguments: `{"path":"clean.go","content":"package demo\n\nvar x = 1\n"}`,
