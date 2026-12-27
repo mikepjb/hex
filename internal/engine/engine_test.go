@@ -9,14 +9,37 @@ import (
 	"hex/internal/verify"
 )
 
+func TestLimitsDefaultsAndConfiguredBounds(t *testing.T) {
+	// An engine built with no budgets still runs bounded, and the reported
+	// limits are the ones the subagent inheritance copies from.
+	unbounded := New(Options{})
+	if got := unbounded.Limits(); got.ToolRoundsMax != tool_rounds_default ||
+		got.ContextTokensMax != context_tokens_max {
+		t.Fatalf("unexpected default limits: %+v", got)
+	}
+	configured := New(Options{ToolRoundsMax: 200, ContextTokensMax: 90_000})
+	if got := configured.Limits(); got.ToolRoundsMax != 200 ||
+		got.ContextTokensMax != 90_000 {
+		t.Fatalf("unexpected configured limits: %+v", got)
+	}
+	// The context ceiling is a hard cap, so a larger configured value is clamped
+	// rather than trusted.
+	over := New(Options{ContextTokensMax: context_tokens_max + 1})
+	if got := over.Limits(); got.ContextTokensMax != context_tokens_max {
+		t.Fatalf("expected clamp to %d, got %d", context_tokens_max, got.ContextTokensMax)
+	}
+}
+
 func TestSessionContextCeilingStopsBeforeProviderRequest(t *testing.T) {
 	client := &provider.FakeClient{}
+	// The ceiling clamps a configured budget, so asking for more than the cap
+	// still stops at the cap instead of letting the turn run unbounded.
 	eng := New(Options{Client: client, ContextTokensMax: 200_000})
 	eng.session.Entries = []Entry{
-		{Kind: EntryUser, Content: strings.Repeat("abcd", 150_000)},
+		{Kind: EntryUser, Content: strings.Repeat("abcd", int(context_tokens_max))},
 	}
 	_, err := eng.streamOneRound(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "limit 150000") ||
+	if err == nil || !strings.Contains(err.Error(), "limit 128000") ||
 		len(client.Requests) != 0 {
 		t.Fatalf(
 			"got error %v and %d requests; want context limit error and no requests",

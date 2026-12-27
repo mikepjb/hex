@@ -56,6 +56,15 @@ providers:
 Switching models inside a chat session changes **only that session** and never
 mutates `config.yaml` or profile defaults.
 
+`tool_rounds_max` and `context_tokens_max` are the budgets **every** agent runs
+under: the orchestrator and each delegated subagent inherit the same values, so
+a subagent is never cut off at a smaller allowance than the turn that spawned
+it. Both default to 128 rounds and 128000 context tokens. The round budget caps
+at 256 and the context limit at 128000, so the context ceiling stays a real
+limit: blowing it stops the turn loudly instead of being quietly compacted away.
+A config that asks for more than the ceiling is rejected at load rather than
+clamped, so Hex never runs at a smaller budget than the file states.
+
 ## 3. Connect Providers (`hex auth`)
 
 Credentials are stored in `~/.config/hex/auth.json` (`0600` permissions,

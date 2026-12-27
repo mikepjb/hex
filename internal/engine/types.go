@@ -11,10 +11,32 @@ import (
 const (
 	session_file_bytes_max int64  = 16 << 20
 	verify_rounds_max      uint32 = 3
-	tool_rounds_default    uint32 = 64
-	context_tokens_max     uint64 = 150_000
-	subscriber_buffer_cap  uint32 = 64
+	tool_rounds_default    uint32 = 128
+	// context_tokens_max is a hard ceiling, deliberately below any budget worth
+	// working at: if a turn blows through this it should be loud, not silently
+	// compacted away, so the limit stays visible rather than being tuned to fit.
+	context_tokens_max    uint64 = 128_000
+	subscriber_buffer_cap uint32 = 64
 )
+
+// Limits are the per-agent turn budgets, shared by the orchestrator and every
+// delegated subagent so no agent is given a smaller allowance than another.
+type Limits struct {
+	ToolRoundsMax    uint32
+	ContextTokensMax uint64
+}
+
+// WithDefaults fills any zero budget from the built-in defaults, so a caller
+// that configures only one budget still gets a bounded value for the other.
+func (limits Limits) WithDefaults() Limits {
+	if limits.ToolRoundsMax == 0 {
+		limits.ToolRoundsMax = tool_rounds_default
+	}
+	if limits.ContextTokensMax == 0 {
+		limits.ContextTokensMax = context_tokens_max
+	}
+	return limits
+}
 
 type EntryKind string
 

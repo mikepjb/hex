@@ -2,9 +2,11 @@ package config
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -46,6 +48,46 @@ func TestLoadServerListenMustBeLoopback(t *testing.T) {
 		if _, err := Load(path); err == nil {
 			t.Fatalf("expected server.listen %q to be rejected", bad)
 		}
+	}
+}
+
+func TestLoadRejectsBudgetsAboveCeiling(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	base := "providers:\n  llamacpp:\n    base_url: http://127.0.0.1:7777/v1\n"
+	write := func(field string, value uint32) {
+		t.Helper()
+		body := base + fmt.Sprintf("%s: %d\n", field, value)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A budget above the ceiling is rejected outright rather than clamped: the
+	// context limit is meant to be visible, so silently running lower than the
+	// config says would hide exactly the overrun it exists to surface.
+	write("context_tokens_max", context_tokens_max+1)
+	if _, err := Load(path); err == nil ||
+		!strings.Contains(err.Error(), "context_tokens_max exceeds") {
+		t.Fatalf("expected context_tokens_max above ceiling rejected, got err=%v", err)
+	}
+	write("tool_rounds_max", tool_rounds_max+1)
+	if _, err := Load(path); err == nil ||
+		!strings.Contains(err.Error(), "tool_rounds_max exceeds") {
+		t.Fatalf("expected tool_rounds_max above ceiling rejected, got err=%v", err)
+	}
+
+	// The ceiling itself is accepted, so the boundary is exact and not off by one.
+	write("context_tokens_max", context_tokens_max)
+	cfg, err := Load(path)
+	if err != nil || cfg.ContextTokensMax != context_tokens_max {
+		t.Fatalf("expected ceiling %d to load, got %d, err=%v",
+			context_tokens_max, cfg.ContextTokensMax, err)
+	}
+	write("tool_rounds_max", tool_rounds_max)
+	cfg, err = Load(path)
+	if err != nil || cfg.ToolRoundsMax != tool_rounds_max {
+		t.Fatalf("expected ceiling %d to load, got %d, err=%v",
+			tool_rounds_max, cfg.ToolRoundsMax, err)
 	}
 }
 

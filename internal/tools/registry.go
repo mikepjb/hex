@@ -43,6 +43,10 @@ type Registry struct {
 	todos        []engine.TodoItem
 	on_todos     func([]engine.TodoItem)
 	subagent_run SubagentRunner
+	// agent_limits are the budgets every agent runs under: the orchestrator is
+	// built with them and each delegated subagent inherits them, so one config
+	// sets the ceiling for all agents instead of per-agent hardcoded values.
+	agent_limits engine.Limits
 	subagent_on  func(string, string, string, string)
 	child_on     func(string, engine.Entry)
 	// tool_output streams a running tool's output to the transcript, when the
@@ -77,6 +81,15 @@ func (reg *Registry) SetTodoCallback(callback func([]engine.TodoItem)) {
 func (reg *Registry) SetSubagentRunner(runner SubagentRunner) {
 	reg.mu.Lock()
 	reg.subagent_run = runner
+	reg.mu.Unlock()
+}
+
+// SetAgentLimits sets the budgets every agent runs under: the orchestrator
+// engine is built with the same values, and each delegated subagent inherits
+// them, so one config bounds all agents.
+func (reg *Registry) SetAgentLimits(limits engine.Limits) {
+	reg.mu.Lock()
+	reg.agent_limits = limits
 	reg.mu.Unlock()
 }
 

@@ -131,6 +131,58 @@ func TestSubagentReadOnlyAndNoRecursion(t *testing.T) {
 	}
 }
 
+func TestSubagentInheritsAgentLimits(t *testing.T) {
+	reg, err := NewRegistry(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The orchestrator's configured budgets are the whole limit set: a delegated
+	// subagent gets the same rounds and context allowance, not a smaller default.
+	limits := engine.Limits{ToolRoundsMax: 200, ContextTokensMax: 90_000}
+	reg.SetAgentLimits(limits)
+	var seen engine.Limits
+	reg.SetSubagentRunner(func(_ context.Context, req SubagentRequest) (SubagentResult, error) {
+		seen = req.Limits
+		return SubagentResult{Report: "ok"}, nil
+	})
+	result := reg.Execute(context.Background(), provider.ToolCall{
+		Name:      "delegate_subagent",
+		Arguments: `{"label":"scan","task":"look around","access":"read"}`,
+	})
+	if result.IsError {
+		t.Fatalf("delegate_subagent failed: %s", result.Output)
+	}
+	if seen != limits {
+		t.Fatalf("subagent limits %+v; want the orchestrator's %+v", seen, limits)
+	}
+}
+
+func TestSubagentLimitsIgnoreArguments(t *testing.T) {
+	reg, err := NewRegistry(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	configured := engine.Limits{ToolRoundsMax: 100, ContextTokensMax: 50_000}
+	reg.SetAgentLimits(configured)
+	var seen engine.Limits
+	reg.SetSubagentRunner(func(_ context.Context, req SubagentRequest) (SubagentResult, error) {
+		seen = req.Limits
+		return SubagentResult{Report: "ok"}, nil
+	})
+	// A model must not be able to raise its own budget through the arguments.
+	result := reg.Execute(context.Background(), provider.ToolCall{
+		Name: "delegate_subagent",
+		Arguments: `{"label":"scan","task":"look around","access":"read",` +
+			`"tool_rounds_max":9999,"limits":{"ToolRoundsMax":9999}}`,
+	})
+	if result.IsError {
+		t.Fatalf("delegate_subagent failed: %s", result.Output)
+	}
+	if seen != configured {
+		t.Fatalf("subagent limits %+v; want configured %+v", seen, configured)
+	}
+}
+
 func TestVerifyRunsAreSerialised(t *testing.T) {
 	reg, err := NewRegistry(t.TempDir(), "")
 	if err != nil {

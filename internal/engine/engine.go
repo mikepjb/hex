@@ -61,15 +61,11 @@ type Engine struct {
 }
 
 func New(options Options) *Engine {
-	context_max := options.ContextTokensMax
-	if context_max == 0 {
-		context_max = context_tokens_max
-	}
-	context_max = min(context_max, context_tokens_max)
-	tool_rounds := options.ToolRoundsMax
-	if tool_rounds == 0 {
-		tool_rounds = tool_rounds_default
-	}
+	limits := Limits{
+		ToolRoundsMax:    options.ToolRoundsMax,
+		ContextTokensMax: options.ContextTokensMax,
+	}.WithDefaults()
+	limits.ContextTokensMax = min(limits.ContextTokensMax, context_tokens_max)
 	now := time.Now().UTC()
 	return &Engine{
 		client:          options.Client,
@@ -78,8 +74,8 @@ func New(options Options) *Engine {
 		verifier:        options.Verifier,
 		store:           options.Store,
 		system_prompt:   options.SystemPrompt,
-		context_max:     context_max,
-		tool_rounds_max: tool_rounds,
+		context_max:     limits.ContextTokensMax,
+		tool_rounds_max: limits.ToolRoundsMax,
 		subscribers:     make(map[uint64]chan Update),
 		session: Session{
 			ID:        NewSessionID(),
@@ -91,7 +87,7 @@ func New(options Options) *Engine {
 			CreatedAt: now,
 			UpdatedAt: now,
 			Usage: SessionUsage{
-				ContextWindow: context_max,
+				ContextWindow: limits.ContextTokensMax,
 			},
 		},
 	}
@@ -121,6 +117,17 @@ func (eng *Engine) Snapshot() StateSnapshot {
 	eng.mu.RLock()
 	defer eng.mu.RUnlock()
 	return eng.snapshotLocked()
+}
+
+// Limits reports the budgets this engine runs under. A delegated subagent
+// inherits them so every agent shares one limit set instead of a hardcoded one.
+func (eng *Engine) Limits() Limits {
+	eng.mu.RLock()
+	defer eng.mu.RUnlock()
+	return Limits{
+		ToolRoundsMax:    eng.tool_rounds_max,
+		ContextTokensMax: eng.context_max,
+	}
 }
 
 func (eng *Engine) snapshotLocked() StateSnapshot {

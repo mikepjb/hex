@@ -386,12 +386,13 @@ func buildRuntimeFull(
 		return nil, err
 	}
 	subagent := &subagentModel{choice: resolved_profile.Subagent}
-	registry, prompt_opts, err := buildToolRegistry(
-		cfg_path, data_dir, work_dir, cfg.SystemPrompt, buildClient, subagent,
+	registry, prompt_opts, err := buildAgentTools(
+		cfg, cfg_path, data_dir, work_dir, buildClient, subagent,
 	)
 	if err != nil {
 		return nil, err
 	}
+	limits := agentLimits(cfg)
 
 	eng := engine.New(engine.Options{
 		ProfileName:      resolved_profile.Name,
@@ -402,8 +403,8 @@ func buildRuntimeFull(
 		Client:           orch_client,
 		Tools:            registry,
 		Store:            engine.NewSessionStore(data_dir),
-		ContextTokensMax: uint64(cfg.ContextTokensMax),
-		ToolRoundsMax:    cfg.ToolRoundsMax,
+		ContextTokensMax: limits.ContextTokensMax,
+		ToolRoundsMax:    limits.ToolRoundsMax,
 		ModelSwitcher: func(prov_name string, model_name string) (provider.Client, error) {
 			return buildClient(config.ModelChoice{Provider: prov_name, Model: model_name})
 		},
@@ -427,6 +428,36 @@ func buildRuntimeFull(
 // signatures so post-turn checks and mid-turn `verify` calls share one path.
 func defaultVerifier(ctx context.Context, dir string) (verify.Report, error) {
 	return verify.Verify(ctx, verify.DefaultOptions(dir))
+}
+
+// agentLimits turns the configured budgets into the one limit set every agent
+// runs under: the orchestrator engine and each delegated subagent share it.
+func agentLimits(cfg config.Config) engine.Limits {
+	return engine.Limits{
+		ToolRoundsMax:    cfg.ToolRoundsMax,
+		ContextTokensMax: uint64(cfg.ContextTokensMax),
+	}
+}
+
+// buildAgentTools builds the tool registry for a resolved profile and gives it
+// the agent limit set, so a delegated subagent inherits the same budgets as the
+// orchestrator instead of a hardcoded allowance of its own.
+func buildAgentTools(
+	cfg config.Config,
+	cfg_path string,
+	data_dir string,
+	work_dir string,
+	build_client func(config.ModelChoice) (provider.Client, error),
+	subagent *subagentModel,
+) (*tools.Registry, prompt.Options, error) {
+	registry, prompt_opts, err := buildToolRegistry(
+		cfg_path, data_dir, work_dir, cfg.SystemPrompt, build_client, subagent,
+	)
+	if err != nil {
+		return nil, prompt.Options{}, err
+	}
+	registry.SetAgentLimits(agentLimits(cfg))
+	return registry, prompt_opts, nil
 }
 
 func buildToolRegistry(

@@ -13,14 +13,17 @@ import (
 	"hex/internal/provider"
 )
 
-const subagent_rounds_max uint32 = 64
-
 type SubagentRequest struct {
 	Label   string             `json:"label"`
 	Task    string             `json:"task"`
 	Access  string             `json:"access"`
 	Model   string             `json:"model,omitempty"`
 	OnChild func(engine.Entry) `json:"-"`
+	// Limits are the orchestrator's budgets, copied in by the registry so a
+	// delegated agent runs under the same limit set as every other agent. The
+	// field is json:"-" so a model cannot raise its own budget by passing
+	// tool_rounds_max in the delegate_subagent arguments.
+	Limits engine.Limits `json:"-"`
 }
 
 type SubagentResult struct {
@@ -70,6 +73,7 @@ func (reg *Registry) execDelegateSubagent(
 	raw_args := call.Arguments
 	reg.mu.RLock()
 	runner := reg.subagent_run
+	limits := reg.agent_limits
 	reg.mu.RUnlock()
 	if runner == nil {
 		return toolError("delegate_subagent", errors.New("subagent runner is not configured"))
@@ -78,6 +82,9 @@ func (reg *Registry) execDelegateSubagent(
 	if err := json.Unmarshal([]byte(raw_args), &req); err != nil {
 		return toolError("delegate_subagent", err)
 	}
+	// Limits come from the configured agent limits, never from the arguments:
+	// unmarshalling above cannot set them because the field is json:"-".
+	req.Limits = limits
 	req.Label = strings.TrimSpace(req.Label)
 	req.Task = strings.TrimSpace(req.Task)
 	req.Access = strings.TrimSpace(req.Access)
@@ -252,13 +259,14 @@ func RunSubagent(
 	sub_tools := NewSubagentExecutor(base_tools, req.Access)
 	sub_tools.SetChildObserver(req.OnChild)
 	sub_engine := engine.New(engine.Options{
-		ProviderName:  provider_name,
-		ModelName:     model_name,
-		SystemPrompt:  system_prompt,
-		WorkDir:       work_dir,
-		Client:        client,
-		Tools:         sub_tools,
-		ToolRoundsMax: subagent_rounds_max,
+		ProviderName:     provider_name,
+		ModelName:        model_name,
+		SystemPrompt:     system_prompt,
+		WorkDir:          work_dir,
+		Client:           client,
+		Tools:            sub_tools,
+		ToolRoundsMax:    req.Limits.ToolRoundsMax,
+		ContextTokensMax: req.Limits.ContextTokensMax,
 	})
 	if err := sub_engine.SendPrompt(ctx, req.Task); err != nil {
 		return SubagentResult{}, err
