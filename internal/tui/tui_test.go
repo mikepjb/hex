@@ -684,6 +684,19 @@ func TestSubmitWhileStreamingQueuesAndRenders(t *testing.T) {
 	if snap := eng.Snapshot(); len(snap.QueuedPrompts) != 0 || snap.Streaming {
 		t.Fatalf("expected queue drained and turn finished, got %+v", snap)
 	}
+	screen, _ := app.RenderFrame()
+	if strings.Contains(screen, "will fold into") {
+		t.Fatal("queue notice survived after the queue drained")
+	}
+}
+
+func TestUserHistoryPreservesNewlines(t *testing.T) {
+	app := NewApp(engine.New(engine.Options{}), "#78a9ff")
+	entry := engine.Entry{Kind: engine.EntryUser, Content: "first\n\nsecond"}
+	rows := app.renderEntry(entry, 80)
+	if got := StripANSI(strings.Join(rows, "|")); got != "> first|  |  second" {
+		t.Fatalf("unexpected history rows: %q", got)
+	}
 }
 
 func TestTranscriptSpacingBetweenEntriesAndActiveTools(t *testing.T) {

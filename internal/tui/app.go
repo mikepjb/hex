@@ -26,6 +26,8 @@ const (
 	status_tokens_unit           float64 = 1000.0
 )
 
+const queued_prompt_notice = "queued - will fold into the running turn (Ctrl+C cancels both)"
+
 type KeyAction string
 
 const (
@@ -496,7 +498,7 @@ func (app *App) submitComposer() KeyAction {
 	// Submitting while a turn is running queues the prompt to steer that
 	// turn: keep the animation and elapsed clock of the turn already going.
 	if app.engine.QueuePrompt(prompt) {
-		app.notice = "queued - will fold into the running turn (Ctrl+C cancels both)"
+		app.notice = queued_prompt_notice
 		return ActionSubmit
 	}
 	app.notice = ""
@@ -623,6 +625,9 @@ func (app *App) RenderFrame() (string, engine.LayoutFrame) {
 
 func (app *App) RenderRows() ([]string, engine.LayoutFrame) {
 	snap := app.engine.Snapshot()
+	if app.notice == queued_prompt_notice && len(snap.QueuedPrompts) == 0 {
+		app.notice = ""
+	}
 	suggestions, popup_kind := app.activeSuggestions()
 	popup_rows := len(suggestions)
 	if popup_rows == 0 && app.notice != "" {
@@ -838,7 +843,10 @@ func (app *App) renderEntry(entry engine.Entry, inner_width int) []string {
 	switch entry.Kind {
 	case engine.EntryUser:
 		header := boldFgText(app.palette.AccentBright, "> ")
-		body := wrapPlain(entry.Content, max(8, inner_width-2))
+		var body []string
+		for line := range strings.SplitSeq(entry.Content, "\n") {
+			body = append(body, wrapPlain(strings.TrimSuffix(line, "\r"), max(8, inner_width-2))...)
+		}
 		out := make([]string, len(body))
 		for idx, line := range body {
 			if idx == 0 {
