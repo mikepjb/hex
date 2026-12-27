@@ -1,0 +1,346 @@
+package verify
+
+import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/charmbracelet/x/powernap/pkg/lsp"
+	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
+)
+
+const (
+	// lsp_diagnostics_give_up is how long a wait gives a server that has
+	// already published something to publish the file's diagnostics. Servers
+	// skip files an edit left unchanged, publish only on save, or never
+	// publish some files at all.
+	lsp_diagnostics_give_up time.Duration = time.Second
+	// lsp_diagnostics_settle is how long publications must pause before a wait
+	// ends. Servers publish the files an edit breaks — callers of a changed
+	// function — after the edited file, so a result taken on the first
+	// publication would miss exactly the diagnostics this tier exists for.
+	lsp_diagnostics_settle time.Duration = 300 * time.Millisecond
+	// lsp_cold_timeout_ms is the grace a server that has published nothing
+	// since it started gets: it may still be loading the workspace.
+	lsp_cold_timeout_ms uint32 = 5_000
+)
+
+// lspPublication records what a server has published for one document, and the
+// version the latest publication was for (zero when the server gave none).
+type lspPublication struct {
+	count   uint64
+	version int32
+}
+
+// lspClient wraps a powernap client with the diagnostics bookkeeping the
+// session needs: a per-document publication count, the diagnostics themselves,
+// and the wait algorithm.
+type lspClient struct {
+	client *lsp.Client
+
+	mu           sync.Mutex
+	published    map[string]lspPublication
+	total        uint64
+	start_total  uint64
+	changed      chan struct{}
+	diagnostics  map[string][]lspDiagnostic
+	closed       bool
+	last_version int32
+}
+
+// lspDiagnostic is the subset of an LSP diagnostic Hex reports on.
+type lspDiagnostic struct {
+	Range struct {
+		Start struct {
+			Line      uint32 `json:"line"`
+			Character uint32 `json:"character"`
+		} `json:"start"`
+		End struct {
+			Line      uint32 `json:"line"`
+			Character uint32 `json:"character"`
+		} `json:"end"`
+	} `json:"range"`
+	Severity int32  `json:"severity"`
+	Code     any    `json:"code"`
+	Source   string `json:"source"`
+	Message  string `json:"message"`
+}
+
+// startLSPClient launches a language server for work_dir and completes the
+// handshake. Handlers are registered before initialize: a server that asks the
+// client something mid-handshake treats an unhandled request as fatal.
+func startLSPClient(
+	ctx context.Context,
+	work_dir string,
+	command string,
+	args []string,
+) (*lspClient, error) {
+	root_uri := "file://" + filepath.ToSlash(work_dir)
+	raw, err := lsp.NewClient(lsp.ClientConfig{
+		Command: command,
+		Args:    args,
+		RootURI: root_uri,
+		WorkspaceFolders: []protocol.WorkspaceFolder{{
+			URI:  root_uri,
+			Name: filepath.Base(work_dir),
+		}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	wrapper := &lspClient{
+		client:      raw,
+		published:   map[string]lspPublication{},
+		changed:     make(chan struct{}),
+		diagnostics: map[string][]lspDiagnostic{},
+	}
+	// Handle window/workDoneProgress/create: typescript-language-server sends
+	// it during the handshake and gives up if nothing answers.
+	raw.RegisterHandler("window/workDoneProgress/create",
+		func(_ context.Context, _ string, _ json.RawMessage) (any, error) {
+			return nil, nil
+		})
+	raw.RegisterNotificationHandler("textDocument/publishDiagnostics",
+		func(_ context.Context, _ string, params json.RawMessage) {
+			wrapper.notePublication(params)
+		})
+	if err := raw.Initialize(ctx, false); err != nil {
+		raw.Kill()
+		return nil, err
+	}
+	wrapper.start_total = wrapper.totalCount()
+	return wrapper, nil
+}
+
+// notePublication records a publishDiagnostics notification for uri and wakes
+// every waiter.
+func (wrapper *lspClient) notePublication(params json.RawMessage) {
+	var published struct {
+		URI         string          `json:"uri"`
+		Version     int32           `json:"version"`
+		Diagnostics []lspDiagnostic `json:"diagnostics"`
+	}
+	if err := json.Unmarshal(params, &published); err != nil {
+		return
+	}
+	wrapper.mu.Lock()
+	defer wrapper.mu.Unlock()
+	wrapper.published[published.URI] = lspPublication{
+		count:   wrapper.published[published.URI].count + 1,
+		version: published.Version,
+	}
+	wrapper.total++
+	wrapper.diagnostics[published.URI] = published.Diagnostics
+	if wrapper.changed != nil {
+		close(wrapper.changed)
+		wrapper.changed = nil
+	}
+}
+
+// changedChannel returns a channel closed by the next publication for any file.
+// The caller holds mu.
+func (wrapper *lspClient) changedChannel() <-chan struct{} {
+	if wrapper.changed == nil {
+		wrapper.changed = make(chan struct{})
+	}
+	return wrapper.changed
+}
+
+func (wrapper *lspClient) totalCount() uint64 {
+	wrapper.mu.Lock()
+	defer wrapper.mu.Unlock()
+	return wrapper.total
+}
+
+// mark records how much the server had published before a change, so the wait
+// only accepts publications the change caused.
+func (wrapper *lspClient) mark(uri string) lspPublication {
+	wrapper.mu.Lock()
+	defer wrapper.mu.Unlock()
+	return wrapper.published[uri]
+}
+
+// cold reports whether the server had published nothing since it started when
+// the mark was taken, so it may only be loading the workspace and deserves the
+// full timeout rather than the short give-up.
+func (wrapper *lspClient) cold() bool {
+	wrapper.mu.Lock()
+	defer wrapper.mu.Unlock()
+	return wrapper.total <= wrapper.start_total
+}
+
+// waitForFileDiagnostics waits for a publication of uri for version or later
+// past mark, then for the settle period to pass without further publications.
+// pending is true when the timeout ran out on a cold server before the file's
+// diagnostics arrived, which means the result is incomplete rather than clean.
+func (wrapper *lspClient) waitForFileDiagnostics(
+	ctx context.Context,
+	uri string,
+	mark lspPublication,
+	version int32,
+	timeout time.Duration,
+) (pending bool) {
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	var give_up <-chan time.Time
+	if !wrapper.cold() {
+		give_up_timer := time.NewTimer(min(timeout, lsp_diagnostics_give_up))
+		defer give_up_timer.Stop()
+		give_up = give_up_timer.C
+	}
+	for {
+		published, changed := wrapper.publicationOf(uri)
+		if published.count > mark.count &&
+			(published.version == 0 || published.version >= version) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-deadline.C:
+			return give_up == nil
+		case <-give_up:
+			return false
+		case <-changed:
+		}
+	}
+	wrapper.settle(ctx, deadline.C)
+	return false
+}
+
+func (wrapper *lspClient) publicationOf(uri string) (lspPublication, <-chan struct{}) {
+	wrapper.mu.Lock()
+	defer wrapper.mu.Unlock()
+	return wrapper.published[uri], wrapper.changedChannel()
+}
+
+// settle returns once no file has been published for the settle period.
+func (wrapper *lspClient) settle(ctx context.Context, deadline <-chan time.Time) {
+	quiet := time.NewTimer(lsp_diagnostics_settle)
+	defer quiet.Stop()
+	for {
+		changed := wrapper.changedNow()
+		select {
+		case <-ctx.Done():
+			return
+		case <-deadline:
+			return
+		case <-quiet.C:
+			return
+		case <-changed:
+			quiet.Reset(lsp_diagnostics_settle)
+		}
+	}
+}
+
+func (wrapper *lspClient) changedNow() <-chan struct{} {
+	wrapper.mu.Lock()
+	defer wrapper.mu.Unlock()
+	return wrapper.changedChannel()
+}
+
+// diagnosticsFor returns the server's latest diagnostics for every published
+// document, as work-dir-relative paths.
+func (wrapper *lspClient) diagnosticsFor(work_dir string) []Diagnostic {
+	wrapper.mu.Lock()
+	defer wrapper.mu.Unlock()
+	var out []Diagnostic
+	for uri, published := range wrapper.diagnostics {
+		path := relativePath(strings.TrimPrefix(uri, "file://"), work_dir)
+		for _, diagnostic := range published {
+			out = append(out, Diagnostic{
+				Path:      path,
+				LineStart: diagnostic.Range.Start.Line + 1,
+				LineEnd:   diagnostic.Range.End.Line + 1,
+				Column:    diagnostic.Range.Start.Character + 1,
+				Rule:      lspRuleName(diagnostic),
+				Message:   diagnostic.Message,
+				Gate:      GateLint,
+			})
+		}
+	}
+	return out
+}
+
+// openInEditor tells the server about a file and its content. The server
+// answers with diagnostics for the file and, when the change broke them, for
+// files that reference it.
+func (wrapper *lspClient) open(ctx context.Context, uri string, version int32, text string) error {
+	language_id := lspLanguageID(uri)
+	return wrapper.client.NotifyDidOpenTextDocument(ctx, uri, language_id, int(version), text)
+}
+
+// closeDocument tells the server to forget a file.
+func (wrapper *lspClient) closeDocument(ctx context.Context, uri string) error {
+	return wrapper.client.NotifyDidCloseTextDocument(ctx, uri)
+}
+
+func (wrapper *lspClient) shutdown() {
+	if wrapper.client == nil {
+		return
+	}
+	wrapper.client.Kill()
+}
+
+// lspRuleName names a diagnostic after its LSP code when it has one, so the
+// model sees a rule it can recognise (TS2322, react-hooks/exhaustive-deps).
+func lspRuleName(diagnostic lspDiagnostic) string {
+	switch code := diagnostic.Code.(type) {
+	case string:
+		if code != "" {
+			return "lsp/" + code
+		}
+	case float64:
+		return "lsp/" + formatCodeNumber(code)
+	}
+	if diagnostic.Source != "" {
+		return "lsp/" + diagnostic.Source
+	}
+	return "lsp/diagnostic"
+}
+
+func formatCodeNumber(code float64) string {
+	whole := int64(code)
+	if float64(whole) == code {
+		return itoa(whole)
+	}
+	return ""
+}
+
+func itoa(value int64) string {
+	if value == 0 {
+		return "0"
+	}
+	negative := value < 0
+	if negative {
+		value = -value
+	}
+	var digits []byte
+	for value > 0 {
+		digits = append([]byte{byte('0' + value%10)}, digits...)
+		value /= 10
+	}
+	if negative {
+		return "-" + string(digits)
+	}
+	return string(digits)
+}
+
+// lspLanguageID maps an extension to the LSP language id a server expects.
+func lspLanguageID(uri string) string {
+	switch strings.ToLower(filepath.Ext(uri)) {
+	case ".tsx":
+		return "typescriptreact"
+	case ".jsx":
+		return "javascriptreact"
+	case ".ts", ".mts", ".cts":
+		return "typescript"
+	case ".js", ".mjs", ".cjs":
+		return "javascript"
+	default:
+		return "plaintext"
+	}
+}
