@@ -3,12 +3,7 @@
 Undone work, live-testing feedback, and future features. Completed items land
 as `[x]` in the commit that finishes them and are dropped from this list.
 
-## 1. Self-Verification & LLM Debugging
-
-Nothing open: the control socket, `GET /frames`, and `send_key` / `type_text` /
-`resize` over `/command` have all landed.
-
-## 2. Verification Adapters & Extensibility
+## 1. Verification Adapters & Extensibility
 
 - [ ] **Tier 1/2 language verification adapters:** Go (`gofmt`, `go vet`,
   `golangci-lint --new-from-rev=HEAD`, optional `go/analysis`), TS/JS
@@ -22,14 +17,14 @@ Nothing open: the control socket, `GET /frames`, and `send_key` / `type_text` /
   repos (e.g. a release-invariant-heavy service) to plug domain-specific release/invariant
   checks into Hex's verification loop.
 
-## 3. Future Sandbox & Ruleset Features
+## 2. Future Sandbox & Ruleset Features
 
 - [ ] **Configurable `bash` outbound network allowlist** (domain/host allowlist
   enforced inside the sandbox).
 - [ ] **Configurable rulesets / modes** (e.g. toggling bounded 300-line
   enforcement vs. unrestricted mode).
 
-## 4. Limits & Budgets
+## 3. Limits & Budgets
 
 - [ ] **Raise the tool-round and context ceilings, possibly to 256k:** both are
   currently hard-capped in two places — `internal/config/config.go`
@@ -45,7 +40,7 @@ Nothing open: the control socket, `GET /frames`, and `send_key` / `type_text` /
   session `ContextWindow` both report `context_max`. Decide whether these stay
   hard ceilings or become per-profile / per-model values.
 
-## 5. Misc/Extras
+## 4. Misc/Extras
 
 - [ ] **Set reasoning effort explicitly:** choose a default per supported model,
   allow overrides, and send the selected effort in provider requests. Verify
@@ -90,7 +85,3 @@ Nothing open: the control socket, `GET /frames`, and `send_key` / `type_text` /
     the branch it branched from? that would be epic/very good.
 - [ ] **Add a tool call or `/skill` to raise a draft PR** with specific
   requirements about what is said/raised.
-- [ ] **401 handling still open after 8826155:** refresh-and-replay now covers a
-  401 on the request, but a 401 on a streaming response body is not handled, and
-  a failed refresh should surface a distinct "refresh failed, sign in again"
-  message.
