@@ -86,6 +86,79 @@ func hasEventKind(events []engine.EventRecord, kind string) bool {
 	return false
 }
 
+// TestControlSocketServesFramesOnExistingListener mirrors how the interactive
+// TUI publishes its control socket: bind first, then serve on the listener, so
+// the socket exists before any frame has been recorded.
+func TestControlSocketServesFramesOnExistingListener(t *testing.T) {
+	socket_path := filepath.Join(t.TempDir(), "hex-tui.sock")
+	eng := engine.New(engine.Options{ProviderName: "fake", ModelName: "luna"})
+	eng.RecordFrame(engine.FrameRecord{
+		Sequence:         3,
+		Width:            100,
+		Height:           30,
+		Rows:             []string{"hello", "status"},
+		RowVisibleWidths: []uint32{5, 6},
+		CursorRow:        2,
+		CursorCol:        7,
+		CursorVisible:    true,
+	})
+
+	listener, err := ListenUnix(socket_path)
+	if err != nil {
+		t.Fatalf("ListenUnix failed: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	err_ch := make(chan error, 1)
+	go func() { err_ch <- New(eng).ServeListener(ctx, listener) }()
+
+	client := NewUnixClient(socket_path)
+	frames_resp, err := client.Frames(ctx)
+	if err != nil {
+		t.Fatalf("GET /frames failed: %v", err)
+	}
+	if len(frames_resp.Frames) != 1 || frames_resp.Frames[0].Sequence != 3 {
+		t.Fatalf("unexpected frames payload: %+v", frames_resp.Frames)
+	}
+	if frames_resp.Frames[0].Rows[1] != "status" || frames_resp.Frames[0].RowVisibleWidths[1] != 6 {
+		t.Fatalf("unexpected frame rows: %+v", frames_resp.Frames[0])
+	}
+
+	cancel()
+	if err := <-err_ch; err != nil {
+		t.Fatalf("ServeListener returned error: %v", err)
+	}
+}
+
+func TestFramesEmptyFromHeadlessEngine(t *testing.T) {
+	socket_path := filepath.Join(t.TempDir(), "hex.sock")
+	eng := engine.New(engine.Options{ProviderName: "fake", ModelName: "luna"})
+
+	listener, err := ListenUnix(socket_path)
+	if err != nil {
+		t.Fatalf("ListenUnix failed: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	err_ch := make(chan error, 1)
+	go func() { err_ch <- New(eng).ServeListener(ctx, listener) }()
+
+	frames_resp, err := NewUnixClient(socket_path).Frames(ctx)
+	if err != nil {
+		t.Fatalf("GET /frames failed: %v", err)
+	}
+	if len(frames_resp.Frames) != 0 {
+		t.Fatalf("expected no frames without a TUI, got %+v", frames_resp.Frames)
+	}
+
+	cancel()
+	if err := <-err_ch; err != nil {
+		t.Fatalf("ServeListener returned error: %v", err)
+	}
+}
+
 func TestValidateLoopbackAddr(t *testing.T) {
 	if err := validateLoopbackAddr("127.0.0.1:8080"); err != nil {
 		t.Fatalf("expected 127.0.0.1 allowed: %v", err)

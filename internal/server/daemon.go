@@ -25,6 +25,14 @@ func SocketPath(data_dir string) string {
 	return filepath.Join(data_dir, "hex.sock")
 }
 
+// ControlSocketPath is where an interactive TUI publishes its control socket.
+// It is separate from the daemon socket so a running daemon and a running TUI
+// can both be inspected, and it only exists when the TUI was started with
+// --control-socket.
+func ControlSocketPath(data_dir string) string {
+	return filepath.Join(data_dir, "hex-tui.sock")
+}
+
 func PIDPath(data_dir string) string {
 	return filepath.Join(data_dir, "hex.pid")
 }

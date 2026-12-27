@@ -171,8 +171,9 @@ func (differ *screenDiffer) BuildPatch(
 }
 
 func drawScreen(app *App, differ *screenDiffer, force_full bool) {
-	rows, _ := app.RenderRows()
+	rows, frame := app.RenderRows()
 	row, col, visible := app.CursorPosition()
+	app.recordFrame(frame, row, col, visible)
 	if patch := differ.BuildPatch(rows, row, col, visible, force_full); patch != "" {
 		_, _ = os.Stdout.WriteString(patch)
 	}

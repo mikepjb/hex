@@ -135,6 +135,33 @@ type LayoutFrame struct {
 	Rects    []LayoutRect `json:"rects"`
 }
 
+// frame_ring_cap_default bounds the retained TUI frame window so frame history
+// cannot grow with session length or terminal size.
+const frame_ring_cap_default uint32 = 24
+
+// frame_rows_max bounds the rows and per-row width measurements copied into a
+// single frame record, so a pathological render cannot grow the ring unbounded.
+const frame_rows_max uint32 = 256
+
+// FrameRecord is one rendered screen captured for debugging over the JSON API.
+// Rows are plain text (ANSI stripped) and RowVisibleWidths holds the terminal
+// columns each row actually occupies, so an LLM can catch width jank, clipped
+// rows, and unstable rects without vision.
+type FrameRecord struct {
+	Sequence         uint64       `json:"sequence"`
+	Time             time.Time    `json:"time"`
+	Width            uint32       `json:"width"`
+	Height           uint32       `json:"height"`
+	Rects            []LayoutRect `json:"rects"`
+	Rows             []string     `json:"rows"`
+	RowVisibleWidths []uint32     `json:"row_visible_widths"`
+	CursorRow        uint32       `json:"cursor_row"`
+	CursorCol        uint32       `json:"cursor_col"`
+	CursorVisible    bool         `json:"cursor_visible"`
+	Streaming        bool         `json:"streaming"`
+	ActiveModal      string       `json:"active_modal,omitempty"`
+}
+
 type StateSnapshot struct {
 	Session       Session        `json:"session"`
 	Streaming     bool           `json:"streaming"`

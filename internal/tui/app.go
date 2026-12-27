@@ -82,6 +82,7 @@ type App struct {
 	modal_filter      string
 	profile_wizard    profileWizardState
 	redraw_ch         chan struct{}
+	frame_recording   bool
 	subagent_expanded map[string]bool
 	// subagent_spans maps rendered chat rows to subagent blocks so a click can
 	// expand them. todo_span is the status bar's clickable todo indicator.

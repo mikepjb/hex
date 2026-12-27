@@ -61,6 +61,7 @@ func printHelp() {
 
 Usage:
   hex [--profile <name>]                Start interactive chat TUI
+  hex --control-socket                  Also serve JSON API + live frames on a socket
   hex auth <login|set|status>           Manage provider OAuth logins & API keys
   hex serve [--profile <name>] [flags]  Start background daemon (--foreground, --listen, --status)
   hex schedule <add|list|remove|run>    Manage scheduled background jobs
@@ -101,6 +102,11 @@ func runTUI(args []string) int {
 	fs := flag.NewFlagSet("hex", flag.ContinueOnError)
 	fs.Usage = printHelp
 	profile := fs.String("profile", "", "config profile name")
+	control_socket := fs.Bool(
+		"control-socket",
+		false,
+		"publish the JSON API and rendered frames on <data_dir>/hex-tui.sock",
+	)
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			return 0
@@ -125,11 +131,40 @@ func runTUI(args []string) int {
 	app.SetModalInfo(rt.modalInfo())
 	app.SetHistoryPath(filepath.Join(data_dir, "history.txt"))
 	rt.refreshModelsAsync(ctx, app)
+	if *control_socket {
+		startControlSocket(ctx, rt.engine, data_dir, app)
+	}
 	if err := tui.RunTerminal(ctx, app); err != nil {
 		fmt.Fprintf(os.Stderr, "hex: %v\n", err)
 		return 1
 	}
 	return 0
+}
+
+// startControlSocket publishes the same JSON API the daemon serves, plus the
+// rendered frame ring, from inside the interactive TUI. Frame recording is
+// switched on only here: without a socket to read them, retaining frames would
+// be pure cost.
+func startControlSocket(
+	ctx context.Context,
+	eng *engine.Engine,
+	data_dir string,
+	app *tui.App,
+) {
+	socket_path := server.ControlSocketPath(data_dir)
+	listener, err := server.ListenUnix(socket_path)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "hex: control socket: %v\n", err)
+		return
+	}
+	app.SetFrameRecording(true)
+	go func() {
+		defer func() { _ = os.Remove(socket_path) }()
+		if serve_err := server.New(eng).ServeListener(ctx, listener); serve_err != nil {
+			fmt.Fprintf(os.Stderr, "hex: control socket: %v\n", serve_err)
+		}
+	}()
+	fmt.Fprintf(os.Stderr, "hex: control socket listening on %s\n", socket_path)
 }
 
 func runServe(args []string) int {

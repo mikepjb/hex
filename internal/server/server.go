@@ -54,6 +54,7 @@ func New(eng *engine.Engine) *Server {
 	srv.mux.HandleFunc("GET /health", srv.handleHealth)
 	srv.mux.HandleFunc("GET /state", srv.handleState)
 	srv.mux.HandleFunc("GET /events", srv.handleEvents)
+	srv.mux.HandleFunc("GET /frames", srv.handleFrames)
 	srv.mux.HandleFunc("POST /command", srv.handleCommand)
 	srv.mux.HandleFunc("GET /schedules", srv.handleScheduleList)
 	srv.mux.HandleFunc("POST /schedules", srv.handleScheduleAdd)
@@ -78,25 +79,42 @@ func (srv *Server) Handler() http.Handler {
 }
 
 func (srv *Server) ServeUnix(ctx context.Context, socket_path string) error {
-	dir := filepath.Dir(socket_path)
-	if err := os.MkdirAll(dir, socket_dir_mode); err != nil {
-		return fmt.Errorf("create socket dir: %w", err)
-	}
-	if err := removeStaleSocket(socket_path); err != nil {
-		return err
-	}
-
-	listener, err := net.Listen("unix", socket_path)
+	listener, err := ListenUnix(socket_path)
 	if err != nil {
-		return fmt.Errorf("listen unix %q: %w", socket_path, err)
-	}
-	if err := os.Chmod(socket_path, socket_file_mode); err != nil {
-		_ = listener.Close()
-		_ = os.Remove(socket_path)
 		return err
 	}
 	defer func() { _ = os.Remove(socket_path) }()
 	return srv.serveListener(ctx, listener)
+}
+
+// ServeListener serves the API on an already-bound listener, which is how an
+// interactive TUI publishes its control socket at startup instead of waiting
+// for a background serve loop.
+func (srv *Server) ServeListener(ctx context.Context, listener net.Listener) error {
+	return srv.serveListener(ctx, listener)
+}
+
+// ListenUnix binds a 0600 unix socket in a 0700 directory, replacing a stale
+// socket and refusing to steal one that something is still listening on.
+func ListenUnix(socket_path string) (net.Listener, error) {
+	dir := filepath.Dir(socket_path)
+	if err := os.MkdirAll(dir, socket_dir_mode); err != nil {
+		return nil, fmt.Errorf("create socket dir: %w", err)
+	}
+	if err := removeStaleSocket(socket_path); err != nil {
+		return nil, err
+	}
+
+	listener, err := net.Listen("unix", socket_path)
+	if err != nil {
+		return nil, fmt.Errorf("listen unix %q: %w", socket_path, err)
+	}
+	if err := os.Chmod(socket_path, socket_file_mode); err != nil {
+		_ = listener.Close()
+		_ = os.Remove(socket_path)
+		return nil, err
+	}
+	return listener, nil
 }
 
 func (srv *Server) ServeTCP(ctx context.Context, listen_addr string) error {
@@ -163,6 +181,17 @@ func (srv *Server) handleEvents(w http.ResponseWriter, _ *http.Request) {
 		"events":      events,
 		"last_verify": srv.engine.LastVerify(),
 	})
+}
+
+// handleFrames returns the retained TUI frames oldest-first. The frame ring is
+// only populated when a TUI runs with frame recording enabled, so an empty list
+// is the normal answer from a headless daemon.
+func (srv *Server) handleFrames(w http.ResponseWriter, _ *http.Request) {
+	frames := srv.engine.Frames()
+	if frames == nil {
+		frames = []engine.FrameRecord{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"frames": frames})
 }
 
 func (srv *Server) handleCommand(w http.ResponseWriter, r *http.Request) {
@@ -320,6 +349,17 @@ type EventsResponse struct {
 func (client *Client) Events(ctx context.Context) (EventsResponse, error) {
 	var resp EventsResponse
 	err := client.doJSON(ctx, http.MethodGet, "/events", nil, &resp)
+	return resp, err
+}
+
+// FramesResponse is the payload of GET /frames.
+type FramesResponse struct {
+	Frames []engine.FrameRecord `json:"frames"`
+}
+
+func (client *Client) Frames(ctx context.Context) (FramesResponse, error) {
+	var resp FramesResponse
+	err := client.doJSON(ctx, http.MethodGet, "/frames", nil, &resp)
 	return resp, err
 }
 

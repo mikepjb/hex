@@ -56,6 +56,7 @@ type Engine struct {
 	next_sub_id     uint64
 	events          eventRing
 	next_event_seq  uint64
+	frames          frameRing
 }
 
 func New(options Options) *Engine {
