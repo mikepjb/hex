@@ -27,24 +27,27 @@ func TestSessionContextCeilingStopsBeforeProviderRequest(t *testing.T) {
 
 func TestContextCompactionKeepsActiveToolRoundAcrossResume(t *testing.T) {
 	store := NewSessionStore(t.TempDir())
-	client := &provider.FakeClient{Turns: []provider.FakeTurn{{}, {}}}
-	options := Options{Client: client, Store: store, ContextTokensMax: 200}
+	client := &provider.FakeClient{Turns: []provider.FakeTurn{
+		{Events: []provider.Event{{Kind: provider.EventTextDelta, Text: "Keep the API stable."}}},
+		{}, {},
+	}}
+	options := Options{Client: client, Store: store, ContextTokensMax: 500}
 	eng := New(options)
 	eng.system_prompt = "system"
 	eng.session.Entries = []Entry{
-		{Kind: EntryUser, Content: strings.Repeat("old ", 300)},
+		{Kind: EntryUser, Content: "Keep the API stable. " + strings.Repeat("old ", 325)},
 		{Kind: EntryUser, Content: "current prompt"},
 		{Kind: EntryAssistant, ToolCalls: []provider.ToolCall{{ID: "c1", Name: "read"}}},
-		{Kind: EntryTool, ToolCallID: "c1", Content: "tool result"},
+		{Kind: EntryTool, ToolCallID: "c1", Content: strings.Repeat("tool result ", 30)},
 	}
 	eng.session.Usage.AnchorEntries = 3
-	eng.session.Usage.AnchorTokens = 300
-	eng.session.Usage.ContextTokens = 300
+	eng.session.Usage.AnchorTokens = 500
+	eng.session.Usage.ContextTokens = 500
 
 	if _, err := eng.streamOneRound(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(eng.session.Entries) != 4 || eng.session.Usage.ContextTokens >= 200 {
+	if len(eng.session.Entries) != 4 || eng.session.Usage.ContextTokens >= 500 {
 		t.Fatal("expected intact transcript and a reset context count")
 	}
 	eng.persistSession()
@@ -55,11 +58,15 @@ func TestContextCompactionKeepsActiveToolRoundAcrossResume(t *testing.T) {
 	if _, err := resumed.streamOneRound(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	for _, request := range client.Requests {
+	if len(client.Requests) != 3 || len(client.Requests[0].Tools) != 0 {
+		t.Fatal("expected one tool-free checkpoint request and two normal requests")
+	}
+	for _, request := range client.Requests[1:] {
 		messages := request.Messages
-		if len(messages) != 3 || messages[0].Content != "current prompt" ||
-			len(messages[1].ToolCalls) != 1 || messages[1].ToolCalls[0].ID != "c1" ||
-			messages[2].ToolCallID != "c1" || messages[2].Content != "tool result" {
+		if len(messages) != 4 || !strings.Contains(messages[0].Content, "Keep the API stable.") ||
+			messages[1].Content != "current prompt" || len(messages[2].ToolCalls) != 1 ||
+			messages[2].ToolCalls[0].ID != "c1" || messages[3].ToolCallID != "c1" ||
+			messages[3].Content != strings.Repeat("tool result ", 30) {
 			t.Fatalf("unexpected replay: %+v", messages)
 		}
 	}

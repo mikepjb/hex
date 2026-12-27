@@ -618,7 +618,7 @@ func (eng *Engine) streamOneRound(ctx context.Context) (provider.Result, error) 
 		SessionID:    eng.session.ID,
 		Model:        eng.session.Model,
 		SystemPrompt: eng.system_prompt,
-		Messages:     buildProviderMessages(eng.replayEntriesLocked()),
+		Messages:     eng.replayMessagesLocked(),
 		Tools:        specs,
 	}
 	// One measure for both the guard and the status bar: the prompt-side cost
@@ -626,9 +626,16 @@ func (eng *Engine) streamOneRound(ctx context.Context) (provider.Result, error) 
 	// since it is never replayed), anchored on the provider's own count when it
 	// reported one.
 	tokens := eng.contextTokensLocked(req)
-	if tokens >= eng.context_max && eng.compactContextLocked(&req) {
-		tokens = eng.session.Usage.ContextTokens
-		eng.notifyLocked("context_compacted")
+	if tokens >= eng.context_max {
+		compacted, err := eng.compactContextLocked(ctx, &req)
+		if err != nil {
+			eng.mu.Unlock()
+			return provider.Result{}, err
+		}
+		if compacted {
+			tokens = eng.session.Usage.ContextTokens
+			eng.notifyLocked("context_compacted")
+		}
 	}
 	eng.mu.Unlock()
 
@@ -870,7 +877,7 @@ func (eng *Engine) recordUsageLocked(usage provider.Usage) {
 	eng.session.Usage.CostUSD += usage.CostUSD
 	eng.session.Usage.ContextTokens = eng.contextTokensLocked(provider.Request{
 		SystemPrompt: eng.system_prompt,
-		Messages:     buildProviderMessages(eng.replayEntriesLocked()),
+		Messages:     eng.replayMessagesLocked(),
 	})
 }
 

@@ -84,6 +84,7 @@ type Session struct {
 	UpdatedAt   time.Time    `json:"updated_at"`
 	Entries     []Entry      `json:"entries"`
 	ReplayStart uint64       `json:"replay_start,omitempty"`
+	Checkpoint  string       `json:"checkpoint,omitempty"`
 	Todos       []TodoItem   `json:"todos,omitempty"`
 	Usage       SessionUsage `json:"usage"`
 }
