@@ -7,24 +7,29 @@ as `[x]` in the commit that finishes them and are dropped from this list.
 
 _See VERIFICATION_PLAN.md in notes repo (ask user how to find it)_
 
-**Where to start in a new session:** the verification work landed in twelve
-blocks, ending at `tasks: triage Tiger Style and the Power of Ten for the rule
-set`. The config surface is in: `verify.adapters` and `verify.rules` toggle a
-check or a heuristic rule by name, `lsp:` overrides or adds a language server
-(`command`, `args`, `home`, `extensions`, `root_markers`, `env`, `init_options`,
-`timeout_ms`, `disabled`), and `verify.java_format_jar` replaces the jar env
-var. Everything is committed; the tree is clean. Next is Python — see the
-"Also need to support Python" item below; the `lsp:` config makes the `pyright`
-half a config entry already, leaving the `ruff`/`py_compile` adapters and
-`.py` → `"python"`.
+**Where to start in a new session:** the verification work landed in thirteen
+blocks, ending at `verify: Python adapters for ruff and py_compile`. The config
+surface is in: `verify.adapters` and `verify.rules` toggle a check or a heuristic
+rule by name, `lsp:` overrides or adds a language server (`command`, `args`,
+`home`, `extensions`, `root_markers`, `env`, `init_options`, `timeout_ms`,
+`disabled`), and `verify.java_format_jar` replaces the jar env var. Everything
+is committed; the tree is clean.
+
+The natural next block is the missing-tool story below: verification currently
+fails open, so a repo missing a linter gets a quiet `Skipped` note and exit 0.
+A preflight (`hex doctor`-style) that lists what is missing and exits non-zero
+is the "fail fast so I can correct" surface, and it is the one gap in the
+adapter story.
 
 Landed: the `Adapter` contract and registry, `Gate` on `Diagnostic`
 (`lint`/`diff-gate`/`project`), the fail-open probe (`node_modules/.bin` →
 PATH), the biome baseline check with an embedded rule set, the Go adapters
 (`gofmt`, `go vet`), the Zig adapters (`zig fmt --check`, `zig ast-check`), the
-Java adapter (`google-java-format`, diff-scoped through `--lines`), the jdtls
-launcher (`java_lsp.go`), and our own LSP connection (`lsp_connection.go`,
-replacing powernap's client) with the session machinery: mark→notify→wait→settle,
+Java adapter (`google-java-format`, diff-scoped through `--lines`), the Python
+adapters (`ruff` with `--isolated --select=E,F,I`, and an in-process
+`py_compile` tier that writes no `__pycache__`), the jdtls launcher
+(`java_lsp.go`), and our own LSP connection (`lsp_connection.go`, replacing
+powernap's client) with the session machinery: mark→notify→wait→settle,
 cold/warm grace, backoff, importer scan for cross-file breakage, idle eviction,
 `BindLSP` lifecycle. The server is spawned in its own process group so a kill
 reaches the children a JVM or a wrapper forks. Adapters run in `Verify` only —
@@ -32,8 +37,8 @@ post-turn and the `verify` tool — not on the per-edit inline path, which is
 heuristics only.
 
 Adapters registered in `defaultAdapters()`: biome, gofmt, go vet, zig fmt,
-zig ast-check, google-java-format, typescript-language-server, jdtls. A check
-whose tool is missing is a `Skipped` note, never a diagnostic.
+zig ast-check, google-java-format, ruff, py_compile, typescript-language-server,
+jdtls. A check whose tool is missing is a `Skipped` note, never a diagnostic.
 
 Measured numbers to design against (on `~/src/js-evergreen`, 188 source
 files): tsserver cold start ~6s, warm re-check ~350ms, importer scan 20ms,
@@ -42,7 +47,9 @@ biome 44–160ms, `tsc --noEmit` 5s (slow tier only), full-workspace `didOpen`
 small package, warm 70ms (hence the 30s `slowAdapter` tier); `gofmt` ~40ms.
 Zig: `zig fmt --check` and `zig ast-check` ~40ms. Java:
 `google-java-format` ~0.7s JVM start per call (slow tier), jdtls ~4s
-end-to-end to a published diagnostic on a one-file project.
+end-to-end to a published diagnostic on a one-file project. Python: `ruff check
+--isolated --select=E,F,I` and the `compile()` tier are both ~20ms on one file;
+neither was measured on a real repo.
 
 Sandbox notes: Go builds need `export GOMODCACHE=/tmp/gomodcache-hex
 GOCACHE=/tmp/gocache-hex GOSUMDB=off GOPRIVATE='*'` — the default module cache
@@ -62,10 +69,20 @@ tool is absent).
 - [ ] **End-of-pass test-suite tier:** run the project's own `test` script once
   per reviewable block (not per turn), advisory gate so a failing suite cannot
   trap the model in a retry loop. Everything current is per-turn.
-- [ ] **Remaining language adapters:** Python (the other item below), Zig's
-  opt-in `zig build test`, Go's opt-in `golangci-lint --new-from-rev=HEAD`.
-  `gopls`/`zls` drop into the existing `lspServer` table (each needs a `Launch`
-  func only if it needs more than a binary + fixed args).
+- [ ] **Missing tools fail open, and that is too quiet:** a check whose binary is
+  missing becomes a `Skipped` note and `HasDiagnostics()` ignores it, so
+  `hex verify` exits **0** on a repo with no linters installed. Fail-open is
+  right for the *model* (a false diagnostic makes it edit working code), but an
+  environment fact is the user's to fix. Wanted: a `hex doctor`-style preflight
+  that probes every adapter and language server for a directory, prints what is
+  missing and how to install it, and exits non-zero; and `hex verify` exiting a
+  distinct code (2) when `Skipped` is non-empty so a script can tell "findings"
+  from "incomplete". Neither may become a diagnostic — the model still must not
+  be asked to fix a missing linter.
+- [ ] **Remaining language adapters:** Zig's opt-in `zig build test`, Go's
+  opt-in `golangci-lint --new-from-rev=HEAD`, `gopls`/`zls`/`pyright` in the
+  `lspServer` table (each needs a `Launch` func only if it needs more than a
+  binary + fixed args — `pyright` is already reachable as a config entry).
 - [ ] **jdtls start-path details worth revisiting:** jdtls reports `The declared
   package "demo" does not match the expected package ""` when a file's directory
   does not match its package declaration; that is real but noisy on
@@ -110,10 +127,6 @@ tool is absent).
   importers of the changed module stems. Transitive breakage, and importers
   that resolve through a barrel/`index` file or an alias (`@/…`), are missed.
   Fall back to changed-files-only if this proves noisy.
-- [ ] **Also need to support Python** — opt-in `ruff` adapter (not installed
-  here, so it would probe-fail-open) plus a `python3 -m py_compile` tier for
-  repos without ruff. A Python LSP would be `pyright`/`pylsp` in the
-  `lspServer` table; `lspLanguageID` needs `.py` → `"python"`.
 
 ## 2. Future Sandbox & Ruleset Features
 
