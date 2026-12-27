@@ -70,7 +70,7 @@ failure to fix, never advice. Enforcement kinds:
 | `consistent-acronym-casing` | Keep acronym casing consistent (`HTTPClient`, `JSONServer`, not `HttpClient`). | `lint` |
 | `top-down-file-order` | Order files top-down with primary entrypoints and types first, followed by methods and helpers. | `review` |
 | `tool-formatted` | Format all source files with the language's standard formatter (`gofmt`, `prettier`, `zig fmt`, etc.). | `fmt` |
-| `line-length-max` | Hard limit all lines to 100 columns on code files; prose files (`.md`, `.txt`, `.rst`, `.adoc`) are exempt because markdown tables and links cannot be wrapped. | `lint` |
+| `line-length-max` | Hard limit all lines to 100 columns on code files; prose files (`.md`, `.txt`, `.rst`, `.adoc`) are exempt because markdown tables and links cannot be wrapped. Tiger Style asks for the same 100, for the same reason: two copies of the file fit side by side on a screen. NASA's Power of Ten does not set a column limit — its width rule is the 60-line function. | `lint` |
 | `blank-line-hygiene` | Keep related imports/constants together, separate logical groups/types/functions with a single blank line, and never strip blank lines to game line budgets. | `lint`, `review` |
 | `minimal-dependencies` | Keep external dependencies minimal and justified; prefer standard library solutions first. | `diff-gate`, `review` |
 

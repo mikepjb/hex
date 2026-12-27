@@ -7,14 +7,16 @@ as `[x]` in the commit that finishes them and are dropped from this list.
 
 _See VERIFICATION_PLAN.md in notes repo (ask user how to find it)_
 
-**Where to start in a new session:** the verification work landed in eleven
-blocks, ending at `verify: retire the jdtls and google-java-format env vars`.
-The config surface is in: `verify.adapters` and `verify.rules` toggle a check
-or a heuristic rule by name, `lsp:` overrides or adds a language server
+**Where to start in a new session:** the verification work landed in twelve
+blocks, ending at `tasks: triage Tiger Style and the Power of Ten for the rule
+set`. The config surface is in: `verify.adapters` and `verify.rules` toggle a
+check or a heuristic rule by name, `lsp:` overrides or adds a language server
 (`command`, `args`, `home`, `extensions`, `root_markers`, `env`, `init_options`,
 `timeout_ms`, `disabled`), and `verify.java_format_jar` replaces the jar env
-var. Everything is committed; the tree is clean. Next is the Tiger
-Style/NASA Power of Ten rule pass — see item 6.
+var. Everything is committed; the tree is clean. Next is Python — see the
+"Also need to support Python" item below; the `lsp:` config makes the `pyright`
+half a config entry already, leaving the `ruff`/`py_compile` adapters and
+`.py` → `"python"`.
 
 Landed: the `Adapter` contract and registry, `Gate` on `Diagnostic`
 (`lint`/`diff-gate`/`project`), the fail-open probe (`node_modules/.bin` →
@@ -120,7 +122,26 @@ tool is absent).
 - [ ] **Configurable rulesets / modes** (e.g. toggling bounded 300-line
   enforcement vs. unrestricted mode).
 
-## 3. Misc/Extras
+## 3. Read-Only Integrations
+
+- [ ] **Grafana (read-only):** let Hex query dashboards and datasources while
+  working — the model asks "what does this metric do during a deploy" and reads
+  the answer instead of guessing. Read-only by construction: the credential is
+  scoped to viewer, and no write endpoint is exposed as a tool. Needs a
+  `grafana:` config block (base URL + API key or service-account token, an
+  allowed-datasources list) and a small tool set (`grafana_datasources`,
+  `grafana_query`). The existing `providers.*.allowed_hosts` allowlist is the
+  pattern to follow, and the sandbox note about outbound network applies.
+- [ ] **Slack (read-only):** the same shape for the conversation around the
+  code — search a channel, read a thread, so a question about "why did we
+  change this" can be answered from where it was discussed. Read-only: a bot
+  token with `channels:history`/`groups:history`/`search:read` and no `chat:`
+  scope, so a write is not possible rather than merely unused. Needs a `slack:`
+  config block (workspace token, an allowed-channels list) and a tool set
+  (`slack_search`, `slack_thread`). Both are opt-in by definition, the same way
+  a project check is.
+
+## 4. Misc/Extras
 
 - [ ] **Diff/code display could be improved:** no syntax highlighting at the
   moment and the background green/reds aren't the best colors (red actually
