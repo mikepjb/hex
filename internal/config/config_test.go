@@ -436,15 +436,20 @@ func TestSaveFollowsRelativeAndDanglingSymlink(t *testing.T) {
 	}
 }
 
-func TestLoadReasoningEffortPerProvider(t *testing.T) {
+func TestLoadReasoningEffortPerModel(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	body := `providers:
+	body := `models:
+  - provider: tuned
+    model: claude-sonnet-4
+    reasoning_effort: HIGH
+  - provider: llamacpp
+    model: local
+    reasoning_effort: none
+providers:
   tuned:
     base_url: http://127.0.0.1:7777/v1
-    reasoning_effort: HIGH
   llamacpp:
     base_url: http://127.0.0.1:7777/v1
-    reasoning_effort: none
 `
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
@@ -453,16 +458,11 @@ func TestLoadReasoningEffortPerProvider(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Providers["tuned"].ReasoningEffort != "HIGH" {
-		t.Fatalf("unexpected effort: %+v", cfg.Providers["tuned"])
+	if got := cfg.Models[0].ReasoningEffort; got != "HIGH" {
+		t.Fatalf("unexpected effort: %+v", cfg.Models[0])
 	}
-	if cfg.Providers["llamacpp"].ReasoningEffort != ReasoningEffortOff {
-		t.Fatalf("opt-out provider: %+v", cfg.Providers["llamacpp"])
-	}
-	for name, provider := range Defaults().Providers {
-		if provider.ReasoningEffort != "" {
-			t.Errorf("default provider %q set reasoning_effort", name)
-		}
+	if got := cfg.Models[1].ReasoningEffort; got != ReasoningEffortOff {
+		t.Fatalf("opt-out model: %+v", cfg.Models[1])
 	}
 
 	normalized, ok := NormalizeReasoningEffort(" HIGH ")
@@ -481,16 +481,70 @@ func TestLoadReasoningEffortPerProvider(t *testing.T) {
 // when the config loads rather than on the first turn.
 func TestLoadRejectsUnknownReasoningEffort(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	body := `providers:
+	body := `models:
+  - provider: tuned
+    model: claude-sonnet-4
+    reasoning_effort: turbo
+providers:
   tuned:
     base_url: http://127.0.0.1:7777/v1
-    reasoning_effort: turbo
 `
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Load(path); err == nil {
 		t.Fatal("expected unknown reasoning_effort to be rejected")
+	}
+}
+
+// A profile's own declaration wins over the top-level list, so one model can
+// reason differently in two profiles.
+func TestReasoningEffortForPrefersProfile(t *testing.T) {
+	cfg := Config{
+		Profiles: map[string]Profile{
+			"work": {Orchestrator: ModelChoice{
+				Provider: "openai", Model: "luna", ReasoningEffort: "low",
+			}},
+		},
+		Models: []ModelChoice{{Provider: "openai", Model: "luna", ReasoningEffort: "high"}},
+	}
+	if got := cfg.ReasoningEffortFor("work", "openai", "luna"); got != "low" {
+		t.Fatalf("profile effort = %q; want low", got)
+	}
+	if got := cfg.ReasoningEffortFor("personal", "openai", "luna"); got != "high" {
+		t.Fatalf("fallback effort = %q; want high", got)
+	}
+	if got := cfg.ReasoningEffortFor("work", "openai", "sol"); got != "" {
+		t.Fatalf("unconfigured model effort = %q; want empty", got)
+	}
+}
+
+// The wizard only picks models, so an edit must carry the model's existing
+// effort forward instead of silently dropping it.
+func TestWithProfileModelsPreservesReasoningEffort(t *testing.T) {
+	cfg := Config{
+		DefaultProfile: "personal",
+		Profiles: map[string]Profile{
+			"personal": {Orchestrator: ModelChoice{
+				Provider: "hyper", Model: "claude-sonnet-4", ReasoningEffort: "low",
+			}},
+		},
+		Providers: map[string]Provider{
+			"hyper":  {BaseURL: "http://127.0.0.1:7777/v1"},
+			"openai": {BaseURL: "http://127.0.0.1:7777/v1"},
+		},
+	}
+	orch := ModelChoice{Provider: "hyper", Model: "claude-sonnet-4"}
+	sub := ModelChoice{Provider: "openai", Model: "luna"}
+	updated, err := cfg.WithProfileModels("personal", orch, sub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := updated.Profiles["personal"].Orchestrator.ReasoningEffort; got != "low" {
+		t.Fatalf("orchestrator effort = %q; want low", got)
+	}
+	if got := updated.Profiles["personal"].Subagent.ReasoningEffort; got != "" {
+		t.Fatalf("unrelated model gained effort %q", got)
 	}
 }
 

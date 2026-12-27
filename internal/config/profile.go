@@ -65,7 +65,7 @@ func (profile ResolvedProfile) AllowProfileChoice(choice ModelChoice) error {
 	if len(profile.Providers) > 0 && !slices.Contains(profile.Providers, choice.Provider) {
 		return fmt.Errorf("provider %q is not allowed in this profile", choice.Provider)
 	}
-	if len(profile.Models) > 0 && !slices.Contains(profile.Models, choice) {
+	if len(profile.Models) > 0 && !slices.ContainsFunc(profile.Models, choice.SameModel) {
 		return fmt.Errorf("model %q is not allowed in this profile", choice.Spec())
 	}
 	return nil
@@ -250,12 +250,32 @@ func (cfg Config) WithProfileModels(
 	for name, item := range cfg.Profiles {
 		updated[name] = item
 	}
+	// The wizard picks models, never efforts: carry over whatever effort the
+	// profile already had on the same model so an edit does not reset it.
+	for _, choice := range []*ModelChoice{&orchestrator, &subagent} {
+		choice.ReasoningEffort = profileEffortFor(cfg, profile_name, *choice)
+	}
 	profile.Orchestrator = orchestrator
 	profile.Subagent = subagent
 	updated[profile_name] = profile
 	result := cfg
 	result.Profiles = updated
 	return result, result.Validate()
+}
+
+// profileEffortFor reports the effort already configured for one model in a
+// profile, whether it was declared on the role or on the profile's model list.
+func profileEffortFor(cfg Config, profile_name string, choice ModelChoice) string {
+	profile, ok := cfg.Profiles[profile_name]
+	if !ok {
+		return ""
+	}
+	for _, candidate := range profileChoices(profile) {
+		if candidate.SameModel(choice) && candidate.ReasoningEffort != "" {
+			return candidate.ReasoningEffort
+		}
+	}
+	return ""
 }
 
 // Catalog lists each profile with the models it uses now and every model it may
@@ -276,15 +296,15 @@ func (cfg Config) Catalog(hostname string) []ProfileSummary {
 		}
 		resolved := ResolvedProfile{Providers: profile.Providers, Models: profile.Models}
 		models := make([]ModelChoice, 0, len(candidates))
-		seen := make(map[ModelChoice]bool, len(candidates))
+		seen := make(map[string]bool, len(candidates))
 		for _, choice := range candidates {
-			if seen[choice] || choice.Spec() == "" {
+			if seen[choice.Spec()] || choice.Spec() == "" {
 				continue
 			}
 			if resolved.AllowChoice(choice, cfg, hostname) != nil {
 				continue
 			}
-			seen[choice] = true
+			seen[choice.Spec()] = true
 			models = append(models, choice)
 		}
 		summaries = append(summaries, ProfileSummary{

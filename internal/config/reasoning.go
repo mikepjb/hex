@@ -41,14 +41,14 @@ func NormalizeReasoningEffort(value string) (string, bool) {
 	return trimmed, true
 }
 
-// validateReasoningEffort checks the provider's configured effort at load time.
+// validateReasoningEffort checks a configured effort at load time.
 // Loosely typed configs are the common case here, but a value no provider
 // understands would fail every request, so it is caught before the first turn.
-func validateReasoningEffort(provider_name string, value string) error {
+func validateReasoningEffort(owner string, value string) error {
 	if _, ok := NormalizeReasoningEffort(value); !ok {
 		return fmt.Errorf(
-			"config: provider %q has unknown reasoning_effort %q (want one of %s)",
-			provider_name,
+			"config: %s has unknown reasoning_effort %q (want one of %s)",
+			owner,
 			value,
 			strings.Join(reasoning_efforts, ", "),
 		)

@@ -690,6 +690,8 @@ func sortedProviderNames(providers map[string]config.Provider) []string {
 	return names
 }
 
+// makeClientBuilder builds one client per model choice, carrying the effort
+// configured for that model rather than for its provider.
 func makeClientBuilder(
 	cfg config.Config,
 	auth_store *auth.Store,
@@ -706,7 +708,11 @@ func makeClientBuilder(
 			provider: choice.Provider,
 			env_var:  prov_cfg.APIKeyEnv,
 		}
-		return provider.NewClientWithCredential(prov_cfg, creds, nil)
+		effort := choice.ReasoningEffort
+		if effort == "" {
+			effort = cfg.ReasoningEffortFor(profile.Name, choice.Provider, choice.Model)
+		}
+		return provider.NewClientWithEffort(prov_cfg, effort, creds, nil)
 	}
 }
 

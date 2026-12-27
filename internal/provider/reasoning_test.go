@@ -108,8 +108,8 @@ func TestEncodersEmitReasoningEffortOnlyWhenSet(t *testing.T) {
 	}
 }
 
-// The provider-level config value is what makes the knob per-provider rather
-// than per-model: a client built from config applies it to every request.
+// The model-level config value is what makes the knob per-model: a client
+// built for a model choice applies that model's effort to every request.
 func TestClientAppliesConfiguredReasoningEffort(t *testing.T) {
 	for _, tc := range []struct {
 		protocol string
@@ -147,6 +147,21 @@ func TestClientAppliesConfiguredReasoningEffort(t *testing.T) {
 	}
 }
 
+// Two models on the same provider must be able to reason at different efforts,
+// which is the whole point of the knob being per-model rather than per-provider.
+func TestEffortIsPerModelNotPerProvider(t *testing.T) {
+	for model, want := range map[string]string{"claude-sonnet-4": "low", "luna": "high"} {
+		body := reasoningWireBody(t, "openai-compat", want, model)
+		raw, present := body["reasoning_effort"]
+		if !present {
+			t.Fatalf("%s: expected effort %q on the wire, got none", model, want)
+		}
+		if got := reasoningWireValue(t, "openai-compat", raw); got != want {
+			t.Fatalf("%s reasoned at %q; want %q", model, got, want)
+		}
+	}
+}
+
 // reasoningWireBody runs one streamed request through a client built from the
 // given provider config and returns the decoded JSON payload it sent.
 func reasoningWireBody(t *testing.T, protocol, effort, model string) map[string]json.RawMessage {
@@ -164,11 +179,10 @@ func reasoningWireBody(t *testing.T, protocol, effort, model string) map[string]
 	}))
 	defer server.Close()
 
-	client, err := NewClient(config.Provider{
-		BaseURL:         server.URL,
-		Protocol:        protocol,
-		ReasoningEffort: effort,
-	}, "", server.Client())
+	client, err := NewClientWithEffort(config.Provider{
+		BaseURL:  server.URL,
+		Protocol: protocol,
+	}, effort, StaticCredential(""), server.Client())
 	if err != nil {
 		t.Fatal(err)
 	}

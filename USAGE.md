@@ -65,23 +65,38 @@ default is per model (Claude `high`; Gemini, DeepSeek and the GPT-5/o-series
 aliases — get **no** `reasoning_effort` field at all, so an endpoint that would
 reject the field keeps working.
 
-Override it per provider with `reasoning_effort` (`minimal`, `low`, `medium`,
-`high`, or `none` to send no field for any model on that provider):
+Override it per model with `reasoning_effort` (`minimal`, `low`, `medium`,
+`high`, or `none` to send no field for that model). It goes on any place that
+names a model — a profile's `orchestrator` or `subagent`, a profile's `models`
+list, or the top-level `models`:
 
 ```yaml
-providers:
-  hyper:
-    base_url: https://hyper.charm.land/v1
-    reasoning_effort: low      # every model on this provider reasons less
-  llamacpp:
-    base_url: http://127.0.0.1:7777/v1
-    reasoning_effort: none     # never send the field here
+profiles:
+  work:
+    models:
+      - provider: openai
+        model: luna
+        reasoning_effort: low    # just this model, on this profile
+    orchestrator:
+      provider: google
+      model: gemini-neon
+      reasoning_effort: high     # the orchestrator reasons harder
+    subagent: openai/luna
+
+models:
+  - provider: llamacpp
+    model: local
+    reasoning_effort: none       # never send the field for this model
 ```
 
-A provider value wins over the model default; anything else (`turbo`) is
-rejected at config load rather than on the first turn. On `openai-responses`
-the value is sent as `reasoning.effort`, on `openai-compat` as a flat
-`reasoning_effort`.
+The effort applies to the model wherever that profile uses it, and the active
+profile's declarations win over the top-level `models` list, so the same model
+can reason differently in two profiles. A model with no `reasoning_effort`
+anywhere keeps its built-in default.
+
+A value Hex does not recognise (`turbo`) is rejected at config load rather than
+on the first turn. On `openai-responses` the value is sent as
+`reasoning.effort`, on `openai-compat` as a flat `reasoning_effort`.
 
 `tool_rounds_max` and `context_tokens_max` are the budgets **every** agent runs
 under: the orchestrator and each delegated subagent inherit the same values, so

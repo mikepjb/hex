@@ -19,6 +19,17 @@ func NewClientWithCredential(
 	creds CredentialSource,
 	http_client *http.Client,
 ) (Client, error) {
+	return NewClientWithEffort(cfg, "", creds, http_client)
+}
+
+// NewClientWithEffort builds a client whose requests carry the reasoning
+// effort configured for one model. effort "" defers to the model default.
+func NewClientWithEffort(
+	cfg config.Provider,
+	effort string,
+	creds CredentialSource,
+	http_client *http.Client,
+) (Client, error) {
 	if creds == nil {
 		creds = StaticCredential("")
 	}
@@ -30,7 +41,7 @@ func NewClientWithCredential(
 		}
 		client.creds = creds
 		client.promptCacheKey = cfg.PromptCacheKey
-		client.reasoningEffort = cfg.ReasoningEffort
+		client.reasoningEffort = effort
 		return client, nil
 	case "openai-responses":
 		client, err := NewOpenAIResponsesClient(cfg.BaseURL, "", http_client)
@@ -39,7 +50,7 @@ func NewClientWithCredential(
 		}
 		client.creds = creds
 		client.promptCacheKey = cfg.PromptCacheKey
-		client.reasoningEffort = cfg.ReasoningEffort
+		client.reasoningEffort = effort
 		return client, nil
 	default:
 		return nil, fmt.Errorf("unsupported provider protocol %q", cfg.Protocol)

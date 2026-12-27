@@ -28,15 +28,11 @@ const (
 
 type Provider struct {
 	// PromptCacheKey opts in to sending a session-stable cache routing key.
-	PromptCacheKey bool   `yaml:"prompt_cache_key,omitempty"`
-	BaseURL        string `yaml:"base_url"`
-	APIKeyEnv      string `yaml:"api_key_env,omitempty"`
-	Protocol       string `yaml:"protocol,omitempty"`
-	// ReasoningEffort overrides the per-model default effort for every model on
-	// this provider. "none" suppresses the field entirely; empty defers to the
-	// model default.
-	ReasoningEffort string   `yaml:"reasoning_effort,omitempty"`
-	AllowedHosts    []string `yaml:"allowed_hosts,omitempty"`
+	PromptCacheKey bool     `yaml:"prompt_cache_key,omitempty"`
+	BaseURL        string   `yaml:"base_url"`
+	APIKeyEnv      string   `yaml:"api_key_env,omitempty"`
+	Protocol       string   `yaml:"protocol,omitempty"`
+	AllowedHosts   []string `yaml:"allowed_hosts,omitempty"`
 }
 
 func (provider Provider) IsAllowedOnHost(hostname string) bool {
@@ -58,6 +54,9 @@ func (provider Provider) IsAllowedOnHost(hostname string) bool {
 type ModelChoice struct {
 	Provider string `yaml:"provider"`
 	Model    string `yaml:"model"`
+	// ReasoningEffort overrides the built-in default effort for this model.
+	// "none" suppresses the field entirely; empty defers to the default.
+	ReasoningEffort string `yaml:"reasoning_effort,omitempty"`
 }
 
 func (choice *ModelChoice) UnmarshalYAML(node *yaml.Node) error {
@@ -82,6 +81,7 @@ func (choice *ModelChoice) UnmarshalYAML(node *yaml.Node) error {
 		}
 		choice.Provider = strings.TrimSpace(parsed.Provider)
 		choice.Model = strings.TrimSpace(parsed.Model)
+		choice.ReasoningEffort = strings.TrimSpace(parsed.ReasoningEffort)
 		return nil
 	default:
 		return errors.New("model choice must be 'provider/model' or {provider, model}")
@@ -94,6 +94,13 @@ func (choice ModelChoice) Spec() string {
 		return ""
 	}
 	return choice.Provider + "/" + choice.Model
+}
+
+// SameModel compares two choices by the model they name, ignoring the
+// reasoning effort attached to either. Allowlists and dedup key on the model,
+// so setting an effort on one entry never drops it from a picker.
+func (choice ModelChoice) SameModel(other ModelChoice) bool {
+	return choice.Provider == other.Provider && choice.Model == other.Model
 }
 
 type Config struct {
@@ -297,9 +304,6 @@ func validateProvider(name string, provider Provider) error {
 	if !slices.Contains(valid_protocols, provider.Protocol) {
 		return fmt.Errorf("config: provider %q has unknown protocol %q", name, provider.Protocol)
 	}
-	if err := validateReasoningEffort(name, provider.ReasoningEffort); err != nil {
-		return err
-	}
 	return nil
 }
 
@@ -315,6 +319,9 @@ func validateChoices(
 		if choice.Model == "" || uint32(len(choice.Model)) > model_name_bytes_max {
 			return fmt.Errorf("config: %s has invalid model name %q", field, choice.Model)
 		}
+		if err := validateReasoningEffort(field, choice.ReasoningEffort); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -325,6 +332,36 @@ func (cfg Config) ProviderAllowed(name string, hostname string) bool {
 		return false
 	}
 	return provider.IsAllowedOnHost(hostname)
+}
+
+// ReasoningEffortFor returns the effort configured for one provider/model pair,
+// or "" when nothing names it. The active profile's own declarations win over
+// the top-level model lists, so an effort set on a profile's orchestrator
+// applies to that model everywhere the profile uses it.
+func (cfg Config) ReasoningEffortFor(profile_name string, provider string, model string) string {
+	target := ModelChoice{Provider: provider, Model: model}
+	if profile, ok := cfg.Profiles[profile_name]; ok {
+		for _, choice := range profileChoices(profile) {
+			if choice.SameModel(target) && choice.ReasoningEffort != "" {
+				return choice.ReasoningEffort
+			}
+		}
+	}
+	for _, choice := range slices.Concat(cfg.SmallModels, cfg.Models) {
+		if choice.SameModel(target) && choice.ReasoningEffort != "" {
+			return choice.ReasoningEffort
+		}
+	}
+	return ""
+}
+
+// profileChoices lists every model reference a profile names, most specific
+// first, so a lookup can stop at the first entry that sets an effort.
+func profileChoices(profile Profile) []ModelChoice {
+	return slices.Concat(
+		[]ModelChoice{profile.Orchestrator, profile.Subagent},
+		profile.Models,
+	)
 }
 
 func (cfg Config) ResolveModel(
