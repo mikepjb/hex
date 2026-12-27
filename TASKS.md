@@ -79,3 +79,5 @@ as `[x]` in the commit that finishes them and are dropped from this list.
   look at previous sessions to figure out what is and address it.
 - also general review of the last few sessions and see what LLMs get confused on
   in this harness.
+- consider adding some kind of worktree setup so you can run multiple sessions
+  on the same project without them intefering with each other.
