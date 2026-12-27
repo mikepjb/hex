@@ -5,9 +5,9 @@ as `[x]` in the commit that finishes them and are dropped from this list.
 
 ## 1. Self-Verification & LLM Debugging
 
-- [ ] **TUI <-> server bridge:** expose a control socket from `hex` (or attach
+- [x] **TUI <-> server bridge:** expose a control socket from `hex` (or attach
   TUI to `hex serve`) so an LLM can inspect live TUI frames.
-- [ ] **Rolling frame history (`GET /frames`):** return the last N frames with
+- [x] **Rolling frame history (`GET /frames`):** return the last N frames with
   structured rects, plain-text lines, and per-row visible widths to catch UI
   jank without vision.
 - [ ] **TUI input & resize commands:** `send_key`, `type_text`, and `resize`
@@ -36,6 +36,14 @@ as `[x]` in the commit that finishes them and are dropped from this list.
 
 ## 4. Misc/Extras
 
+- [ ] **Set reasoning effort explicitly:** choose a default per supported model,
+  allow overrides, and send the selected effort in provider requests. Verify
+  that unsupported models still work.
+- [ ] **Benchmark Hex against Crush and Codex:** run the same repeatable task
+  that requires tool calls, matching the model, endpoint, and reasoning effort
+  where possible. Compare cold and warm cache reads and hit rates, input and
+  output tokens, reasoning tokens where reported, model rounds, tool calls,
+  wall-clock time, and task success. Record configuration differences.
 - [ ] **Explicit prompt cache markers:** confirm Hyper support before considering
   markers. The existing setup reported a 97.38% prompt-token hit rate in sessions
   that reported cache metrics.
