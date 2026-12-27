@@ -73,15 +73,28 @@ tool is absent).
   google-java-format jar now has one.
 - [ ] **Rule set growth from Tiger Style and the NASA Power of Ten:** the
   heuristics stay (no adapter replaces them — biome's baseline has no
-  function-length or loop-invariant rule) and each is now switchable through
-  `verify.rules`. The next step is to read
-  `tigerbeetle/docs/TIGER_STYLE.md` and NASA's Power of Ten and extract rules
-  that fit a line/regex check. Apply a rule generally where it can be, and per
-  language only where it cannot: the point is checks that work on any brace
-  language, not a per-language rule set. Candidates both documents suggest —
-  bounded loops, no recursion where it can be static, `assert`-density,
-  function-argument counts, nesting depth, magic numbers, line endings — need
-  triage for what a regex can actually see without false positives.
+  function-length or loop-invariant rule) and each is switchable through
+  `verify.rules`. Both documents were read and triaged; what came out of it is
+  that **almost nothing in them survives as a regex under a hard-rule policy**,
+  and the triage is the useful part:
+
+  - Rejected as already covered: line length (Tiger's 100 columns),
+    function length (Tiger's 70 lines), paired/equal-length names (`source`/
+    `target`), no "goto fail" braceless ifs, `assert` density, magic numbers.
+  - Rejected as needing a parser: no recursion, bounded loops, nesting depth,
+    function-argument count, `else if` chains → nested trees, declaration at
+    smallest scope. Every one of these needs real structure, not a line scan.
+  - Rejected as the model's existing behaviour: every error handled, comments
+    that say why, descriptive commit messages, "no memory allocated after
+    startup", zero dependencies.
+  - Tried and dropped for false positives (both directions): `braceless-if`
+    cannot see that Go's `if` has no parens; `->`/`=>` on one line cannot tell
+    a signature from a closure nested in a body.
+
+  So the remaining candidates are ones that need either a parser or a
+  project-scale check (imports/dependencies, build-time assertions). A
+  tree-sitter-backed rule pass, or a rule API that can take an advisory
+  finding, is the prerequisite — this is not a line-scan job.
 - [ ] **Extensible project-specific verification harness:** allow individual
   repos (e.g. a release-invariant-heavy service) to plug domain-specific release/invariant
   checks into Hex's verification loop. A project check is an `Adapter` with
