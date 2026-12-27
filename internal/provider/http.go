@@ -304,6 +304,30 @@ func readSSEEvents(
 	return err
 }
 
+// modelsCatalog holds the two shapes a provider's model listing comes back
+// in. `{data: [{id}]}` is the OpenAI API's own answer and what every
+// openai-compat provider returns. `{models: [{slug, visibility}]}` is the
+// account catalog an OAuth subscription sign-in answers with: no `data` key
+// at all, so a reader that only knows the first shape calls it invalid JSON.
+type modelsCatalog struct {
+	Data   []modelsCatalogEntry `json:"data"`
+	Models []modelsCatalogEntry `json:"models"`
+}
+
+type modelsCatalogEntry struct {
+	ID         string `json:"id"`
+	Slug       string `json:"slug"`
+	Visibility string `json:"visibility"`
+}
+
+// recognized reports whether the document was one of the known shapes. An
+// absent or null list is a document we did not understand, not an empty
+// catalog: the two are told apart so a wrong endpoint is not read as a
+// provider that has no models.
+func (catalog modelsCatalog) recognized() bool {
+	return catalog.Data != nil || catalog.Models != nil
+}
+
 func listOpenAIModels(
 	ctx context.Context,
 	http_client *http.Client,
@@ -344,19 +368,28 @@ func listOpenAIModels(
 		return nil, errors.New("models response exceeds size limit")
 	}
 
-	var catalog struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(body, &catalog); err != nil || catalog.Data == nil {
+	var catalog modelsCatalog
+	if err := json.Unmarshal(body, &catalog); err != nil || !catalog.recognized() {
 		return nil, errors.New("invalid models catalog JSON")
 	}
 
-	ids := make([]string, 0, len(catalog.Data))
-	for _, entry := range catalog.Data {
-		id := strings.TrimSpace(entry.ID)
-		if id != "" && uint32(len(id)) <= model_id_bytes_max {
+	entries := catalog.Data
+	if entries == nil {
+		entries = catalog.Models
+	}
+	ids := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		// slug and visibility belong to the account catalog an OAuth
+		// subscription sign-in gets back; a model it marks unlisted is not
+		// one the account can select.
+		id := strings.TrimSpace(strings.Clone(entry.ID))
+		if id == "" {
+			id = strings.TrimSpace(entry.Slug)
+		}
+		if id == "" || (entry.Visibility != "" && entry.Visibility != "list") {
+			continue
+		}
+		if uint32(len(id)) <= model_id_bytes_max {
 			ids = append(ids, id)
 		}
 	}

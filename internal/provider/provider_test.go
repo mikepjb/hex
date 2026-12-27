@@ -370,3 +370,54 @@ func (cred *refreshingCredential) Token(_ context.Context, force bool) string {
 	cred.token = cred.refreshed
 	return cred.refreshed
 }
+
+// A ChatGPT OAuth sign-in answers /v1/models with the account catalog:
+// {models: [{slug, visibility}]}, with no "data" key. Reading that as
+// OpenAI's own shape is what "invalid models catalog JSON" reported.
+func TestListModelsAccountCatalogShape(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			t.Errorf("unexpected path %q", r.URL.Path)
+		}
+		_, _ = fmt.Fprint(w, `{"models":[
+			{"slug":"gpt-5.6-sol","visibility":"list","supported_in_api":true},
+			{"slug":"gpt-5.6-luna","visibility":"list","supported_in_api":true},
+			{"slug":"gpt-5.6-shadow","visibility":"hidden","supported_in_api":true},
+			{"slug":"","visibility":"list"}
+		]}`)
+	}))
+	defer server.Close()
+
+	client, err := NewOpenAIResponsesClient(server.URL+"/v1", "oauth-token", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.policy = retryPolicy{attempts: 1, delay_ms: 1, delay_ms_max: 1}
+
+	models, err := client.ListModels(context.Background())
+	if err != nil {
+		t.Fatalf("ListModels failed: %v", err)
+	}
+	if len(models) != 2 || models[0] != "gpt-5.6-sol" || models[1] != "gpt-5.6-luna" {
+		t.Fatalf("unexpected models: %v", models)
+	}
+}
+
+// A document in neither known shape is still an error, so a wrong endpoint
+// does not read as a provider with no models.
+func TestListModelsRejectsUnknownCatalogShape(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprint(w, `{"object":"list"}`)
+	}))
+	defer server.Close()
+
+	client, err := NewOpenAIResponsesClient(server.URL+"/v1", "oauth-token", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.policy = retryPolicy{attempts: 1, delay_ms: 1, delay_ms_max: 1}
+
+	if _, err := client.ListModels(context.Background()); err == nil {
+		t.Fatal("expected an error for an unrecognized catalog shape")
+	}
+}
