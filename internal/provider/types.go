@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"strings"
 )
 
 const (
@@ -59,6 +60,22 @@ type Event struct {
 	Usage    *Usage    `json:"usage,omitempty"`
 	Error    string    `json:"error,omitempty"`
 }
+
+// CredentialSource hands out the bearer token for one provider request. force
+// asks for a refresh even when the cached token still looks valid, which is
+// how a mid-session 401 (clock skew, revoked token) recovers.
+type CredentialSource interface {
+	Token(ctx context.Context, force bool) string
+}
+
+// StaticCredential wraps a plain API key as a CredentialSource.
+func StaticCredential(token string) CredentialSource {
+	return staticCredential(strings.TrimSpace(token))
+}
+
+type staticCredential string
+
+func (token staticCredential) Token(context.Context, bool) string { return string(token) }
 
 type Request struct {
 	SessionID       string

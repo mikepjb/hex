@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -276,4 +277,96 @@ func TestEncodersOmitThinkingAndEstimateMatchesWire(t *testing.T) {
 	if estimate < 20 {
 		t.Fatalf("estimate %d ignored system prompt, message and tool spec", estimate)
 	}
+}
+
+// An OAuth bearer that expires mid-session used to fail every later round with
+// "401 invalid token: token is expired": the client kept the token it was
+// built with. The first 401 now forces a refresh and replays the request once.
+func TestStreamRefreshesCredentialOn401(t *testing.T) {
+	var seen []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		header := r.Header.Get("Authorization")
+		seen = append(seen, header)
+		if header != "Bearer fresh-token" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = fmt.Fprint(w, `{"error":{"message":"invalid token: token is expired"}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, strings.Join([]string{
+			`data: {"choices":[{"delta":{"content":"ok"}}]}`,
+			"",
+			`data: [DONE]`,
+			"",
+		}, "\n"))
+	}))
+	defer server.Close()
+
+	creds := &refreshingCredential{token: "stale-token", refreshed: "fresh-token"}
+	client, err := NewClientWithCredential(
+		config.Provider{BaseURL: server.URL}, creds, server.Client(),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := client.Stream(context.Background(), Request{Model: "luna"}, nil)
+	if err != nil {
+		t.Fatalf("Stream after refresh failed: %v", err)
+	}
+	if result.Content != "ok" {
+		t.Fatalf("unexpected content %q", result.Content)
+	}
+	if creds.forces != 1 {
+		t.Fatalf("expected exactly one forced refresh, got %d", creds.forces)
+	}
+	if len(seen) != 2 || seen[0] != "Bearer stale-token" || seen[1] != "Bearer fresh-token" {
+		t.Fatalf("unexpected authorization headers: %v", seen)
+	}
+}
+
+// A token that is rejected even after a refresh is a real error, not something
+// to loop on: one refresh, one replay, then the provider error surfaces.
+func TestStreamGivesUpAfterOneRefresh(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = fmt.Fprint(w, `{"error":{"message":"invalid token"}}`)
+	}))
+	defer server.Close()
+
+	creds := &refreshingCredential{token: "stale-token", refreshed: "still-bad"}
+	client, err := NewClientWithCredential(
+		config.Provider{BaseURL: server.URL}, creds, server.Client(),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.(*OpenAICompatClient).policy = retryPolicy{attempts: 1, delay_ms: 1, delay_ms_max: 1}
+	_, err = client.Stream(context.Background(), Request{Model: "luna"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "HTTP 401: invalid token") {
+		t.Fatalf("expected the provider 401 to surface, got %v", err)
+	}
+	if creds.forces != 1 {
+		t.Fatalf("expected one forced refresh, got %d", creds.forces)
+	}
+	var http_err *HTTPError
+	if !errors.As(err, &http_err) || http_err.Status != http.StatusUnauthorized {
+		t.Fatalf("expected an HTTPError with status 401, got %v", err)
+	}
+}
+
+type refreshingCredential struct {
+	token     string
+	refreshed string
+	forces    int
+}
+
+func (cred *refreshingCredential) Token(_ context.Context, force bool) string {
+	if !force {
+		return cred.token
+	}
+	cred.forces++
+	cred.token = cred.refreshed
+	return cred.refreshed
 }

@@ -13,6 +13,7 @@ import (
 type OpenAICompatClient struct {
 	base_url       string
 	api_key        string
+	creds          CredentialSource
 	http_client    *http.Client
 	policy         retryPolicy
 	promptCacheKey bool
@@ -27,16 +28,18 @@ func NewOpenAICompatClient(
 	if err != nil {
 		return nil, err
 	}
+	trimmed := strings.TrimSpace(api_key)
 	return &OpenAICompatClient{
 		base_url:    normalized,
-		api_key:     strings.TrimSpace(api_key),
+		api_key:     trimmed,
+		creds:       StaticCredential(trimmed),
 		http_client: http_client,
 		policy:      defaultRetryPolicy(),
 	}, nil
 }
 
 func (client *OpenAICompatClient) ListModels(ctx context.Context) ([]string, error) {
-	return listOpenAIModels(ctx, client.http_client, client.base_url, client.api_key, client.policy)
+	return listOpenAIModels(ctx, client.http_client, client.base_url, client.creds, client.policy)
 }
 
 func (client *OpenAICompatClient) Stream(
@@ -49,7 +52,7 @@ func (client *OpenAICompatClient) Stream(
 		return Result{}, err
 	}
 	endpoint := client.base_url + "/chat/completions"
-	resp, err := doWithRetry(ctx, client.http_client, func() (*http.Request, error) {
+	resp, err := doWithRetryAndAuth(ctx, client.http_client, func() (*http.Request, error) {
 		http_req, req_err := http.NewRequestWithContext(
 			ctx,
 			http.MethodPost,
@@ -61,11 +64,11 @@ func (client *OpenAICompatClient) Stream(
 		}
 		http_req.Header.Set("Content-Type", "application/json")
 		http_req.Header.Set("Accept", "text/event-stream")
-		if client.api_key != "" {
-			http_req.Header.Set("Authorization", "Bearer "+client.api_key)
+		if token := client.creds.Token(ctx, false); token != "" {
+			http_req.Header.Set("Authorization", "Bearer "+token)
 		}
 		return http_req, nil
-	}, client.policy)
+	}, client.policy, client.creds)
 	if err != nil {
 		return Result{}, err
 	}

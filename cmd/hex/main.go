@@ -669,14 +669,40 @@ func makeClientBuilder(
 			return nil, err
 		}
 		prov_cfg := cfg.Providers[choice.Provider]
-		token, _ := auth_store.ResolveBearer(
-			context.Background(),
-			choice.Provider,
-			prov_cfg.APIKeyEnv,
-			os.Getenv,
-		)
-		return provider.NewClient(prov_cfg, token, nil)
+		creds := authCredential{
+			store:    auth_store,
+			provider: choice.Provider,
+			env_var:  prov_cfg.APIKeyEnv,
+		}
+		return provider.NewClientWithCredential(prov_cfg, creds, nil)
 	}
+}
+
+// authCredential turns the auth store into the provider's CredentialSource so
+// a client can pick up a refreshed OAuth token on its next request instead of
+// replaying the bearer it was built with. That stale bearer is what produced
+// "401 invalid token: token is expired" partway through a long session.
+type authCredential struct {
+	store    *auth.Store
+	provider string
+	env_var  string
+}
+
+func (cred authCredential) Token(ctx context.Context, force bool) string {
+	if cred.store == nil {
+		return ""
+	}
+	if force {
+		if stale, ok := cred.store.GetOAuth(cred.provider); ok {
+			if token, refreshed := cred.store.RefreshBearer(
+				ctx, cred.provider, stale.AccessToken,
+			); refreshed {
+				return token
+			}
+		}
+	}
+	token, _ := cred.store.ResolveBearer(ctx, cred.provider, cred.env_var, os.Getenv)
+	return token
 }
 
 func wireSubagentRunner(

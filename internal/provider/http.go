@@ -59,6 +59,45 @@ func doWithRetry(
 	build_request func() (*http.Request, error),
 	policy retryPolicy,
 ) (*http.Response, error) {
+	return doWithRetryAndAuth(ctx, http_client, build_request, policy, nil)
+}
+
+// doWithRetryAndAuth is the retry loop plus a one-shot credential refresh on
+// 401. An OAuth access token can expire between rounds of a long session, so
+// the first 401 is treated as "the bearer is stale": ask the credential source
+// to force a refresh and replay the request once with the new token. A second
+// 401 is real and falls through as the usual provider error.
+func doWithRetryAndAuth(
+	ctx context.Context,
+	http_client *http.Client,
+	build_request func() (*http.Request, error),
+	policy retryPolicy,
+	creds CredentialSource,
+) (*http.Response, error) {
+	resp, err := doAttempts(ctx, http_client, build_request, policy)
+	if err == nil || creds == nil || !isUnauthorized(err) {
+		return resp, err
+	}
+	refreshed := strings.TrimSpace(creds.Token(ctx, true))
+	if refreshed == "" {
+		return nil, err
+	}
+	return doAttempts(ctx, http_client, func() (*http.Request, error) {
+		req, req_err := build_request()
+		if req_err != nil {
+			return nil, req_err
+		}
+		req.Header.Set("Authorization", "Bearer "+refreshed)
+		return req, nil
+	}, policy)
+}
+
+func doAttempts(
+	ctx context.Context,
+	http_client *http.Client,
+	build_request func() (*http.Request, error),
+	policy retryPolicy,
+) (*http.Response, error) {
 	if http_client == nil {
 		http_client = &http.Client{}
 	}
@@ -110,11 +149,32 @@ func doWithRetry(
 	return nil, last_err
 }
 
+// isUnauthorized reports whether err is a 401 from the provider, which is the
+// one status worth refreshing the bearer for.
+func isUnauthorized(err error) bool {
+	var http_err *HTTPError
+	return errors.As(err, &http_err) && http_err.Status == http.StatusUnauthorized
+}
+
+// HTTPError is a provider response that was not 2xx. It carries the status so
+// callers can react to specific codes (a 401 triggers a credential refresh).
+type HTTPError struct {
+	Status  int
+	Message string
+}
+
+func (err *HTTPError) Error() string {
+	if err.Message == "" {
+		return fmt.Sprintf("provider API returned HTTP %d", err.Status)
+	}
+	return fmt.Sprintf("provider API returned HTTP %d: %s", err.Status, err.Message)
+}
+
 func providerHTTPError(resp *http.Response, authorization string) error {
-	status := fmt.Sprintf("provider API returned HTTP %d", resp.StatusCode)
+	base := &HTTPError{Status: resp.StatusCode}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, http_error_bytes_max+1))
 	if err != nil || int64(len(body)) > http_error_bytes_max {
-		return errors.New(status)
+		return base
 	}
 	var payload struct {
 		Error struct {
@@ -122,7 +182,7 @@ func providerHTTPError(resp *http.Response, authorization string) error {
 		} `json:"error"`
 	}
 	if json.Unmarshal(body, &payload) != nil {
-		return errors.New(status)
+		return base
 	}
 	message := strings.Map(func(character rune) rune {
 		if unicode.IsSpace(character) {
@@ -137,10 +197,8 @@ func providerHTTPError(resp *http.Response, authorization string) error {
 	if credential, ok := strings.CutPrefix(authorization, "Bearer "); ok && credential != "" {
 		message = strings.ReplaceAll(message, credential, "[REDACTED]")
 	}
-	if message == "" {
-		return errors.New(status)
-	}
-	return fmt.Errorf("%s: %s", status, message)
+	base.Message = message
+	return base
 }
 
 func isRetryableStatus(status int) bool {
@@ -250,14 +308,14 @@ func listOpenAIModels(
 	ctx context.Context,
 	http_client *http.Client,
 	base_url string,
-	api_key string,
+	creds CredentialSource,
 	policy retryPolicy,
 ) ([]string, error) {
 	timeout := time.Duration(models_timeout_ms_max) * time.Millisecond
 	run_ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	resp, err := doWithRetry(run_ctx, http_client, func() (*http.Request, error) {
+	resp, err := doWithRetryAndAuth(run_ctx, http_client, func() (*http.Request, error) {
 		req, req_err := http.NewRequestWithContext(
 			run_ctx,
 			http.MethodGet,
@@ -268,11 +326,11 @@ func listOpenAIModels(
 			return nil, req_err
 		}
 		req.Header.Set("Accept", "application/json")
-		if api_key != "" {
-			req.Header.Set("Authorization", "Bearer "+api_key)
+		if token := creds.Token(run_ctx, false); token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
 		}
 		return req, nil
-	}, policy)
+	}, policy, creds)
 	if err != nil {
 		return nil, err
 	}

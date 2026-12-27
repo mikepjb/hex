@@ -39,10 +39,11 @@ type diskPayload struct {
 }
 
 type Store struct {
-	mu      sync.RWMutex
-	path    string
-	secrets map[string]string
-	oauth   map[string]OAuthSession
+	mu         sync.RWMutex
+	refresh_mu sync.Mutex
+	path       string
+	secrets    map[string]string
+	oauth      map[string]OAuthSession
 }
 
 func Path(config_path string, getenv func(string) string) string {
@@ -216,12 +217,46 @@ func (store *Store) ResolveBearer(
 			return sess.AccessToken, true
 		}
 		if refreshed, err := refreshProviderSession(ctx, provider, sess); err == nil {
-			_ = store.SetOAuth(provider, refreshed)
-			_ = store.Save()
+			store.persistOAuth(provider, refreshed)
 			return refreshed.AccessToken, true
 		}
 	}
 	return store.Resolve(provider, env_var, getenv)
+}
+
+// RefreshBearer forces a refresh of the provider's OAuth session and returns
+// the new access token. It exists for the mid-session 401: the token Hex
+// resolved at session start has expired, so the caller needs a fresh one
+// without waiting for the expiry it tracks locally to elapse. stale is the
+// token that was rejected; if the store already moved past it, another
+// goroutine refreshed first and its token is returned as-is.
+func (store *Store) RefreshBearer(
+	ctx context.Context,
+	provider string,
+	stale string,
+) (string, bool) {
+	store.refresh_mu.Lock()
+	defer store.refresh_mu.Unlock()
+	sess, ok := store.GetOAuth(provider)
+	if !ok {
+		return "", false
+	}
+	if sess.AccessToken != stale {
+		return sess.AccessToken, true
+	}
+	refreshed, err := refreshProviderSession(ctx, provider, sess)
+	if err != nil {
+		return "", false
+	}
+	store.persistOAuth(provider, refreshed)
+	return refreshed.AccessToken, true
+}
+
+func (store *Store) persistOAuth(provider string, session OAuthSession) {
+	if err := store.SetOAuth(provider, session); err != nil {
+		return
+	}
+	_ = store.Save()
 }
 
 func readBoundedRegularFile(path string, bytes_max int64) ([]byte, bool, error) {
