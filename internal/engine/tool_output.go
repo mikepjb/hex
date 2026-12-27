@@ -21,7 +21,10 @@ func boundToolOutput(store *SessionStore, session_id string, output string) stri
 	note := "full output unavailable"
 	if store != nil && int64(len(output)) <= tool_output_spill_bytes_max {
 		if path, err := store.spillToolOutput(session_id, output); err == nil {
-			note = fmt.Sprintf("saved output: %q (use read with byte_offset and byte_limit)", path)
+			note = fmt.Sprintf(
+				"saved all %d bytes to %q; read with byte_limit=8192, byte_offset=0,8192,...",
+				len(output), path,
+			)
 		}
 	} else if int64(len(output)) > tool_output_spill_bytes_max {
 		note = "output exceeded spill size limit"
