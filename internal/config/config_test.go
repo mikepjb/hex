@@ -608,3 +608,104 @@ func TestLoadPromptCacheKeyOptIn(t *testing.T) {
 		}
 	}
 }
+
+// A project pins its verification surface in hex.yaml: which built-in checks
+// run, and which language servers are started (or added).
+func TestLoadVerifyAndLSPConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	body := `
+providers:
+  llamacpp:
+    base_url: http://127.0.0.1:7777/v1
+verify:
+  adapters:
+    biome: false
+    go vet: true
+lsp:
+  typescript-language-server:
+    args: ["--stdio", "--log-level", "4"]
+  jdtls:
+    disabled: true
+  pyright:
+    command: pyright-langserver
+    args: ["--stdio"]
+    extensions: [".py"]
+`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("load failed: %v", err)
+	}
+	if switch_on, ok := cfg.Verify.Adapters["biome"]; !ok || switch_on {
+		t.Fatalf("expected biome switched off, got %v", cfg.Verify.Adapters)
+	}
+	if !cfg.Verify.Adapters["go vet"] {
+		t.Fatalf("expected go vet switched on, got %v", cfg.Verify.Adapters)
+	}
+	if got := cfg.LSP["typescript-language-server"].Args; len(got) != 3 {
+		t.Fatalf("expected the server's args, got %v", got)
+	}
+	if !cfg.LSP["jdtls"].Disabled {
+		t.Fatalf("expected jdtls disabled, got %+v", cfg.LSP["jdtls"])
+	}
+	pyright := cfg.LSP["pyright"]
+	if pyright.Command != "pyright-langserver" || len(pyright.Extensions) != 1 ||
+		pyright.Extensions[0] != ".py" {
+		t.Fatalf("expected the added server, got %+v", pyright)
+	}
+}
+
+// An empty verify: block changes nothing: every default stays as it was.
+func TestLoadVerifyBlockIsOptional(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	body := "providers:\n  llamacpp:\n    base_url: http://127.0.0.1:7777/v1\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("load failed: %v", err)
+	}
+	if len(cfg.Verify.Adapters) != 0 || len(cfg.LSP) != 0 {
+		t.Fatalf("expected no verification settings, got %+v %+v",
+			cfg.Verify, cfg.LSP)
+	}
+}
+
+func TestLoadRejectsBadLSPEntries(t *testing.T) {
+	base := "providers:\n  llamacpp:\n    base_url: http://127.0.0.1:7777/v1\n"
+	cases := map[string]string{
+		"extension with no dot": "lsp:\n  pyright:\n    extensions: [py]\n",
+		"empty server name":     "lsp:\n  \"\":\n    command: pyright-langserver\n",
+		"empty extension":       "lsp:\n  pyright:\n    extensions: [\".\"]\n",
+	}
+	for name, lsp := range cases {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte(base+lsp), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(path); err == nil {
+			t.Fatalf("expected %q to be rejected", name)
+		}
+	}
+}
+
+// An entry may be as thin as disabled: true. The built-in table supplies the
+// command, so turning a server off must not mean restating how to start it.
+func TestLoadAcceptsADisabledServerWithNoCommand(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	body := "providers:\n  llamacpp:\n    base_url: http://127.0.0.1:7777/v1\n" +
+		"lsp:\n  jdtls:\n    disabled: true\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("a disabled entry must load: %v", err)
+	}
+	if !cfg.LSP["jdtls"].Disabled {
+		t.Fatalf("expected jdtls disabled, got %+v", cfg.LSP)
+	}
+}

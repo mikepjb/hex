@@ -104,16 +104,42 @@ func (choice ModelChoice) SameModel(other ModelChoice) bool {
 }
 
 type Config struct {
-	DefaultProfile   string              `yaml:"default_profile,omitempty"`
-	Profiles         map[string]Profile  `yaml:"profiles,omitempty"`
-	Models           []ModelChoice       `yaml:"models,omitempty"`
-	SmallModels      []ModelChoice       `yaml:"small_models,omitempty"`
-	ToolRoundsMax    uint32              `yaml:"tool_rounds_max,omitempty"`
-	ContextTokensMax uint32              `yaml:"context_tokens_max,omitempty"`
-	SystemPrompt     string              `yaml:"system_prompt,omitempty"`
-	AccentColor      string              `yaml:"accent_color,omitempty"`
-	Server           Server              `yaml:"server,omitempty"`
-	Providers        map[string]Provider `yaml:"providers"`
+	DefaultProfile   string               `yaml:"default_profile,omitempty"`
+	Profiles         map[string]Profile   `yaml:"profiles,omitempty"`
+	Models           []ModelChoice        `yaml:"models,omitempty"`
+	SmallModels      []ModelChoice        `yaml:"small_models,omitempty"`
+	ToolRoundsMax    uint32               `yaml:"tool_rounds_max,omitempty"`
+	ContextTokensMax uint32               `yaml:"context_tokens_max,omitempty"`
+	SystemPrompt     string               `yaml:"system_prompt,omitempty"`
+	AccentColor      string               `yaml:"accent_color,omitempty"`
+	Server           Server               `yaml:"server,omitempty"`
+	Verify           Verify               `yaml:"verify,omitempty"`
+	LSP              map[string]LSPServer `yaml:"lsp,omitempty"`
+	Providers        map[string]Provider  `yaml:"providers"`
+}
+
+// Verify holds the verification settings a project can pin. Everything missing
+// means "the default", so an empty verify: block changes nothing.
+type Verify struct {
+	// Adapters enables or disables a built-in check by name: false silences
+	// it for this project, true brings back one the default set leaves off.
+	// The names are the ones the report uses in Report.Skipped.
+	Adapters map[string]bool `yaml:"adapters,omitempty"`
+}
+
+// LSPServer overrides one language server, or adds one Hex does not ship. A
+// server named here that is not in the built-in table is started from Command
+// and Args alone.
+type LSPServer struct {
+	// Command is a binary resolved per project, the same way the built-in
+	// table's servers are: a project-local install wins over a global one.
+	Command string   `yaml:"command,omitempty"`
+	Args    []string `yaml:"args,omitempty"`
+	// Extensions are the files the server is opened for, e.g. [".py"].
+	Extensions []string `yaml:"extensions,omitempty"`
+	// Disabled silences a server without deleting its entry, which is how a
+	// project turns off one of the built-in servers.
+	Disabled bool `yaml:"disabled,omitempty"`
 }
 
 // Server holds daemon HTTP API settings. Listen is empty by default so the
@@ -288,7 +314,45 @@ func (cfg Config) Validate() error {
 	if err := validateChoices("small_models", cfg.SmallModels, cfg.Providers); err != nil {
 		return err
 	}
+	if err := cfg.validateVerify(); err != nil {
+		return err
+	}
+	if err := cfg.validateLSP(); err != nil {
+		return err
+	}
 	return cfg.validateProfiles()
+}
+
+// validateVerify rejects an adapter toggle that names nothing: a typo in a
+// check's name would otherwise leave the check running while the config says
+// it was switched off.
+func (cfg Config) validateVerify() error {
+	for name := range cfg.Verify.Adapters {
+		if strings.TrimSpace(name) == "" {
+			return errors.New("config: verify.adapters names an empty check")
+		}
+	}
+	return nil
+}
+
+// validateLSP checks each language server entry. An entry may be as thin as
+// `disabled: true` — the built-in table supplies the rest — so only a name that
+// is empty and an extension that is not one are errors here. Whether an entry
+// that adds a server names something to run is decided where the built-in table
+// is known, not in config.
+func (cfg Config) validateLSP() error {
+	for name, server := range cfg.LSP {
+		if strings.TrimSpace(name) == "" {
+			return errors.New("config: lsp names an empty server")
+		}
+		for _, extension := range server.Extensions {
+			if !strings.HasPrefix(extension, ".") || len(extension) < 2 {
+				return fmt.Errorf(
+					"config: lsp %q extension %q must look like .py", name, extension)
+			}
+		}
+	}
+	return nil
 }
 
 func validateProvider(name string, provider Provider) error {

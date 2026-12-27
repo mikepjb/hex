@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"hex/internal/config"
 )
 
 //go:embed baseline.biome.json
@@ -27,7 +29,8 @@ var (
 // heuristic rules. Each adapter fails open, so adding one costs nothing on a
 // repo without its toolchain.
 func defaultAdapters() []Adapter {
-	adapters := lspAdapters()
+	settings := configuredVerify()
+	adapters := lspAdapters(settings.servers)
 	if config_path, err := baselineConfigPath(); err == nil {
 		adapters = append(adapters, &BiomeAdapter{ConfigPath: config_path})
 	}
@@ -39,12 +42,30 @@ func defaultAdapters() []Adapter {
 		&ZigAstCheckAdapter{},
 		&JavaFmtAdapter{JarPath: ResolveJavaFormatJar(".")},
 	)
-	return adapters
+	return enabledAdapters(adapters, settings.adapters)
+}
+
+// enabledAdapters applies the project's adapter toggles: a check named false is
+// dropped from the set, and one named true (or not named at all) runs as it
+// would have. A name that is not in the default set is ignored rather than
+// guessed at, so a typo in the config cannot invent a command to run.
+func enabledAdapters(adapters []Adapter, enabled map[string]bool) []Adapter {
+	if len(enabled) == 0 {
+		return adapters
+	}
+	kept := make([]Adapter, 0, len(adapters))
+	for _, adapter := range adapters {
+		if switch_on, configured := enabled[adapter.Name()]; configured && !switch_on {
+			continue
+		}
+		kept = append(kept, adapter)
+	}
+	return kept
 }
 
 // lspAdapters builds one adapter per configured language server.
-func lspAdapters() []Adapter {
-	servers := defaultLSPServers()
+func lspAdapters(settings map[string]config.LSPServer) []Adapter {
+	servers := configuredLSPServers(settings)
 	adapters := make([]Adapter, 0, len(servers))
 	for _, server := range servers {
 		adapters = append(adapters, &lspAdapter{server: server})
