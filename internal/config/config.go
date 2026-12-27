@@ -334,20 +334,26 @@ func (cfg Config) ProviderAllowed(name string, hostname string) bool {
 	return provider.IsAllowedOnHost(hostname)
 }
 
-// ReasoningEffortFor returns the effort configured for one provider/model pair,
-// or "" when nothing names it. The active profile's own declarations win over
-// the top-level model lists, so an effort set on a profile's orchestrator
-// applies to that model everywhere the profile uses it.
-func (cfg Config) ReasoningEffortFor(profile_name string, provider string, model string) string {
+// Agent roles. A profile names one model per role, and both roles may name the
+// same model with different efforts.
+const (
+	RoleOrchestrator = "orchestrator"
+	RoleSubagent     = "subagent"
+)
+
+// ReasoningEffortFor returns the effort configured for one role's provider/model
+// pair, or "" when nothing names it. Precedence runs from the narrowest scope to
+// the widest: the model the profile names for that role, then the profile's own
+// models list, then the top-level model lists. A role never borrows the other
+// role's effort, so luna can reason at high as orchestrator and low as subagent.
+func (cfg Config) ReasoningEffortFor(
+	profile_name string,
+	role string,
+	provider string,
+	model string,
+) string {
 	target := ModelChoice{Provider: provider, Model: model}
-	if profile, ok := cfg.Profiles[profile_name]; ok {
-		for _, choice := range profileChoices(profile) {
-			if choice.SameModel(target) && choice.ReasoningEffort != "" {
-				return choice.ReasoningEffort
-			}
-		}
-	}
-	for _, choice := range slices.Concat(cfg.SmallModels, cfg.Models) {
+	for _, choice := range cfg.effortScopes(profile_name, role) {
 		if choice.SameModel(target) && choice.ReasoningEffort != "" {
 			return choice.ReasoningEffort
 		}
@@ -355,13 +361,34 @@ func (cfg Config) ReasoningEffortFor(profile_name string, provider string, model
 	return ""
 }
 
-// profileChoices lists every model reference a profile names, most specific
-// first, so a lookup can stop at the first entry that sets an effort.
-func profileChoices(profile Profile) []ModelChoice {
-	return slices.Concat(
-		[]ModelChoice{profile.Orchestrator, profile.Subagent},
-		profile.Models,
-	)
+// effortScopes lists the choices a role's effort may be declared on, narrowest
+// first. An unknown role contributes only the profile and global model lists.
+func (cfg Config) effortScopes(profile_name string, role string) []ModelChoice {
+	var scopes []ModelChoice
+	if profile, ok := cfg.Profiles[profile_name]; ok {
+		if role_choice, ok := profile.roleChoice(role); ok {
+			scopes = append(scopes, role_choice)
+		}
+		scopes = append(scopes, profile.Models...)
+	}
+	return slices.Concat(scopes, cfg.SmallModels, cfg.Models)
+}
+
+// roleChoice reports the model a profile names for one role. A profile with no
+// subagent of its own runs its orchestrator model, so that is the subagent's
+// declaration too.
+func (profile Profile) roleChoice(role string) (ModelChoice, bool) {
+	switch role {
+	case RoleOrchestrator:
+		return profile.Orchestrator, true
+	case RoleSubagent:
+		if profile.Subagent.Spec() != "" {
+			return profile.Subagent, true
+		}
+		return profile.Orchestrator, true
+	default:
+		return ModelChoice{}, false
+	}
 }
 
 func (cfg Config) ResolveModel(

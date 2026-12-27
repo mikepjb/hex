@@ -65,8 +65,8 @@ default is per model (Claude `high`; Gemini, DeepSeek and the GPT-5/o-series
 aliases — get **no** `reasoning_effort` field at all, so an endpoint that would
 reject the field keeps working.
 
-Override it per model with `reasoning_effort` (`minimal`, `low`, `medium`,
-`high`, or `none` to send no field for that model). It goes on any place that
+Override it per model **and role** with `reasoning_effort` (`minimal`, `low`,
+`medium`, `high`, or `none` to send no field at all). It goes on any place that
 names a model — a profile's `orchestrator` or `subagent`, a profile's `models`
 list, or the top-level `models`:
 
@@ -76,23 +76,29 @@ profiles:
     models:
       - provider: openai
         model: luna
-        reasoning_effort: low    # just this model, on this profile
+        reasoning_effort: minimal  # luna elsewhere in this profile
     orchestrator:
-      provider: google
-      model: gemini-neon
-      reasoning_effort: high     # the orchestrator reasons harder
-    subagent: openai/luna
+      provider: openai
+      model: luna
+      reasoning_effort: high       # luna as orchestrator reasons hardest
+    subagent:
+      provider: openai
+      model: luna
+      reasoning_effort: low        # the same model, delegating, reasons less
 
 models:
   - provider: llamacpp
     model: local
-    reasoning_effort: none       # never send the field for this model
+    reasoning_effort: none         # never send the field for this model
 ```
 
-The effort applies to the model wherever that profile uses it, and the active
-profile's declarations win over the top-level `models` list, so the same model
-can reason differently in two profiles. A model with no `reasoning_effort`
-anywhere keeps its built-in default.
+Scope runs narrowest to widest: the model the profile names **for that role**,
+then the profile's `models` list, then the top-level lists. A role never borrows
+the other role's effort, so the same model can run `high` as orchestrator and
+`low` as subagent. A profile that names no `subagent` runs its orchestrator's
+model and inherits that declaration. Switching models inside a session keeps the
+orchestrator role. A model with no `reasoning_effort` anywhere keeps its built-in
+default.
 
 A value Hex does not recognise (`turbo`) is rejected at config load rather than
 on the first turn. On `openai-responses` the value is sent as

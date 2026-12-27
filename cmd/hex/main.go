@@ -318,7 +318,7 @@ type runtimeBundle struct {
 	cache       *config.ModelCache
 	hostname    string
 	accent      string
-	buildClient func(config.ModelChoice) (provider.Client, error)
+	buildClient func(string, config.ModelChoice) (provider.Client, error)
 	subagent    *subagentModel
 }
 
@@ -381,7 +381,7 @@ func buildRuntimeFull(
 		return nil, err
 	}
 	buildClient := makeClientBuilder(cfg, auth_store, resolved_profile, hostname)
-	orch_client, err := buildClient(resolved_profile.Orchestrator)
+	orch_client, err := buildClient(config.RoleOrchestrator, resolved_profile.Orchestrator)
 	if err != nil {
 		return nil, err
 	}
@@ -405,10 +405,8 @@ func buildRuntimeFull(
 		Store:            engine.NewSessionStore(data_dir),
 		ContextTokensMax: limits.ContextTokensMax,
 		ToolRoundsMax:    limits.ToolRoundsMax,
-		ModelSwitcher: func(prov_name string, model_name string) (provider.Client, error) {
-			return buildClient(config.ModelChoice{Provider: prov_name, Model: model_name})
-		},
-		Verifier: defaultVerifier,
+		ModelSwitcher:    orchestratorSwitcher(buildClient),
+		Verifier:         defaultVerifier,
 	})
 	registry.SetVerifier(defaultVerifier)
 	registry.SetTodoCallback(eng.SetTodos)
@@ -431,6 +429,20 @@ func defaultVerifier(ctx context.Context, dir string) (verify.Report, error) {
 	return verify.Verify(ctx, verify.DefaultOptions(dir))
 }
 
+// orchestratorSwitcher adapts the client builder to the engine's model switcher.
+// Switching inside a session keeps the orchestrator role, so the new model gets
+// the orchestrator's effort rather than the subagent's.
+func orchestratorSwitcher(
+	build_client func(string, config.ModelChoice) (provider.Client, error),
+) engine.ModelSwitcherFunc {
+	return func(prov_name string, model_name string) (provider.Client, error) {
+		return build_client(
+			config.RoleOrchestrator,
+			config.ModelChoice{Provider: prov_name, Model: model_name},
+		)
+	}
+}
+
 // agentLimits turns the configured budgets into the one limit set every agent
 // runs under: the orchestrator engine and each delegated subagent share it.
 func agentLimits(cfg config.Config) engine.Limits {
@@ -448,7 +460,7 @@ func buildAgentTools(
 	cfg_path string,
 	data_dir string,
 	work_dir string,
-	build_client func(config.ModelChoice) (provider.Client, error),
+	build_client func(string, config.ModelChoice) (provider.Client, error),
 	subagent *subagentModel,
 ) (*tools.Registry, prompt.Options, error) {
 	registry, prompt_opts, err := buildToolRegistry(
@@ -466,7 +478,7 @@ func buildToolRegistry(
 	data_dir string,
 	work_dir string,
 	custom_prompt string,
-	build_client func(config.ModelChoice) (provider.Client, error),
+	build_client func(string, config.ModelChoice) (provider.Client, error),
 	subagent *subagentModel,
 ) (*tools.Registry, prompt.Options, error) {
 	executable, _ := os.Executable()
@@ -633,9 +645,13 @@ func (rt *runtimeBundle) saveProfileModels(
 	}
 	rt.cfg = updated
 	if profile_name == rt.profile.Name {
-		rt.profile.Orchestrator = orchestrator_choice
-		rt.profile.Subagent = subagent_choice
-		rt.subagent.set(subagent_choice)
+		// Take the role choices back from the saved config: WithProfileModels
+		// carries each role's existing effort forward, and the options from the
+		// TUI do not name an effort at all.
+		saved := updated.Profiles[profile_name]
+		rt.profile.Orchestrator = saved.Orchestrator
+		rt.profile.Subagent = saved.Subagent
+		rt.subagent.set(saved.Subagent)
 	}
 	return nil
 }
@@ -691,14 +707,14 @@ func sortedProviderNames(providers map[string]config.Provider) []string {
 }
 
 // makeClientBuilder builds one client per model choice, carrying the effort
-// configured for that model rather than for its provider.
+// configured for that model and role rather than for its provider.
 func makeClientBuilder(
 	cfg config.Config,
 	auth_store *auth.Store,
 	profile config.ResolvedProfile,
 	hostname string,
-) func(config.ModelChoice) (provider.Client, error) {
-	return func(choice config.ModelChoice) (provider.Client, error) {
+) func(role string, choice config.ModelChoice) (provider.Client, error) {
+	return func(role string, choice config.ModelChoice) (provider.Client, error) {
 		if err := profile.AllowChoice(choice, cfg, hostname); err != nil {
 			return nil, err
 		}
@@ -710,7 +726,9 @@ func makeClientBuilder(
 		}
 		effort := choice.ReasoningEffort
 		if effort == "" {
-			effort = cfg.ReasoningEffortFor(profile.Name, choice.Provider, choice.Model)
+			effort = cfg.ReasoningEffortFor(
+				profile.Name, role, choice.Provider, choice.Model,
+			)
 		}
 		return provider.NewClientWithEffort(prov_cfg, effort, creds, nil)
 	}
@@ -745,7 +763,7 @@ func (cred authCredential) Token(ctx context.Context, force bool) string {
 
 func wireSubagentRunner(
 	registry *tools.Registry,
-	build_client func(config.ModelChoice) (provider.Client, error),
+	build_client func(string, config.ModelChoice) (provider.Client, error),
 	prompt_opts prompt.Options,
 	work_dir string,
 	subagent *subagentModel,
@@ -763,7 +781,7 @@ func wireSubagentRunner(
 			}
 			choice = parsed
 		}
-		sub_client, err := build_client(choice)
+		sub_client, err := build_client(config.RoleSubagent, choice)
 		if err != nil {
 			return tools.SubagentResult{}, err
 		}

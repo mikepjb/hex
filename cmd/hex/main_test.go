@@ -1,11 +1,17 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 
 	"hex/internal/config"
+	"hex/internal/provider"
 	"hex/internal/tui"
 )
 
@@ -67,6 +73,128 @@ func TestProfileOptionsLockedMergesCachedModels(t *testing.T) {
 	if len(work.Models) != 1 || work.Models[0].Provider != "openai" ||
 		work.Models[0].Model != "luna" {
 		t.Fatalf("work profile should keep explicit model allowlist, got %+v", work.Models)
+	}
+}
+
+// A profile edit from the TUI names only provider and model, so the live
+// profile must keep each role's configured effort rather than resetting it.
+func TestSaveProfileModelsKeepsRoleEffort(t *testing.T) {
+	dir := t.TempDir()
+	cfg_path := filepath.Join(dir, "config.yaml")
+	body := `default_profile: personal
+profiles:
+  personal:
+    orchestrator:
+      provider: openai
+      model: luna
+      reasoning_effort: high
+    subagent:
+      provider: openai
+      model: luna
+      reasoning_effort: low
+providers:
+  openai:
+    base_url: http://127.0.0.1:7777/v1
+`
+	if err := os.WriteFile(cfg_path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(cfg_path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := cfg.ResolveProfile("personal", "laptop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := &runtimeBundle{
+		cfg_path: cfg_path, cfg: cfg, profile: profile, hostname: "laptop",
+		subagent: &subagentModel{choice: profile.Subagent},
+	}
+	pick := tui.ModelOption{Provider: "openai", Model: "luna"}
+	if err := rt.saveProfileModels("personal", pick, pick); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := rt.profile.Orchestrator.ReasoningEffort; got != "high" {
+		t.Fatalf("live orchestrator effort = %q; want high", got)
+	}
+	if got := rt.profile.Subagent.ReasoningEffort; got != "low" {
+		t.Fatalf("live subagent effort = %q; want low", got)
+	}
+	if got := rt.subagent.get().ReasoningEffort; got != "low" {
+		t.Fatalf("delegation effort = %q; want low", got)
+	}
+	reloaded, err := config.Load(cfg_path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Profiles["personal"].Orchestrator.ReasoningEffort != "high" ||
+		reloaded.Profiles["personal"].Subagent.ReasoningEffort != "low" {
+		t.Fatalf("saved config lost effort: %+v", reloaded.Profiles["personal"])
+	}
+}
+
+// The headline case: one model named by both roles, each with its own effort,
+// must put different values on the wire.
+func TestClientBuilderAppliesRoleEffort(t *testing.T) {
+	for role, want := range map[string]string{
+		config.RoleOrchestrator: "high",
+		config.RoleSubagent:     "low",
+	} {
+		t.Run(role, func(t *testing.T) {
+			bodies := make(chan map[string]json.RawMessage, 1)
+			server := httptest.NewServer(http.HandlerFunc(
+				func(w http.ResponseWriter, r *http.Request) {
+					var body map[string]json.RawMessage
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					bodies <- body
+					_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":")
+					_, _ = fmt.Fprint(w, "{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n")
+				}))
+			defer server.Close()
+
+			cfg := config.Config{
+				DefaultProfile: "personal",
+				Profiles: map[string]config.Profile{
+					"personal": {
+						Orchestrator: config.ModelChoice{
+							Provider: "openai", Model: "luna", ReasoningEffort: "high",
+						},
+						Subagent: config.ModelChoice{
+							Provider: "openai", Model: "luna", ReasoningEffort: "low",
+						},
+					},
+				},
+				Providers: map[string]config.Provider{"openai": {BaseURL: server.URL}},
+			}
+			profile, err := cfg.ResolveProfile("personal", "laptop")
+			if err != nil {
+				t.Fatal(err)
+			}
+			build := makeClientBuilder(cfg, nil, profile, "laptop")
+
+			choice := config.ModelChoice{Provider: "openai", Model: "luna"}
+			client, err := build(role, choice)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := provider.Request{Model: "luna"}
+			if _, err := client.Stream(t.Context(), req, nil); err != nil {
+				t.Fatal(err)
+			}
+			raw, sent := (<-bodies)["reasoning_effort"]
+			if !sent {
+				t.Fatalf("expected effort %q on the wire, got none", want)
+			}
+			var effort string
+			if err := json.Unmarshal(raw, &effort); err != nil {
+				t.Fatalf("reasoning_effort = %s (%v)", raw, err)
+			}
+			if effort != want {
+				t.Fatalf("%s reasoned at %q; want %q", role, effort, want)
+			}
+		})
 	}
 }
 

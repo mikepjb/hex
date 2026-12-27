@@ -497,25 +497,59 @@ providers:
 	}
 }
 
-// A profile's own declaration wins over the top-level list, so one model can
-// reason differently in two profiles.
-func TestReasoningEffortForPrefersProfile(t *testing.T) {
+// Precedence runs narrow-to-wide: the profile's choice for that role, then its
+// models list, then the top-level lists. A role never borrows the other role's
+// effort, so one model can reason differently as orchestrator and as subagent.
+func TestReasoningEffortForByRole(t *testing.T) {
 	cfg := Config{
 		Profiles: map[string]Profile{
-			"work": {Orchestrator: ModelChoice{
-				Provider: "openai", Model: "luna", ReasoningEffort: "low",
+			"work": {
+				Models: []ModelChoice{
+					{Provider: "openai", Model: "luna", ReasoningEffort: "minimal"},
+				},
+				Orchestrator: ModelChoice{
+					Provider: "openai", Model: "luna", ReasoningEffort: "high",
+				},
+				Subagent: ModelChoice{
+					Provider: "openai", Model: "luna", ReasoningEffort: "low",
+				},
+			},
+		},
+		Models: []ModelChoice{{Provider: "openai", Model: "luna", ReasoningEffort: "medium"}},
+	}
+	for _, tc := range []struct{ role, want string }{
+		{RoleOrchestrator, "high"},
+		{RoleSubagent, "low"},
+	} {
+		got := cfg.ReasoningEffortFor("work", tc.role, "openai", "luna")
+		if got != tc.want {
+			t.Errorf("%s effort = %q; want %q", tc.role, got, tc.want)
+		}
+	}
+	// A model the profile names for neither role falls back to the top-level list.
+	if got := cfg.ReasoningEffortFor("work", RoleSubagent, "openai", "other"); got != "" {
+		t.Errorf("unconfigured model effort = %q; want empty", got)
+	}
+	// Another profile reads the global list, not "work"'s role choices.
+	got := cfg.ReasoningEffortFor("personal", RoleOrchestrator, "openai", "luna")
+	if got != "medium" {
+		t.Errorf("other profile effort = %q; want medium", got)
+	}
+}
+
+// A profile with no subagent of its own runs its orchestrator model, so it
+// inherits that role's declaration rather than falling through to the globals.
+func TestReasoningEffortForInheritedSubagent(t *testing.T) {
+	cfg := Config{
+		Profiles: map[string]Profile{
+			"personal": {Orchestrator: ModelChoice{
+				Provider: "hyper", Model: "prism-flash", ReasoningEffort: "high",
 			}},
 		},
-		Models: []ModelChoice{{Provider: "openai", Model: "luna", ReasoningEffort: "high"}},
 	}
-	if got := cfg.ReasoningEffortFor("work", "openai", "luna"); got != "low" {
-		t.Fatalf("profile effort = %q; want low", got)
-	}
-	if got := cfg.ReasoningEffortFor("personal", "openai", "luna"); got != "high" {
-		t.Fatalf("fallback effort = %q; want high", got)
-	}
-	if got := cfg.ReasoningEffortFor("work", "openai", "sol"); got != "" {
-		t.Fatalf("unconfigured model effort = %q; want empty", got)
+	got := cfg.ReasoningEffortFor("personal", RoleSubagent, "hyper", "prism-flash")
+	if got != "high" {
+		t.Fatalf("inherited subagent effort = %q; want high", got)
 	}
 }
 

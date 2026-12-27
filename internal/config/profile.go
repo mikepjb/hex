@@ -251,31 +251,19 @@ func (cfg Config) WithProfileModels(
 		updated[name] = item
 	}
 	// The wizard picks models, never efforts: carry over whatever effort the
-	// profile already had on the same model so an edit does not reset it.
-	for _, choice := range []*ModelChoice{&orchestrator, &subagent} {
-		choice.ReasoningEffort = profileEffortFor(cfg, profile_name, *choice)
-	}
+	// role already had so an edit does not reset it.
+	orchestrator.ReasoningEffort = cfg.ReasoningEffortFor(
+		profile_name, RoleOrchestrator, orchestrator.Provider, orchestrator.Model,
+	)
+	subagent.ReasoningEffort = cfg.ReasoningEffortFor(
+		profile_name, RoleSubagent, subagent.Provider, subagent.Model,
+	)
 	profile.Orchestrator = orchestrator
 	profile.Subagent = subagent
 	updated[profile_name] = profile
 	result := cfg
 	result.Profiles = updated
 	return result, result.Validate()
-}
-
-// profileEffortFor reports the effort already configured for one model in a
-// profile, whether it was declared on the role or on the profile's model list.
-func profileEffortFor(cfg Config, profile_name string, choice ModelChoice) string {
-	profile, ok := cfg.Profiles[profile_name]
-	if !ok {
-		return ""
-	}
-	for _, candidate := range profileChoices(profile) {
-		if candidate.SameModel(choice) && candidate.ReasoningEffort != "" {
-			return candidate.ReasoningEffort
-		}
-	}
-	return ""
 }
 
 // Catalog lists each profile with the models it uses now and every model it may
