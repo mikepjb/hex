@@ -11,14 +11,17 @@ Landed: the `Adapter` contract and registry, `Gate` on `Diagnostic`
 (`lint`/`diff-gate`/`project`), the fail-open probe (`node_modules/.bin` →
 PATH), the biome baseline check with an embedded rule set, and LSP sessions
 (powernap client, mark→notify→wait→settle, cold/warm grace, backoff, importer
-scan for cross-file breakage). Adapters run in `Verify` only — post-turn and
-the `verify` tool — not on the per-edit inline path, which is heuristics only.
+scan for cross-file breakage, idle eviction, `BindLSP` lifecycle). Adapters
+run in `Verify` only — post-turn and the `verify` tool — not on the per-edit
+inline path, which is heuristics only.
 
-- [ ] **LSP session lifecycle owner:** `cmd/hex` owns the manager (start
-  lazily on first verify, shutdown on engine exit, evict sessions idle for N
-  minutes). Today `ShutdownLSP` only covers the one-shot `hex verify` CLI; the
-  long-running server leaks a server per workdir and reuses nothing across
-  runs.
+Measured numbers to design against (on `~/src/js-evergreen`, 188 source
+files): tsserver cold start ~6s, warm re-check ~350ms, importer scan 20ms,
+biome 44–160ms, `tsc --noEmit` 5s (slow tier only), full-workspace `didOpen`
+~12s and 81 pre-existing findings (rejected). Go builds in the sandbox need
+`export GOMODCACHE=/tmp/gomodcache-hex GOCACHE=/tmp/gocache-hex GOSUMDB=off
+GOPRIVATE='*'` — the default module cache is root-owned.
+
 - [ ] **End-of-pass test-suite tier:** run the project's own `test` script once
   per reviewable block (not per turn), advisory gate so a failing suite cannot
   trap the model in a retry loop. Everything current is per-turn.
@@ -54,6 +57,11 @@ the `verify` tool — not on the per-edit inline path, which is heuristics only.
   importers of the changed module stems. Transitive breakage, and importers
   that resolve through a barrel/`index` file or an alias (`@/…`), are missed.
   Fall back to changed-files-only if this proves noisy.
+- [ ] **Available() should use the memoised probe:** `lspAdapter.Available()`
+  still calls `resolveBinary` directly per turn; the memo lives in the manager
+  and is only consulted on the start path. Also: a hard kill (SIGKILL/crash)
+  orphans language servers — fixing that needs process-group kill, which
+  powernap does not expose.
 - [ ] also need to support python
 
 ## 2. Future Sandbox & Ruleset Features
