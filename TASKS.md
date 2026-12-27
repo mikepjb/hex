@@ -7,17 +7,54 @@ as `[x]` in the commit that finishes them and are dropped from this list.
 
 _See VERIFICATION_PLAN.md in notes repo (ask user how to find it)_
 
-- [ ] **Tier 1/2 language verification adapters:** Go (`gofmt`, `go vet`,
-  `golangci-lint --new-from-rev=HEAD`, optional `go/analysis`), TS/JS
-  (`prettier`, `tsc`, `eslint`), Java (`google-java-format`, Checkstyle/Error
-  Prone), Zig (`zig fmt`, `zig build test`, optional `std.zig.Ast`).
-- [ ] **Optional persistent LSP sessions:** `gopls`, `tsserver`, `jdtls`, `zls`
-  with one-shot fallback. (we have a jdtlsw wrapper in ~/src/shell that does a
-  better job and loads lombok which is pretty much a given in all projects I've
-  worked on so extra investigation to see what we can do here)
+Landed: the `Adapter` contract and registry, `Gate` on `Diagnostic`
+(`lint`/`diff-gate`/`project`), the fail-open probe (`node_modules/.bin` →
+PATH), the biome baseline check with an embedded rule set, and LSP sessions
+(powernap client, mark→notify→wait→settle, cold/warm grace, backoff, importer
+scan for cross-file breakage). Adapters run in `Verify` only — post-turn and
+the `verify` tool — not on the per-edit inline path, which is heuristics only.
+
+- [ ] **LSP session lifecycle owner:** `cmd/hex` owns the manager (start
+  lazily on first verify, shutdown on engine exit, evict sessions idle for N
+  minutes). Today `ShutdownLSP` only covers the one-shot `hex verify` CLI; the
+  long-running server leaks a server per workdir and reuses nothing across
+  runs.
+- [ ] **End-of-pass test-suite tier:** run the project's own `test` script once
+  per reviewable block (not per turn), advisory gate so a failing suite cannot
+  trap the model in a retry loop. Everything current is per-turn.
+- [ ] **Remaining language adapters:** Go (`gofmt`, `go vet`, opt-in
+  `golangci-lint --new-from-rev=HEAD`), Zig (`zig fmt`, `zig ast-check`,
+  opt-in `zig build test`), Java (`google-java-format`), Python (the other
+  task item below). `gopls`/`zls` drop into the existing `lspServer` table.
+- [ ] **Java LSP via a launcher we control:** `jdtls` is not in powernap's
+  catalog and needs a launcher. `~/src/shell`'s `bin/jdtlsw` (removed in
+  `3dfec08`, recoverable with `git show 3dfec08^:bin/jdtlsw`) pins a Java 21
+  `JAVA_HOME`, finds the equinox launcher, sets
+  `-Djava.import.generatesMetadataFilesAtProjectRoot=false`, and adds
+  `-javaagent:$LOMBOK_PATH` when lombok is present. Port its argument
+  construction into Go rather than shelling out.
+- [ ] **Config surface:** `hex.yaml` gains `verify.adapters` / `verify.checks`
+  and `lsp:` (per-server `command`, `args`, `extensions`, `root_markers`,
+  `env`, `init_options`, `disabled`, `timeout`), so a repo can add a check or
+  server without a code change.
+- [ ] **Retire overlapping heuristics per language:** `function-length-max` and
+  `hoist-loop-invariant-if` are brace-counting regexes that now double-report
+  against biome on TS/JS. Decide whether they go quiet once a language has an
+  adapter.
 - [ ] **Extensible project-specific verification harness:** allow individual
   repos (e.g. a release-invariant-heavy service) to plug domain-specific release/invariant
-  checks into Hex's verification loop.
+  checks into Hex's verification loop. A project check is an `Adapter` with
+  `Gate() == project`, opt-in by definition, with a `parse: json` escape
+  hatch (`[{path,line,col,rule,message}]`).
+- [ ] **Baseline rule-set growth:** the shipped `baseline.biome.json` is ~10
+  hand-picked rules. On `~/src/js-evergreen` the full `--only=react` domain is
+  966 findings (459 `noJsxPropsBind`, 231 `noLeakedRender`) — add rules only
+  when they earn their place.
+- [ ] **Cross-file diagnostics are one hop:** `importersOf` opens direct
+  importers of the changed module stems. Transitive breakage, and importers
+  that resolve through a barrel/`index` file or an alias (`@/…`), are missed.
+  Fall back to changed-files-only if this proves noisy.
+- [ ] also need to support python
 
 ## 2. Future Sandbox & Ruleset Features
 
