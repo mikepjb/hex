@@ -205,6 +205,35 @@ flag is passed. The control socket lives at `<data_dir>/hex-tui.sock` rather
 than the daemon's `hex.sock`, so a running daemon and a running TUI can both be
 inspected at once, and the socket is removed when the TUI exits.
 
+The same socket accepts synthetic TUI input, so a rendering bug can be
+reproduced deterministically and then read back from `GET /frames`:
+
+```sh
+# POST /command on <data_dir>/hex-tui.sock
+{"action":"type_text","text":"/tasks"}
+{"action":"send_key","key":"enter"}
+{"action":"resize","width":120,"height":40}
+```
+
+`type_text` types a literal string into the composer, one key event per
+printable character (newline becomes `ctrl+j`, tab becomes `tab`, control bytes
+are dropped), and never runs the slash command it spells out — submit it with a
+separate `send_key` of `enter`. `send_key` replays exactly one key through the
+same handler a real keystroke uses; `key` is either a name from the
+`engine.NamedInputKeys` vocabulary (`enter`, `esc`, `tab`, `backspace`,
+`delete`, `up`, `down`, `left`, `right`, `pgup`, `pgdown`, the `ctrl+a`..`ctrl+z`
+and `ctrl+/` chords, `alt+enter`, `alt+backspace`, `alt+b`, `alt+c`, `alt+d`,
+`alt+f`, `alt+h`, `alt+m`, `alt+s`, and `focus_in`/`focus_out`) or a single
+printable character. `resize` changes the geometry the next frame is laid out
+for and forces a full repaint, because the row count can stay identical while
+the layout changed.
+
+Input is queued, not applied inline: the engine caps the queue at 256 pending
+events and rejects a flooding caller, and the TUI render loop drains it at least
+every 50 ms (with its normal tick), so `send_key` returns before the frame it
+triggers exists. Read `GET /frames` after the next tick to see the result. A
+synthetic `ctrl+q` quits, exactly like the real key.
+
 The HTTP listener is opt-in: by default the daemon serves only the Unix socket
 (`0600`, inside a `0700` data dir). To expose the JSON API over TCP, set a
 loopback address either in config or per invocation:
