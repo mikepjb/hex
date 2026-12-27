@@ -33,6 +33,12 @@ const (
 	oauth_poll_default_sec       = 5
 )
 
+// refresh_origin_override, when non-empty, redirects the background token
+// refreshes (the ones driven by auth.Store with no config to carry an origin)
+// to a different OAuth origin. It exists so a test can exercise the refresh
+// path without reaching the real provider; normal builds never set it.
+var refresh_origin_override string
+
 func OpenBrowser(target_url string) error {
 	var cmd *exec.Cmd
 	if runtime.GOOS == "darwin" {
@@ -446,11 +452,17 @@ func refreshProviderSession(
 	provider string,
 	sess OAuthSession,
 ) (OAuthSession, error) {
+	var hyper_cfg HyperConfig
+	var openai_cfg OpenAIConfig
+	if override := strings.TrimRight(refresh_origin_override, "/"); override != "" {
+		hyper_cfg.Origin = override
+		openai_cfg.Issuer = override
+	}
 	switch provider {
 	case "hyper":
-		return RefreshHyper(ctx, HyperConfig{}, sess)
+		return RefreshHyper(ctx, hyper_cfg, sess)
 	case "openai":
-		return RefreshOpenAI(ctx, OpenAIConfig{}, sess)
+		return RefreshOpenAI(ctx, openai_cfg, sess)
 	default:
 		return OAuthSession{}, fmt.Errorf("no OAuth refresh handler for %q", provider)
 	}

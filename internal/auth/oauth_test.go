@@ -126,3 +126,89 @@ func TestOpenAIOAuthPKCESignInAndVaultPersistence(t *testing.T) {
 		t.Fatalf("expected oa-access-token from auth.json, got %q (ok=%v)", tok, ok)
 	}
 }
+
+// A bearer that expired mid-session is recovered by forcing a refresh and
+// persisting the result, so the next process start does not repeat the work.
+func TestRefreshBearerRefreshesStaleToken(t *testing.T) {
+	var exchanges atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/token/exchange" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		exchanges.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token":  "hy-fresh-1",
+			"refresh_token": "ref-2",
+			"expires_in":    3600,
+		})
+	}))
+	defer srv.Close()
+	withRefreshOrigin(t, srv.URL)
+
+	path := filepath.Join(t.TempDir(), "auth.json")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := OAuthSession{
+		AccessToken:  "hy-stale",
+		RefreshToken: "ref-1",
+		ExpiresAt:    time.Now().UTC().Add(time.Hour),
+	}
+	if err := store.SetOAuth("hyper", stale); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	// The session still looks valid locally (it expires in an hour), yet the
+	// bearer was rejected: the caller names the rejected token and the store
+	// refreshes instead of trusting its own expiry.
+	if token, ok := store.RefreshBearer(context.Background(), "hyper", "hy-stale"); !ok ||
+		token != "hy-fresh-1" {
+		t.Fatalf("expected hy-fresh-1 after forced refresh, got %q (ok=%v)", token, ok)
+	}
+	if exchanges.Load() != 1 {
+		t.Fatalf("expected one token exchange, got %d", exchanges.Load())
+	}
+	reloaded, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess, ok := reloaded.GetOAuth("hyper"); !ok || sess.AccessToken != "hy-fresh-1" ||
+		sess.RefreshToken != "ref-2" {
+		t.Fatalf("refreshed session not persisted: %+v", sess)
+	}
+
+	// A second caller holding the same rejected token reuses the store's new
+	// token instead of exchanging again.
+	if token, ok := store.RefreshBearer(context.Background(), "hyper", "hy-stale"); !ok ||
+		token != "hy-fresh-1" {
+		t.Fatalf("expected hy-fresh-1 from cache, got %q (ok=%v)", token, ok)
+	}
+	if exchanges.Load() != 1 {
+		t.Fatalf("expected no second token exchange, got %d", exchanges.Load())
+	}
+}
+
+func TestRefreshBearerWithoutOAuthSession(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "auth.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token, ok := store.RefreshBearer(context.Background(), "openrouter", "key"); ok ||
+		token != "" {
+		t.Fatalf("expected no refresh for an API-key provider, got %q (ok=%v)", token, ok)
+	}
+}
+
+// withRefreshOrigin points the store-driven refresh path at a test server for
+// the duration of one test, so no request leaves for the real provider.
+func withRefreshOrigin(t *testing.T, origin string) {
+	t.Helper()
+	previous := refresh_origin_override
+	refresh_origin_override = origin
+	t.Cleanup(func() { refresh_origin_override = previous })
+}

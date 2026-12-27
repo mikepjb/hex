@@ -71,8 +71,10 @@ as `[x]` in the commit that finishes them and are dropped from this list.
 - todos should be on the right hand side, also generally we have too much in the
   status bar now so need to re-think it's presentation (cost and cache hit/miss
   are gone as of dfbbd36, needs another pass)
-- Occassionally getting 401 invalid token: token has invalid claims: token is
-  expired.
+- [x] Occassionally getting 401 invalid token: token has invalid claims: token
+  is expired. Fixed in 8826155: the client held the bearer it was built with,
+  so an expiry mid-session failed every later round. Clients now read the
+  bearer per request and refresh once on a 401.
 - suspect our verification step or something is eating a ton of context, have a
   look at previous sessions to figure out what is and address it.
 - also general review of the last few sessions and see what LLMs get confused on
@@ -81,4 +83,9 @@ as `[x]` in the commit that finishes them and are dropped from this list.
   on the same project without them intefering with each other.
 - add a tool call or /skill to raise a draft PR with specific requirements about
   what is said/raised
-- need to be able to recover from those ocassional 401 token.. something errors
+- [x] recover from the occasional 401 expired-token errors: provider clients
+  resolve their bearer per request and a 401 forces an OAuth refresh (through
+  `auth.Store.RefreshBearer`) and one replay, so an access token that expires
+  mid-session no longer strands the turn (8826155). Still open: a 401 on a
+  streaming response body, and a distinct "refresh failed, sign in again"
+  message when the refresh itself fails.
