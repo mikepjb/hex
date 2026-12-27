@@ -406,6 +406,8 @@ func lspLanguageID(uri string) string {
 		return "typescript"
 	case ".js", ".mjs", ".cjs":
 		return "javascript"
+	case ".py", ".pyi":
+		return "python"
 	default:
 		return "plaintext"
 	}

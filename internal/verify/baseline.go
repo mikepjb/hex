@@ -41,6 +41,8 @@ func defaultAdapters() []Adapter {
 		&ZigFmtAdapter{},
 		&ZigAstCheckAdapter{},
 		&JavaFmtAdapter{JarPath: ResolveJavaFormatJar(".")},
+		&RuffAdapter{},
+		&PyCompileAdapter{},
 	)
 	return enabledAdapters(adapters, settings.adapters)
 }
