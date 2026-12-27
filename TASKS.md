@@ -26,16 +26,16 @@ as `[x]` in the commit that finishes them and are dropped from this list.
 
 ## 3. Limits & Budgets
 
-- [ ] **Raise the tool-round ceiling and decide per-model budgets:** the context
-  ceiling now defaults to and caps at 256k in both places that have to move
-  together — `internal/config/config.go` (`context_tokens_default =
-  context_tokens_max = 256_000`) and `internal/engine/types.go`
-  (`context_tokens_max = 256_000`, `ContextWarnTokens = 128_000`), with usage
-  above the warn point shown in yellow in the status bar and on subagent titles.
+- [ ] **Raise the tool-round ceiling:** the context ceiling now defaults to and
+  caps at 256k in both places that have to move together —
+  `internal/config/config.go` (`context_tokens_default = context_tokens_max =
+  256_000`) and `internal/engine/types.go` (`context_tokens_max = 256_000`,
+  `ContextWarnTokens = 128_000`) — with usage above the warn point shown in
+  yellow in the status bar and on subagent titles. These budgets are global, not
+  per-profile or per-model: one top-level pair of values bounds every agent.
   Still open: whether `tool_rounds_max` should exceed 256 rounds
-  (`tool_rounds_default = 128`), how many rounds and tokens a long turn actually
-  needs when subagents share the same `Limits`, and whether these stay hard
-  ceilings or become per-profile / per-model values. Compaction fires at
+  (`tool_rounds_default = 128`) and how many rounds and tokens a long turn
+  actually needs when subagents share the same `Limits`. Compaction fires at
   `context_max` with the checkpoint itself capped at `context_max/8` (max 1024
   tokens), and the status bar and session `ContextWindow` both report
   `context_max`.
