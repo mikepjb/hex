@@ -27,11 +27,21 @@ var (
 // heuristic rules. Each adapter fails open, so adding one costs nothing on a
 // repo without its toolchain.
 func defaultAdapters() []Adapter {
-	config_path, err := baselineConfigPath()
-	if err != nil {
-		return nil
+	adapters := lspAdapters()
+	if config_path, err := baselineConfigPath(); err == nil {
+		adapters = append(adapters, &BiomeAdapter{ConfigPath: config_path})
 	}
-	return []Adapter{&BiomeAdapter{ConfigPath: config_path}}
+	return adapters
+}
+
+// lspAdapters builds one adapter per configured language server.
+func lspAdapters() []Adapter {
+	servers := defaultLSPServers()
+	adapters := make([]Adapter, 0, len(servers))
+	for _, server := range servers {
+		adapters = append(adapters, &lspAdapter{server: server})
+	}
+	return adapters
 }
 
 // baselineConfigPath writes the embedded baseline rule set to a content-

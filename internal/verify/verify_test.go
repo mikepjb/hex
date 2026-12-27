@@ -2,6 +2,7 @@ package verify
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -441,5 +442,73 @@ func TestParseBiomeReportDropsParseErrorsAndNormalisesPaths(t *testing.T) {
 	if found.Path != "src/ok.ts" || found.LineStart != 4 || found.Column != 3 ||
 		found.Rule != "lint/style/useConst" || found.Gate != GateLint {
 		t.Fatalf("unexpected diagnostic: %+v", found)
+	}
+}
+
+func TestLSPRuleNameUsesCodeWhenPresent(t *testing.T) {
+	cases := []struct {
+		diagnostic lspDiagnostic
+		want       string
+	}{
+		{lspDiagnostic{Code: "TS2322"}, "lsp/TS2322"},
+		{lspDiagnostic{Code: float64(2304)}, "lsp/2304"},
+		{lspDiagnostic{Source: "eslint"}, "lsp/eslint"},
+		{lspDiagnostic{}, "lsp/diagnostic"},
+	}
+	for _, test_case := range cases {
+		if got := lspRuleName(test_case.diagnostic); got != test_case.want {
+			t.Fatalf("lspRuleName(%+v) = %q, want %q",
+				test_case.diagnostic, got, test_case.want)
+		}
+	}
+}
+
+func TestLSPLanguageIDByExtension(t *testing.T) {
+	cases := map[string]string{
+		"/repo/src/App.tsx":  "typescriptreact",
+		"/repo/src/App.jsx":  "javascriptreact",
+		"/repo/src/util.ts":  "typescript",
+		"/repo/src/util.mjs": "javascript",
+		"/repo/notes.txt":    "plaintext",
+	}
+	for uri, want := range cases {
+		if got := lspLanguageID(uri); got != want {
+			t.Fatalf("lspLanguageID(%q) = %q, want %q", uri, got, want)
+		}
+	}
+}
+
+// A server that cannot be started is a skip, not a failure, and the failure
+// is remembered so the next turn does not probe again.
+func TestLSPSessionRemembersStartFailure(t *testing.T) {
+	manager := newLSPManager()
+	server := lspServer{
+		Name:       "definitely-not-installed",
+		Command:    "hex-nonexistent-language-server",
+		Extensions: []string{".ts"},
+	}
+	_, err := manager.sessionFor(context.Background(), server, t.TempDir())
+	if !errors.Is(err, errLSPUnavailable) {
+		t.Fatalf("expected errLSPUnavailable, got %v", err)
+	}
+	session, _ := manager.sessionFor(context.Background(), server, t.TempDir())
+	if session != nil {
+		t.Fatal("a failed server must not leave a usable session")
+	}
+}
+
+func TestLSPAdapterSkipsWhenServerMissing(t *testing.T) {
+	adapter := &lspAdapter{server: lspServer{
+		Name:       "missing",
+		Command:    "hex-nonexistent-language-server",
+		Extensions: []string{".ts"},
+	}}
+	request := Request{Ranges: map[string][]LineRange{"src/a.ts": {{Start: 1, End: 1}}}}
+	diagnostics, skipped := runAdapters(context.Background(), []Adapter{adapter}, request)
+	if len(diagnostics) != 0 {
+		t.Fatalf("a missing server must never produce diagnostics: %+v", diagnostics)
+	}
+	if len(skipped) == 0 {
+		t.Fatal("a missing server must be reported as skipped")
 	}
 }

@@ -3,6 +3,7 @@ package verify
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -24,8 +25,16 @@ const (
 	// publication would miss exactly the diagnostics this tier exists for.
 	lsp_diagnostics_settle time.Duration = 300 * time.Millisecond
 	// lsp_cold_timeout_ms is the grace a server that has published nothing
-	// since it started gets: it may still be loading the workspace.
-	lsp_cold_timeout_ms uint32 = 5_000
+	// since it started gets: it may still be loading the workspace. Measured
+	// at ~6s for typescript-language-server on a mid-sized React repo, so a
+	// 5s grace times out on the first turn of every session and reports a
+	// result that is merely early as incomplete.
+	lsp_cold_timeout_ms uint32 = 10_000
+	// lsp_restart_backoff is how long a failed start is remembered before the
+	// server is probed again, doubled per failure up to the max so a server
+	// that cannot start costs one probe per window rather than one per turn.
+	lsp_restart_backoff     time.Duration = 30 * time.Second
+	lsp_restart_backoff_max time.Duration = 5 * time.Minute
 )
 
 // lspPublication records what a server has published for one document, and the
@@ -41,14 +50,12 @@ type lspPublication struct {
 type lspClient struct {
 	client *lsp.Client
 
-	mu           sync.Mutex
-	published    map[string]lspPublication
-	total        uint64
-	start_total  uint64
-	changed      chan struct{}
-	diagnostics  map[string][]lspDiagnostic
-	closed       bool
-	last_version int32
+	mu          sync.Mutex
+	published   map[string]lspPublication
+	total       uint64
+	start_total uint64
+	changed     chan struct{}
+	diagnostics map[string][]lspDiagnostic
 }
 
 // lspDiagnostic is the subset of an LSP diagnostic Hex reports on.
@@ -273,18 +280,6 @@ func (wrapper *lspClient) open(ctx context.Context, uri string, version int32, t
 	return wrapper.client.NotifyDidOpenTextDocument(ctx, uri, language_id, int(version), text)
 }
 
-// closeDocument tells the server to forget a file.
-func (wrapper *lspClient) closeDocument(ctx context.Context, uri string) error {
-	return wrapper.client.NotifyDidCloseTextDocument(ctx, uri)
-}
-
-func (wrapper *lspClient) shutdown() {
-	if wrapper.client == nil {
-		return
-	}
-	wrapper.client.Kill()
-}
-
 // lspRuleName names a diagnostic after its LSP code when it has one, so the
 // model sees a rule it can recognise (TS2322, react-hooks/exhaustive-deps).
 func lspRuleName(diagnostic lspDiagnostic) string {
@@ -344,3 +339,12 @@ func lspLanguageID(uri string) string {
 		return "plaintext"
 	}
 }
+
+// errLSPUnavailable means the server is not installed or could not be started
+// within its backoff window, so the check was skipped rather than failed.
+var errLSPUnavailable = errors.New("language server unavailable")
+
+// errLSPPending means the wait gave up before the server published this
+// file's diagnostics, so the result is incomplete rather than clean. The
+// adapter surfaces it as a skipped note instead of an error.
+var errLSPPending = errors.New("language server diagnostics pending")
