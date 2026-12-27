@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"hex/internal/engine"
@@ -51,10 +52,24 @@ type ModalInfo struct {
 	) error
 	// RefreshModalInfo rebuilds modal metadata after a profile edit.
 	RefreshModalInfo func() ModalInfo
+	// SetModalModels publishes a new model list to an app that is already
+	// running. A background catalog refresh finishes long after the modal
+	// metadata was first built, and a sign-in done mid-session has none at
+	// all, so the runtime needs a way back into the running picker.
+	SetModalModels func(models []ModelOption) bool
+}
+
+// SetNotice shows a transient message in the app's notice line.
+func (app *App) SetNotice(message string) {
+	app.notice = message
+	app.notifyRedraw()
 }
 
 func (app *App) SetModalInfo(info ModalInfo) {
 	app.modal_mu.Lock()
+	if info.SetModalModels == nil {
+		info.SetModalModels = app.SetModalModels
+	}
 	app.modal_info = info
 	app.modal_mu.Unlock()
 }
@@ -64,6 +79,23 @@ func (app *App) UpdateModalModels(models []ModelOption) {
 	app.modal_info.Models = models
 	app.modal_mu.Unlock()
 	app.notifyRedraw()
+}
+
+// SetModalModels replaces the model list and says whether anything changed.
+// The model picker polls this while it is on screen, so an unchanged catalog
+// must not trigger a redraw: the frame would otherwise be rebuilt on every
+// tick of an idle modal.
+func (app *App) SetModalModels(models []ModelOption) bool {
+	app.modal_mu.Lock()
+	changed := !slices.Equal(app.modal_info.Models, models)
+	if changed {
+		app.modal_info.Models = models
+	}
+	app.modal_mu.Unlock()
+	if changed {
+		app.notifyRedraw()
+	}
+	return changed
 }
 
 func (app *App) UpdateModalProfiles(profiles []ProfileOption) {
@@ -93,6 +125,32 @@ func (app *App) openModal(name string) {
 		Action: "open_modal",
 		Modal:  name,
 	})
+	// Only the model picker re-reads on open: the profile wizard starts from
+	// the roles it was showing, and refreshing under it would move them.
+	if name == ModalModels {
+		app.refreshModalModels()
+	}
+}
+
+// refreshModalModels rebuilds the modal metadata from live state. The catalog
+// refresh runs in the background, so the copy taken at startup goes stale as
+// soon as a provider answers - and a sign-in done mid-session gets no copy at
+// all. Re-reading on open, and on tick while the picker is showing, is what
+// makes those models appear without a restart.
+func (app *App) refreshModalModels() {
+	info := app.getModalInfo()
+	if info.RefreshModalInfo == nil {
+		return
+	}
+	fresh := info.RefreshModalInfo()
+	// Only the data is refreshed. The callbacks are the modal's wiring back
+	// into the runtime; a refresh that returned bare metadata must not
+	// unwire a working modal.
+	fresh.SaveProfileModels = info.SaveProfileModels
+	fresh.RefreshModalInfo = info.RefreshModalInfo
+	fresh.SetModalModels = info.SetModalModels
+	app.SetModalInfo(fresh)
+	app.notifyRedraw()
 }
 
 func (app *App) closeModal() {

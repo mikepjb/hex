@@ -58,7 +58,11 @@ type KeyEvent struct {
 }
 
 type App struct {
-	engine         *engine.Engine
+	engine *engine.Engine
+	// self is the app's own accessor, published through SetModalInfo so the
+	// runtime can push a refreshed model list without holding a reference
+	// the TUI does not know about.
+	self           *App
 	palette        Palette
 	markdown       *MarkdownRenderer
 	anim           *SparkAnim
@@ -203,6 +207,12 @@ func (app *App) SetSize(width int, height int) {
 func (app *App) Tick() {
 	app.anim.Advance()
 	app.tool_anim.Advance()
+	// The picker stays open across a catalog refresh, so it re-reads the
+	// model list on tick rather than only on open. SetModalModels is a no-op
+	// when nothing changed, which is the common case.
+	if app.engine.Snapshot().ActiveModal == ModalModels {
+		app.refreshModalModels()
+	}
 }
 
 func (app *App) HandleMouse(ev MouseEvent) {

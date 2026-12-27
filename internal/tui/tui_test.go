@@ -1343,3 +1343,104 @@ func TestModelModalCtrlKEditsTheQueryNotTheSelection(t *testing.T) {
 		t.Fatalf("a new query must reset the selection, got %d", app.modal_idx)
 	}
 }
+
+// A catalog refresh finishes after the app was built, so the picker has to
+// pick the new list up without a restart. Opening it re-reads modal metadata.
+func TestModelPickerPicksUpRefreshedCatalogOnOpen(t *testing.T) {
+	eng := engine.New(engine.Options{ProviderName: "fake", ModelName: "luna"})
+	app := NewApp(eng, "#78a9ff")
+	models := []ModelOption{{Provider: "fake", Model: "luna"}}
+	app.SetModalInfo(ModalInfo{
+		Models: models,
+		RefreshModalInfo: func() ModalInfo {
+			return ModalInfo{Models: []ModelOption{
+				{Provider: "fake", Model: "luna"},
+				{Provider: "openai", Model: "sol"},
+			}}
+		},
+	})
+
+	app.HandleKey(KeyEvent{Name: "alt+m"})
+	if eng.Snapshot().ActiveModal != ModalModels {
+		t.Fatalf("expected models modal, got %q", eng.Snapshot().ActiveModal)
+	}
+	got := app.visibleModelOptions()
+	if len(got) != 2 || got[1].Provider != "openai" {
+		t.Fatalf("expected the refreshed catalog in the picker, got %+v", got)
+	}
+}
+
+// The picker can be on screen when the refresh lands, so a tick must pull the
+// new list in as well.
+func TestModelPickerPicksUpRefreshedCatalogOnTick(t *testing.T) {
+	eng := engine.New(engine.Options{ProviderName: "fake", ModelName: "luna"})
+	app := NewApp(eng, "#78a9ff")
+	refreshed := false
+	app.SetModalInfo(ModalInfo{
+		Models: []ModelOption{{Provider: "fake", Model: "luna"}},
+		RefreshModalInfo: func() ModalInfo {
+			if !refreshed {
+				return ModalInfo{Models: []ModelOption{{Provider: "fake", Model: "luna"}}}
+			}
+			return ModalInfo{Models: []ModelOption{
+				{Provider: "fake", Model: "luna"},
+				{Provider: "openai", Model: "sol"},
+			}}
+		},
+	})
+
+	app.HandleKey(KeyEvent{Name: "alt+m"})
+	refreshed = true
+	app.Tick()
+	if got := app.visibleModelOptions(); len(got) != 2 {
+		t.Fatalf("expected the tick to pick up the refreshed catalog, got %+v", got)
+	}
+}
+
+// Refreshing must never unwire the modal: the callbacks are the only path back
+// into the runtime, and a refresh that returns bare metadata must keep them.
+func TestRefreshModalModelsKeepsRuntimeWiring(t *testing.T) {
+	eng := engine.New(engine.Options{ProviderName: "fake", ModelName: "luna"})
+	app := NewApp(eng, "#78a9ff")
+	saved := false
+	app.SetModalInfo(ModalInfo{
+		RefreshModalInfo: func() ModalInfo {
+			return ModalInfo{Models: []ModelOption{{Provider: "fake", Model: "luna"}}}
+		},
+		SaveProfileModels: func(string, ModelOption, ModelOption) error {
+			saved = true
+			return nil
+		},
+	})
+
+	app.refreshModalModels()
+	info := app.getModalInfo()
+	if info.SaveProfileModels == nil {
+		t.Fatal("refresh dropped SaveProfileModels")
+	}
+	if info.RefreshModalInfo == nil {
+		t.Fatal("refresh dropped RefreshModalInfo")
+	}
+	if info.SetModalModels == nil {
+		t.Fatal("refresh dropped SetModalModels")
+	}
+	if err := info.SaveProfileModels("work", ModelOption{}, ModelOption{}); err != nil || !saved {
+		t.Fatalf("saved callback no longer works: saved=%v err=%v", saved, err)
+	}
+}
+
+// An idle picker must not force a redraw on every tick.
+func TestSetModalModelsOnlyRedrawsOnChange(t *testing.T) {
+	eng := engine.New(engine.Options{ProviderName: "fake", ModelName: "luna"})
+	app := NewApp(eng, "#78a9ff")
+	models := []ModelOption{{Provider: "fake", Model: "luna"}}
+	app.SetModalInfo(ModalInfo{Models: models})
+
+	if app.SetModalModels(models) {
+		t.Fatal("expected an unchanged model list to report no change")
+	}
+	next := append(models, ModelOption{Provider: "openai", Model: "sol"})
+	if !app.SetModalModels(next) {
+		t.Fatal("expected a changed model list to report a change")
+	}
+}

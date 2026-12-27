@@ -699,12 +699,28 @@ func (rt *runtimeBundle) refreshModelsAsync(ctx context.Context, app *tui.App) {
 		}
 		done := rt.cache.RefreshAsync(ctx, prov_name, fetcher)
 		go func() {
-			if err := <-done; err == nil {
-				app.UpdateModalModels(rt.allowedModels())
-				app.UpdateModalProfiles(rt.profileOptions())
+			if err := <-done; err != nil {
+				// Falling back to the cached catalog is right, but a silent
+				// failure is why a signed-in provider can offer no models at
+				// all with nothing on screen to explain it.
+				app.SetNotice("could not list " + prov_name + " models: " + err.Error())
+				return
 			}
+			rt.publishModalInfo(app)
 		}()
 	}
+}
+
+// publishModalInfo pushes freshly built modal metadata at a running app.
+// Background refreshes and mid-session sign-ins both land here: the metadata
+// the app was constructed with is a snapshot, and anything discovered later
+// would otherwise stay invisible until the next start.
+func (rt *runtimeBundle) publishModalInfo(app *tui.App) {
+	info := rt.modalInfo()
+	if info.SetModalModels != nil {
+		info.SetModalModels(info.Models)
+	}
+	app.UpdateModalProfiles(info.Profiles)
 }
 
 func sortedProviderNames(providers map[string]config.Provider) []string {
