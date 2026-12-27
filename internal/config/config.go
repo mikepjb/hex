@@ -28,11 +28,15 @@ const (
 
 type Provider struct {
 	// PromptCacheKey opts in to sending a session-stable cache routing key.
-	PromptCacheKey bool     `yaml:"prompt_cache_key,omitempty"`
-	BaseURL        string   `yaml:"base_url"`
-	APIKeyEnv      string   `yaml:"api_key_env,omitempty"`
-	Protocol       string   `yaml:"protocol,omitempty"`
-	AllowedHosts   []string `yaml:"allowed_hosts,omitempty"`
+	PromptCacheKey bool   `yaml:"prompt_cache_key,omitempty"`
+	BaseURL        string `yaml:"base_url"`
+	APIKeyEnv      string `yaml:"api_key_env,omitempty"`
+	Protocol       string `yaml:"protocol,omitempty"`
+	// ReasoningEffort overrides the per-model default effort for every model on
+	// this provider. "none" suppresses the field entirely; empty defers to the
+	// model default.
+	ReasoningEffort string   `yaml:"reasoning_effort,omitempty"`
+	AllowedHosts    []string `yaml:"allowed_hosts,omitempty"`
 }
 
 func (provider Provider) IsAllowedOnHost(hostname string) bool {
@@ -292,6 +296,9 @@ func validateProvider(name string, provider Provider) error {
 	valid_protocols := []string{"", "openai-compat", "openai-responses"}
 	if !slices.Contains(valid_protocols, provider.Protocol) {
 		return fmt.Errorf("config: provider %q has unknown protocol %q", name, provider.Protocol)
+	}
+	if err := validateReasoningEffort(name, provider.ReasoningEffort); err != nil {
+		return err
 	}
 	return nil
 }

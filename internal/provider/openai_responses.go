@@ -11,12 +11,13 @@ import (
 )
 
 type OpenAIResponsesClient struct {
-	base_url       string
-	api_key        string
-	creds          CredentialSource
-	http_client    *http.Client
-	policy         retryPolicy
-	promptCacheKey bool
+	base_url        string
+	api_key         string
+	creds           CredentialSource
+	http_client     *http.Client
+	policy          retryPolicy
+	promptCacheKey  bool
+	reasoningEffort string
 }
 
 func NewOpenAIResponsesClient(
@@ -47,6 +48,9 @@ func (client *OpenAIResponsesClient) Stream(
 	req Request,
 	on_event func(Event),
 ) (Result, error) {
+	req.ReasoningEffort = ResolveReasoningEffort(
+		client.reasoningEffort, req.ReasoningEffort, req.Model,
+	)
 	payload, err := encodeResponsesRequest(req, sessionPromptCacheKey(client.promptCacheKey, req.SessionID))
 	if err != nil {
 		return Result{}, err
@@ -102,11 +106,18 @@ type responsesToolDef struct {
 type responsesRequest struct {
 	PromptCacheKey  string               `json:"prompt_cache_key,omitempty"`
 	Model           string               `json:"model"`
+	Reasoning       *responsesReasoning  `json:"reasoning,omitempty"`
 	Input           []responsesInputItem `json:"input"`
 	Tools           []responsesToolDef   `json:"tools,omitempty"`
 	MaxOutputTokens uint32               `json:"max_output_tokens,omitempty"`
 	Store           bool                 `json:"store"`
 	Stream          bool                 `json:"stream"`
+}
+
+// responsesReasoning carries effort on the Responses API, which nests it under
+// `reasoning` rather than taking a flat reasoning_effort field.
+type responsesReasoning struct {
+	Effort string `json:"effort,omitempty"`
 }
 
 func encodeResponsesRequest(req Request, cacheKey string) ([]byte, error) {
@@ -157,6 +168,7 @@ func encodeResponsesRequest(req Request, cacheKey string) ([]byte, error) {
 	body := responsesRequest{
 		PromptCacheKey:  cacheKey,
 		Model:           req.Model,
+		Reasoning:       responsesEffort(req.ReasoningEffort),
 		Input:           items,
 		Tools:           tools,
 		MaxOutputTokens: req.MaxOutputTokens,
@@ -164,6 +176,15 @@ func encodeResponsesRequest(req Request, cacheKey string) ([]byte, error) {
 		Stream:          true,
 	}
 	return json.Marshal(body)
+}
+
+// responsesEffort wraps a resolved effort for the Responses payload, leaving
+// the whole reasoning block out when there is nothing to send.
+func responsesEffort(effort string) *responsesReasoning {
+	if strings.TrimSpace(effort) == "" {
+		return nil
+	}
+	return &responsesReasoning{Effort: effort}
 }
 
 type responsesWireItem struct {

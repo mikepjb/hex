@@ -436,6 +436,64 @@ func TestSaveFollowsRelativeAndDanglingSymlink(t *testing.T) {
 	}
 }
 
+func TestLoadReasoningEffortPerProvider(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	body := `providers:
+  tuned:
+    base_url: http://127.0.0.1:7777/v1
+    reasoning_effort: HIGH
+  llamacpp:
+    base_url: http://127.0.0.1:7777/v1
+    reasoning_effort: none
+`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Providers["tuned"].ReasoningEffort != "HIGH" {
+		t.Fatalf("unexpected effort: %+v", cfg.Providers["tuned"])
+	}
+	if cfg.Providers["llamacpp"].ReasoningEffort != ReasoningEffortOff {
+		t.Fatalf("opt-out provider: %+v", cfg.Providers["llamacpp"])
+	}
+	for name, provider := range Defaults().Providers {
+		if provider.ReasoningEffort != "" {
+			t.Errorf("default provider %q set reasoning_effort", name)
+		}
+	}
+
+	normalized, ok := NormalizeReasoningEffort(" HIGH ")
+	if !ok || normalized != ReasoningEffortHigh {
+		t.Fatalf("normalize = %q (%v)", normalized, ok)
+	}
+	if _, ok := NormalizeReasoningEffort("turbo"); ok {
+		t.Fatal("unknown effort accepted")
+	}
+	if value, ok := NormalizeReasoningEffort("  "); !ok || value != "" {
+		t.Fatalf("blank effort = %q (%v); want unset", value, ok)
+	}
+}
+
+// A value no provider understands would fail every request, so it is rejected
+// when the config loads rather than on the first turn.
+func TestLoadRejectsUnknownReasoningEffort(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	body := `providers:
+  tuned:
+    base_url: http://127.0.0.1:7777/v1
+    reasoning_effort: turbo
+`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil {
+		t.Fatal("expected unknown reasoning_effort to be rejected")
+	}
+}
+
 func TestLoadPromptCacheKeyOptIn(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	body := `providers:

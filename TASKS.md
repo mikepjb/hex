@@ -28,9 +28,6 @@ _See VERIFICATION_PLAN.md in notes repo (ask user how to find it)_
 
 ## 3. Misc/Extras
 
-- [ ] **Set reasoning effort explicitly:** choose a default per supported model,
-  allow overrides, and send the selected effort in provider requests. Verify
-  that unsupported models still work.
 - [ ] **Diff/code display could be improved:** no syntax highlighting at the
   moment and the background green/reds aren't the best colors (red actually
   looks reddy/blue/brown kinda thing). Syntax highlighting does exist when the

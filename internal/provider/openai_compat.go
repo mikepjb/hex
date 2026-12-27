@@ -11,12 +11,13 @@ import (
 )
 
 type OpenAICompatClient struct {
-	base_url       string
-	api_key        string
-	creds          CredentialSource
-	http_client    *http.Client
-	policy         retryPolicy
-	promptCacheKey bool
+	base_url        string
+	api_key         string
+	creds           CredentialSource
+	http_client     *http.Client
+	policy          retryPolicy
+	promptCacheKey  bool
+	reasoningEffort string
 }
 
 func NewOpenAICompatClient(
@@ -47,6 +48,9 @@ func (client *OpenAICompatClient) Stream(
 	req Request,
 	on_event func(Event),
 ) (Result, error) {
+	req.ReasoningEffort = ResolveReasoningEffort(
+		client.reasoningEffort, req.ReasoningEffort, req.Model,
+	)
 	payload, err := encodeCompatRequest(req, sessionPromptCacheKey(client.promptCacheKey, req.SessionID))
 	if err != nil {
 		return Result{}, err
@@ -116,13 +120,14 @@ type compatStreamOpts struct {
 }
 
 type compatRequest struct {
-	PromptCacheKey string            `json:"prompt_cache_key,omitempty"`
-	Model          string            `json:"model"`
-	Messages       []compatMessage   `json:"messages"`
-	Tools          []compatToolDef   `json:"tools,omitempty"`
-	MaxTokens      uint32            `json:"max_tokens,omitempty"`
-	Stream         bool              `json:"stream"`
-	StreamOptions  *compatStreamOpts `json:"stream_options,omitempty"`
+	PromptCacheKey  string            `json:"prompt_cache_key,omitempty"`
+	Model           string            `json:"model"`
+	ReasoningEffort string            `json:"reasoning_effort,omitempty"`
+	Messages        []compatMessage   `json:"messages"`
+	Tools           []compatToolDef   `json:"tools,omitempty"`
+	MaxTokens       uint32            `json:"max_tokens,omitempty"`
+	Stream          bool              `json:"stream"`
+	StreamOptions   *compatStreamOpts `json:"stream_options,omitempty"`
 }
 
 func encodeCompatRequest(req Request, cacheKey string) ([]byte, error) {
@@ -162,13 +167,14 @@ func encodeCompatRequest(req Request, cacheKey string) ([]byte, error) {
 		})
 	}
 	body := compatRequest{
-		PromptCacheKey: cacheKey,
-		Model:          req.Model,
-		Messages:       messages,
-		Tools:          tools,
-		MaxTokens:      req.MaxOutputTokens,
-		Stream:         true,
-		StreamOptions:  &compatStreamOpts{IncludeUsage: true},
+		PromptCacheKey:  cacheKey,
+		Model:           req.Model,
+		ReasoningEffort: req.ReasoningEffort,
+		Messages:        messages,
+		Tools:           tools,
+		MaxTokens:       req.MaxOutputTokens,
+		Stream:          true,
+		StreamOptions:   &compatStreamOpts{IncludeUsage: true},
 	}
 	return json.Marshal(body)
 }

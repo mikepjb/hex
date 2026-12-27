@@ -84,6 +84,9 @@ type Request struct {
 	Messages        []Message
 	Tools           []ToolSpec
 	MaxOutputTokens uint32
+	// ReasoningEffort is the resolved value for this request; "" omits the
+	// reasoning_effort field from the wire payload entirely.
+	ReasoningEffort string
 }
 
 type Result struct {

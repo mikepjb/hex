@@ -30,6 +30,7 @@ func NewClientWithCredential(
 		}
 		client.creds = creds
 		client.promptCacheKey = cfg.PromptCacheKey
+		client.reasoningEffort = cfg.ReasoningEffort
 		return client, nil
 	case "openai-responses":
 		client, err := NewOpenAIResponsesClient(cfg.BaseURL, "", http_client)
@@ -38,6 +39,7 @@ func NewClientWithCredential(
 		}
 		client.creds = creds
 		client.promptCacheKey = cfg.PromptCacheKey
+		client.reasoningEffort = cfg.ReasoningEffort
 		return client, nil
 	default:
 		return nil, fmt.Errorf("unsupported provider protocol %q", cfg.Protocol)

@@ -56,6 +56,33 @@ providers:
 Switching models inside a chat session changes **only that session** and never
 mutates `config.yaml` or profile defaults.
 
+### Reasoning effort
+
+Hex sends a reasoning effort when the model has a known default, so a
+reasoning-capable model is not run at whatever the provider defaults to. The
+default is per model (Claude `high`; Gemini, DeepSeek and the GPT-5/o-series
+`medium`) and models Hex does not recognise — local `llama.cpp` builds, gateway
+aliases — get **no** `reasoning_effort` field at all, so an endpoint that would
+reject the field keeps working.
+
+Override it per provider with `reasoning_effort` (`minimal`, `low`, `medium`,
+`high`, or `none` to send no field for any model on that provider):
+
+```yaml
+providers:
+  hyper:
+    base_url: https://hyper.charm.land/v1
+    reasoning_effort: low      # every model on this provider reasons less
+  llamacpp:
+    base_url: http://127.0.0.1:7777/v1
+    reasoning_effort: none     # never send the field here
+```
+
+A provider value wins over the model default; anything else (`turbo`) is
+rejected at config load rather than on the first turn. On `openai-responses`
+the value is sent as `reasoning.effort`, on `openai-compat` as a flat
+`reasoning_effort`.
+
 `tool_rounds_max` and `context_tokens_max` are the budgets **every** agent runs
 under: the orchestrator and each delegated subagent inherit the same values, so
 a subagent is never cut off at a smaller allowance than the turn that spawned
