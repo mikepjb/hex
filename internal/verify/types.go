@@ -29,6 +29,10 @@ const (
 	// adapter_timeout_ms_default bounds one language check so no external tool
 	// can stretch a turn; a check that overruns is skipped, not failed.
 	adapter_timeout_ms_default uint32 = 5_000
+	// adapter_slow_timeout_ms_default bounds a check that has to build the
+	// project. A cold build cache measured ~4.5s for one small package, so the
+	// short timeout would skip the check exactly when it matters most.
+	adapter_slow_timeout_ms_default uint32 = 30_000
 	// adapter_bytes_max caps tool output the same way diff_bytes_max caps git.
 	adapter_bytes_max uint64 = 8 * 1024 * 1024
 	file_bytes_max    uint64 = 2 * 1024 * 1024

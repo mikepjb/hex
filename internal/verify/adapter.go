@@ -72,7 +72,7 @@ func runAdapters(
 			skipped = append(skipped, adapter.Name()+" not installed")
 			continue
 		}
-		run_ctx, cancel := context.WithTimeout(ctx, adapterTimeout())
+		run_ctx, cancel := context.WithTimeout(ctx, adapterRunTimeout(adapter))
 		found, err := adapter.Run(run_ctx, request)
 		cancel()
 		if err != nil {
@@ -89,6 +89,24 @@ func runAdapters(
 // shape change broke.
 type crossFileAdapter interface {
 	ReportsCrossFile() bool
+}
+
+// slowAdapter is implemented by checks that compile or type-check the
+// project, which take seconds cold rather than milliseconds. They get a longer
+// hard timeout so a cold build cache reports a complete result instead of
+// being skipped every time.
+type slowAdapter interface {
+	Slow() bool
+}
+
+// adapterRunTimeout is the hard timeout for one adapter: the short default for
+// a linter, the slow tier's for a check that has to build.
+func adapterRunTimeout(adapter Adapter) time.Duration {
+	slow, ok := adapter.(slowAdapter)
+	if ok && slow.Slow() {
+		return adapterSlowTimeout()
+	}
+	return adapterTimeout()
 }
 
 // filterFindings keeps a check's findings that land on a changed line, plus —
@@ -192,6 +210,12 @@ func resolveBinary(work_dir string, name string) string {
 
 func adapterTimeout() time.Duration {
 	return time.Duration(adapter_timeout_ms_default) * time.Millisecond
+}
+
+// adapterSlowTimeout bounds a check that has to build the project. It is a
+// timeout, not a target: a warm cache finishes in well under a second.
+func adapterSlowTimeout() time.Duration {
+	return time.Duration(adapter_slow_timeout_ms_default) * time.Millisecond
 }
 
 // errorAs is errors.As without the extra import at every call site.
