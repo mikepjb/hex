@@ -84,6 +84,10 @@ Nothing open: the control socket, `GET /frames`, and `send_key` / `type_text` /
   harness.
 - [ ] **Consider a worktree setup** so multiple sessions can run on the same
   project without interfering with each other.
+  - should also have a worktree alias in my ~/.bashrc so I can at least view
+    current worktrees so they are more accessible incase I want to have a look.
+  - upon completing the work/session closes the worktree gets moved back into
+    the branch it branched from? that would be epic/very good.
 - [ ] **Add a tool call or `/skill` to raise a draft PR** with specific
   requirements about what is said/raised.
 - [ ] **401 handling still open after 8826155:** refresh-and-replay now covers a
