@@ -60,6 +60,8 @@ func TestOrchestratorPromptTeachesPlanningAndDelegation(t *testing.T) {
 		"numbered next steps",
 		"Never cram",
 		"folded into the turn while the block is over budget",
+		"A handoff is a reply, not a file",
+		"never create or update a notes document",
 	} {
 		if !strings.Contains(orch, want) {
 			t.Fatalf("orchestrator prompt missing %q", want)

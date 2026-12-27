@@ -846,9 +846,9 @@ func (eng *Engine) runPostTurnVerify(
 		lines = append(lines, "- "+diag.Format())
 	}
 	if handoff {
-		lines = append(lines, "Stop here: hand off the block with the verify count, "+
-			"the files touched, and numbered next steps. Do not trim, revert, "+
-			"or commit to clear the budget.")
+		lines = append(lines, "Stop here: hand off the block in your reply with the verify count, "+
+			"the files touched, and numbered next steps. Do not write the handoff to a notes "+
+			"file, and do not trim, revert, or commit to clear the budget.")
 		return strings.Join(lines, "\n"), false, true
 	}
 	return strings.Join(lines, "\n"), report.HasDiagnostics(), false

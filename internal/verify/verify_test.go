@@ -299,9 +299,9 @@ func runGit(t *testing.T, dir string, args ...string) {
 	}
 }
 
-// Writing the handoff doc for a block must not spend the block's budget, or
-// handing off the last block becomes the thing that overruns the limit.
-func TestParseUnifiedDiffExcludesHandoffDocsFromBudget(t *testing.T) {
+// There is no notes-doc exemption: handoffs are replies, so a HANDOFF.md or
+// TODO.md written anyway is charged to the block like any other added line.
+func TestParseUnifiedDiffChargesNotesDocsToBudget(t *testing.T) {
 	diff_text := strings.Join([]string{
 		"diff --git a/HANDOFF.md b/HANDOFF.md",
 		"+++ b/HANDOFF.md",
@@ -326,20 +326,13 @@ func TestParseUnifiedDiffExcludesHandoffDocsFromBudget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseUnifiedDiff failed: %v", err)
 	}
-	// Only real_code and the README line: docs are prose under review, but a
-	// handoff doc is working notes, not a deliverable.
-	if result.AddedNonBlankLines != 2 {
-		t.Fatalf("expected 2 budgeted lines, got %d", result.AddedNonBlankLines)
+	// Every non-blank added line counts, notes files included.
+	if result.AddedNonBlankLines != 5 {
+		t.Fatalf("expected 5 budgeted lines, got %d", result.AddedNonBlankLines)
 	}
-	if result.HandoffDocLines != 3 {
-		t.Fatalf("expected 3 handoff-doc lines, got %d", result.HandoffDocLines)
-	}
-	for _, path := range []string{"HANDOFF.md", "COMPACTION_HANDOFF.md"} {
-		if _, ok := result.RangesByPath[path]; ok {
-			t.Fatalf("%s should not be scanned for code diagnostics", path)
+	for _, path := range []string{"HANDOFF.md", "COMPACTION_HANDOFF.md", "README.md"} {
+		if _, ok := result.RangesByPath[path]; !ok {
+			t.Fatalf("%s should be diff-scanned", path)
 		}
-	}
-	if _, ok := result.RangesByPath["README.md"]; !ok {
-		t.Fatal("README.md should still be diff-scanned")
 	}
 }

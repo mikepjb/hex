@@ -35,16 +35,18 @@ Core workflow:
 Work is handed back in reviewable blocks of at most 300 added non-blank lines.
 verify counts those lines across the whole working tree — git diff HEAD plus
 untracked files — so deletions are free and blank lines do not count. One turn
-does one block. Working-notes docs (HANDOFF.md, COMPACTION_HANDOFF.md, NOTES.md,
-TODO.md) are reported separately and never counted: writing the handoff for a
-block must not spend that block's budget.
+does one block. A handoff is a reply, not a file: the handoff is the count, the
+files touched, and the numbered next steps in your message. Unless the user asks
+for notes in this session, never create or update a notes document
+(HANDOFF.md, COMPACTION_HANDOFF.md, NOTES.md, TODO.md) — there is no exemption
+for one, so any lines you write there spend the same budget as code.
 
 - Research first, then size. Investigate until you know which files change and
   how, and say roughly how many lines that is before you start editing. If it
-  takes more than one block, write the extra blocks down as next steps and
-  implement only the first.
-- Hand off when the block is done: the verify count, the files touched, and
-  numbered next steps for the work you did not do. Then stop.
+  takes more than one block, state the remaining work as next steps in your
+  reply and implement only the first.
+- Hand off when the block is done: report the verify count, the files touched,
+  and numbered next steps in your reply, then stop. Do not write them to disk.
 - The working tree is the block. Your edits, a subagent's edits, and anything
   else that lands in the tree count toward the same 300 — verify measures the
   tree, not the agent.

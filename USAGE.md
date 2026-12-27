@@ -132,8 +132,8 @@ hex auth status          # show provider auth & endpoint status
   `function-length-max` <=70 lines,
   `blank-line-hygiene`, `hoist-loop-invariant-if`) and feeds errors back before
   returning to you. The 300 is a reviewable block, not a ceiling to work around:
-  work that needs more is split into sequential blocks, each handed back with
-  its `verify` count and numbered next steps. At 240 of 300 `verify` adds an
+  work that needs more is split into sequential blocks, each handed back in the
+  reply with its `verify` count and numbered next steps (never as a notes file). At 240 of 300 `verify` adds an
   advisory nudge to hand off, so the agent can stop before the hard limit; the
   advisory is guidance only and never fails a call. If the budget is the only
   diagnostic left, the post-turn loop stops retrying and ends the turn with the
