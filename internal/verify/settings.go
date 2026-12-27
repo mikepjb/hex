@@ -2,6 +2,7 @@ package verify
 
 import (
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -21,8 +22,12 @@ var (
 type verifySettings struct {
 	// adapters toggles a built-in check by name: false drops it from the set.
 	adapters map[string]bool
+	// rules names the heuristic rules the project switched off.
+	rules map[string]bool
 	// servers overrides or adds a language server, keyed by server name.
 	servers map[string]config.LSPServer
+	// java_format_jar is the configured google-java-format jar, if any.
+	java_format_jar string
 }
 
 // configuredVerify reads the verification settings out of the user config. A
@@ -39,8 +44,10 @@ func configuredVerify() verifySettings {
 			return
 		}
 		verify_settings = verifySettings{
-			adapters: cfg.Verify.Adapters,
-			servers:  cfg.LSP,
+			adapters:        cfg.Verify.Adapters,
+			rules:           disabledRules(cfg.Verify.Rules),
+			servers:         cfg.LSP,
+			java_format_jar: cfg.Verify.JavaFormatJar,
 		}
 	})
 	return verify_settings
@@ -106,4 +113,45 @@ func overrideLSPServer(server lspServer, override config.LSPServer) lspServer {
 		server.Timeout = time.Duration(override.TimeoutMs) * time.Millisecond
 	}
 	return server
+}
+
+// disabledRules inverts the config's rule map into the "off" set the options
+// carry. A rule named true is already the default, so only a false switches one
+// off; a name that is not a rule is ignored rather than guessed at, the same
+// way an unknown adapter name is.
+func disabledRules(rules map[string]bool) map[string]bool {
+	disabled := map[string]bool{}
+	for name, switch_on := range rules {
+		if !switch_on && knownRule(name) {
+			disabled[name] = true
+		}
+	}
+	if len(disabled) == 0 {
+		return nil
+	}
+	return disabled
+}
+
+// knownRule reports whether a name is a heuristic rule a project may switch
+// off. The budget rule is deliberately absent: it is the workflow boundary.
+func knownRule(name string) bool {
+	switch name {
+	case RuleLineLengthMax, RuleBlankLineHygiene, RuleEqualLengthPairedNames,
+		RuleFunctionLengthMax, RuleHoistLoopInvariantIf:
+		return true
+	default:
+		return false
+	}
+}
+
+// configuredJDTLSHome is the jdtls install directory a config entry names. It
+// is read through the same lsp: block that can repoint any other server, so
+// there is one place to say where a language server install lives.
+func configuredJDTLSHome() string {
+	return strings.TrimSpace(configuredVerify().servers["jdtls"].Home)
+}
+
+// configuredJavaFormatJar is the google-java-format jar a config entry names.
+func configuredJavaFormatJar() string {
+	return strings.TrimSpace(configuredVerify().java_format_jar)
 }

@@ -163,11 +163,11 @@ func javaFormatArgs(jar_path string, path string, ranges []LineRange) []string {
 	return append(args, path)
 }
 
-// ResolveJavaFormatJar finds the google-java-format jar: $JAVA_FMT_JAR first,
-// then a jar dropped at the project root or in tools/ or bin/, so a repo can
-// pin a version without a global install.
+// ResolveJavaFormatJar finds the google-java-format jar: a configured path
+// first, then a jar dropped at the project root or in tools/ or bin/, so a repo
+// can pin a version without a global install.
 func ResolveJavaFormatJar(work_dir string) string {
-	if override := strings.TrimSpace(os.Getenv("JAVA_FMT_JAR")); override != "" {
+	if override := configuredJavaFormatJar(); override != "" {
 		return override
 	}
 	for _, candidate := range []string{

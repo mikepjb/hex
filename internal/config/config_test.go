@@ -775,3 +775,47 @@ func TestLoadRejectsAnLSPServerTimeoutAboveCeiling(t *testing.T) {
 		t.Fatalf("the ceiling itself must load: %v", err)
 	}
 }
+
+// verify.rules switches a heuristic rule off by name. A rule is a regex over
+// lines, so a project whose language or style it reads badly can turn it off.
+func TestLoadVerifyRulesConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	body := `
+providers:
+  llamacpp:
+    base_url: http://127.0.0.1:7777/v1
+verify:
+  rules:
+    function-length-max: false
+    hoist-loop-invariant-if: false
+    line-length-max: true
+`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("load failed: %v", err)
+	}
+	if cfg.Verify.Rules["function-length-max"] {
+		t.Fatalf("expected function-length-max switched off, got %v", cfg.Verify.Rules)
+	}
+	if !cfg.Verify.Rules["line-length-max"] {
+		t.Fatalf("expected line-length-max left on, got %v", cfg.Verify.Rules)
+	}
+}
+
+// The budget rule is the workflow boundary. A project that cannot fit its
+// blocks in a reviewable size cannot switch off the rule that says so.
+func TestLoadRejectsSwitchingOffTheBudgetRule(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	body := "providers:\n  llamacpp:\n    base_url: http://127.0.0.1:7777/v1\n" +
+		"verify:\n  rules:\n    " + rule_diff_additions_max + ": false\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil ||
+		!strings.Contains(err.Error(), rule_diff_additions_max) {
+		t.Fatalf("expected the budget rule refused, got err=%v", err)
+	}
+}

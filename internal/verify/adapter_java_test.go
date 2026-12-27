@@ -108,7 +108,6 @@ func TestJavaFmtAdapterIgnoresMisformattingOutsideChange(t *testing.T) {
 }
 
 func TestResolveJavaFormatJarPrefersProjectRoot(t *testing.T) {
-	t.Setenv("JAVA_FMT_JAR", "")
 	dir := t.TempDir()
 	writeFileOrFail(t, filepath.Join(dir, "google-java-format.jar"), "jar")
 	if got := ResolveJavaFormatJar(dir); got != filepath.Join(dir, "google-java-format.jar") {
@@ -120,7 +119,6 @@ func TestResolveJavaFormatJarPrefersProjectRoot(t *testing.T) {
 }
 
 func TestJavaFmtAdapterIsUnavailableWithoutJar(t *testing.T) {
-	t.Setenv("JAVA_FMT_JAR", "")
 	adapter := &JavaFmtAdapter{}
 	if adapter.Available(".") {
 		t.Fatal("a repo with no jar must report the check as unavailable")
@@ -148,8 +146,8 @@ func TestJavaFmtAdapterSkipsABrokenFile(t *testing.T) {
 }
 
 // requireJavaFormatJar resolves the formatter jar or skips the test: the tool
-// is a jar, not a binary on PATH, so it is present only when a repo pins one
-// (or JAVA_FMT_JAR names one).
+// is a jar, not a binary on PATH, so it is present only when a repo pins one or
+// the config names one.
 func requireJavaFormatJar(t *testing.T) string {
 	t.Helper()
 	if resolveBinary(".", "java") == "" {
@@ -157,7 +155,7 @@ func requireJavaFormatJar(t *testing.T) string {
 	}
 	jar := ResolveJavaFormatJar(".")
 	if jar == "" {
-		t.Skip("google-java-format jar not available; set JAVA_FMT_JAR")
+		t.Skip("google-java-format jar not available; set verify.java_format_jar")
 	}
 	return jar
 }

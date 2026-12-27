@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"hex/internal/config"
 )
 
 // jdtls is a directory of OSGi bundles, so the command line is what carries the
@@ -171,7 +173,7 @@ func TestJdtlsWorkspaceDirHashesProjectPath(t *testing.T) {
 func TestJdtlsLaunchCreatesTheWorkspaceAndFindsTheJDK(t *testing.T) {
 	jdtls_home := fakeJdtlsInstall(t)
 	data := t.TempDir()
-	t.Setenv("HEX_JDTLS_HOME", jdtls_home)
+	setJDTLSConfig(t, map[string]config.LSPServer{"jdtls": {Home: jdtls_home}})
 	t.Setenv("HEX_DATA_DIR", data)
 	t.Setenv("SDKMAN_DIR", t.TempDir())
 	home := fakeJDK(t, "21.0.4-tem")
@@ -197,7 +199,7 @@ func TestJdtlsLaunchSkipsAnInstallWithoutAConfiguration(t *testing.T) {
 	jdtls_home := t.TempDir()
 	writeAt(t, filepath.Join(jdtls_home, "plugins",
 		"org.eclipse.equinox.launcher.jar"), "jar")
-	t.Setenv("HEX_JDTLS_HOME", jdtls_home)
+	setJDTLSConfig(t, map[string]config.LSPServer{"jdtls": {Home: jdtls_home}})
 	t.Setenv("HEX_DATA_DIR", t.TempDir())
 	t.Setenv("SDKMAN_DIR", t.TempDir())
 	t.Setenv("JAVA_HOME", fakeJDK(t, "21.0.4-tem"))
@@ -374,4 +376,15 @@ func writeAt(t *testing.T, path string, body string) {
 		t.Fatal(err)
 	}
 	writeFileOrFail(t, path, body)
+}
+
+// setJDTLSConfig points the verify settings at a jdtls install for one test.
+// The settings are read once per process, so a test writes them directly rather
+// than through a config file every other test would then share.
+func setJDTLSConfig(t *testing.T, servers map[string]config.LSPServer) {
+	t.Helper()
+	verify_settings_once.Do(func() {})
+	saved := verify_settings
+	verify_settings.servers = servers
+	t.Cleanup(func() { verify_settings = saved })
 }

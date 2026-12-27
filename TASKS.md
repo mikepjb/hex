@@ -7,13 +7,14 @@ as `[x]` in the commit that finishes them and are dropped from this list.
 
 _See VERIFICATION_PLAN.md in notes repo (ask user how to find it)_
 
-**Where to start in a new session:** the verification work landed in eight
-blocks, ending at `verify: drop jdtls protocol logging, record what landed`.
-`Available` takes the project directory and goes through one process-wide
-binary probe, and the language server is killed as a process group. Everything
-is committed; the tree is clean. The largest remaining item is the config
-surface (`hex.yaml`), which is what unblocks adding a check or a server without
-a code change.
+**Where to start in a new session:** the verification work landed in eleven
+blocks, ending at `verify: retire the jdtls and google-java-format env vars`.
+The config surface is in: `verify.adapters` and `verify.rules` toggle a check
+or a heuristic rule by name, `lsp:` overrides or adds a language server
+(`command`, `args`, `home`, `extensions`, `root_markers`, `env`, `init_options`,
+`timeout_ms`, `disabled`), and `verify.java_format_jar` replaces the jar env
+var. Everything is committed; the tree is clean. Next is the Tiger
+Style/NASA Power of Ten rule pass — see item 6.
 
 Landed: the `Adapter` contract and registry, `Gate` on `Diagnostic`
 (`lint`/`diff-gate`/`project`), the fail-open probe (`node_modules/.bin` →
@@ -43,15 +44,18 @@ end-to-end to a published diagnostic on a one-file project.
 
 Sandbox notes: Go builds need `export GOMODCACHE=/tmp/gomodcache-hex
 GOCACHE=/tmp/gocache-hex GOSUMDB=off GOPRIVATE='*'` — the default module cache
-is root-owned. `~/.local/share/hex` is **not writable in the sandbox**, so
-anything that writes under `config.DataDir` (jdtls workspaces) needs
-`HEX_DATA_DIR` pointed at a temp dir. Tool probes that could not be installed
-in the repo: `google-java-format-1.28.0-all-deps.jar` was fetched to
-`/tmp/gjf/gjf.jar` and passed via `JAVA_FMT_JAR`; jdtls was unpacked to
-`/tmp/jdtlsprobe` (from `download.eclipse.org/jdtls/snapshots/
-jdt-language-server-latest.tar.gz`) and passed via `HEX_JDTLS_HOME`. Neither is
-in the repo, and `/tmp` does not survive a reboot — re-fetch both by hand when
-re-running those integration paths (the tests skip when the tool is absent).
+is root-owned. `~/.local/share/hex` happens to be **not writable in the
+sandbox**, which is a sandbox limitation and not a design constraint: writing
+jdtls workspaces under `config.DataDir` is right, and on a real machine that
+directory is writable. `HEX_DATA_DIR` is the general data-dir override (it also
+moves sessions, the model cache and the daemon socket), so a sandbox run points
+it at a temp dir. `HEX_JDTLS_HOME` and `JAVA_FMT_JAR` are gone — both are
+config now (`lsp.jdtls.home`, `verify.java_format_jar`). Tool probes that could
+not be installed in the repo: `google-java-format-1.28.0-all-deps.jar` can be
+fetched to a temp path, and jdtls unpacked from
+`download.eclipse.org/jdtls/snapshots/jdt-language-server-latest.tar.gz`; neither
+is in the repo and `/tmp` does not survive a reboot (the tests skip when the
+tool is absent).
 
 - [ ] **End-of-pass test-suite tier:** run the project's own `test` script once
   per reviewable block (not per turn), advisory gate so a failing suite cannot
@@ -64,16 +68,20 @@ re-running those integration paths (the tests skip when the tool is absent).
   package "demo" does not match the expected package ""` when a file's directory
   does not match its package declaration; that is real but noisy on
   non-maven/gradle layouts. (The `-Dlog.protocol`/`-Dlog.level` flags are gone —
-  they wrote to a stderr this client discards.)
-- [ ] **Config surface:** `hex.yaml` gains `verify.adapters` / `verify.checks`
-  and `lsp:` (per-server `command`, `args`, `extensions`, `root_markers`,
-  `env`, `init_options`, `disabled`, `timeout`), so a repo can add a check or
-  server without a code change. Would also give `HEX_JDTLS_HOME`, `JAVA_FMT_JAR`
-  and the lombok path a first-class home instead of env vars.
-- [ ] **Retire overlapping heuristics per language:** `function-length-max` and
-  `hoist-loop-invariant-if` are brace-counting regexes that now double-report
-  against biome on TS/JS. Decide whether they go quiet once a language has an
-  adapter.
+  they wrote to a stderr this client discards.) The lombok jar is still found
+  only at `<data_dir>/jdtls/lombok.jar`; it wants a config key the way the
+  google-java-format jar now has one.
+- [ ] **Rule set growth from Tiger Style and the NASA Power of Ten:** the
+  heuristics stay (no adapter replaces them — biome's baseline has no
+  function-length or loop-invariant rule) and each is now switchable through
+  `verify.rules`. The next step is to read
+  `tigerbeetle/docs/TIGER_STYLE.md` and NASA's Power of Ten and extract rules
+  that fit a line/regex check. Apply a rule generally where it can be, and per
+  language only where it cannot: the point is checks that work on any brace
+  language, not a per-language rule set. Candidates both documents suggest —
+  bounded loops, no recursion where it can be static, `assert`-density,
+  function-argument counts, nesting depth, magic numbers, line endings — need
+  triage for what a regex can actually see without false positives.
 - [ ] **Extensible project-specific verification harness:** allow individual
   repos (e.g. a release-invariant-heavy service) to plug domain-specific release/invariant
   checks into Hex's verification loop. A project check is an `Adapter` with

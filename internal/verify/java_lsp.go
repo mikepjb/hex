@@ -76,8 +76,13 @@ func jdtlsArgs(launcher string, config_dir string, work_dir string) []string {
 
 // resolveJDTLSHome finds a jdtls install. An install is a directory, so a
 // binary on PATH is not enough: the launcher jar inside it has to be there.
+//
+// A config entry naming one wins, then the places an install usually sits. The
+// config path is the same lsp.jdtls.command a project would use to repoint the
+// launcher, so there is one way to say where jdtls lives rather than a config
+// key and an environment variable that disagree.
 func resolveJDTLSHome() string {
-	candidates := []string{strings.TrimSpace(os.Getenv("HEX_JDTLS_HOME"))}
+	candidates := []string{configuredJDTLSHome()}
 	if home, err := os.UserHomeDir(); err == nil {
 		candidates = append(candidates, filepath.Join(home, ".local", "share", "jdtls"))
 	}

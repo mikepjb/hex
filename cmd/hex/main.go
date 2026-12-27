@@ -92,7 +92,9 @@ Slash Commands:
   /models  /settings  /tasks  /verify  /help  /skill <name>  /copy  /new  /sessions  /load <id>
 
 Config & Data:
-  ~/.config/hex/config.yaml   Profiles, providers, models, accent color
+  ~/.config/hex/config.yaml   Profiles, providers, models, accent color,
+                              verify: (checks and heuristic rules) and lsp:
+                              (language servers)
   ~/.config/hex/auth.json     OAuth tokens & API keys (0600, sandbox-protected)
   ~/.config/hex/models.yaml   Cached provider model catalogs
 `)

@@ -9,6 +9,14 @@ const (
 	// RuleDiffAdditionsMax is the added-line budget rule. The engine treats it
 	// specially: alone it means "hand off", not "keep trying".
 	RuleDiffAdditionsMax string = "diff-additions-max"
+	// The heuristic rules. Each is a regex over lines rather than a parser, so
+	// each is a heuristic a project may disagree with; naming them here is what
+	// lets hex.yaml switch one off by name.
+	RuleLineLengthMax          string = "line-length-max"
+	RuleBlankLineHygiene       string = "blank-line-hygiene"
+	RuleEqualLengthPairedNames string = "equal-length-paired-names"
+	RuleFunctionLengthMax      string = "function-length-max"
+	RuleHoistLoopInvariantIf   string = "hoist-loop-invariant-if"
 
 	// GateLint is a style or correctness finding the model should fix.
 	GateLint Gate = "lint"
@@ -86,6 +94,11 @@ type Options struct {
 	// every existing call site (CLI, tools, engine) gets the default set by
 	// only filling in DefaultOptions.
 	Adapters []Adapter
+	// DisabledRules names heuristic rules a project switched off. The budget
+	// rule is not among them: it is the workflow boundary, not a style
+	// preference, and a project that cannot fit its blocks in a reviewable size
+	// is not a project that may opt out.
+	DisabledRules map[string]bool
 }
 
 func DefaultOptions(work_dir string) Options {
@@ -96,6 +109,7 @@ func DefaultOptions(work_dir string) Options {
 		FunctionLengthMax: func_length_default,
 		TimeoutMsMax:      timeout_ms_default,
 		Adapters:          defaultAdapters(),
+		DisabledRules:     configuredVerify().rules,
 	}
 }
 

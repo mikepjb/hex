@@ -91,7 +91,24 @@ func CheckFile(
 		diagnostics = append(diagnostics, checkFunctionLengths(path, lines, ranges, options)...)
 		diagnostics = append(diagnostics, checkLoopInvariantIfs(path, lines, ranges)...)
 	}
-	return diagnostics
+	return dropDisabledRules(diagnostics, options)
+}
+
+// dropDisabledRules removes the findings of any rule the project switched off.
+// It filters at the end rather than gating each check, so one place decides and
+// a rule added later is switched off by the same name it reports under.
+func dropDisabledRules(diagnostics []Diagnostic, options Options) []Diagnostic {
+	if len(options.DisabledRules) == 0 {
+		return diagnostics
+	}
+	kept := diagnostics[:0]
+	for _, diagnostic := range diagnostics {
+		if options.DisabledRules[diagnostic.Rule] {
+			continue
+		}
+		kept = append(kept, diagnostic)
+	}
+	return kept
 }
 
 func checkLineRules(

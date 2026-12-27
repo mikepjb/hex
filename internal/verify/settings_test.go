@@ -227,3 +227,65 @@ func TestConfiguredLSPServersCarriesTheNewFields(t *testing.T) {
 		t.Fatalf("an added server must get its configured fields, got %+v", pyright)
 	}
 }
+
+// A project whose language or style a heuristic reads badly can switch that one
+// rule off by name. The budget rule is the workflow boundary: a project cannot
+// opt out of it, and the config validator rejects the attempt.
+func TestDisabledRulesSwitchesOffOnlyWhatIsNamed(t *testing.T) {
+	options := DefaultOptions(".")
+	options.DisabledRules = disabledRules(map[string]bool{
+		RuleFunctionLengthMax:    false,
+		RuleHoistLoopInvariantIf: false,
+		RuleLineLengthMax:        true,
+		// The budget rule is the workflow boundary, so a name that is not a
+		// switchable rule is ignored however it is written.
+		RuleDiffAdditionsMax: false,
+		"no-such-rule":       false,
+	})
+	for name, want := range map[string]bool{
+		RuleFunctionLengthMax:    true,
+		RuleHoistLoopInvariantIf: true,
+		RuleLineLengthMax:        false,
+		RuleDiffAdditionsMax:     false,
+	} {
+		if options.DisabledRules[name] != want {
+			t.Fatalf("expected %q disabled=%v, got %v",
+				name, want, options.DisabledRules)
+		}
+	}
+	if options.DisabledRules["no-such-rule"] {
+		t.Fatal("an unknown rule name must not be recorded as a rule")
+	}
+	if disabledRules(map[string]bool{RuleLineLengthMax: true}) != nil {
+		t.Fatal("naming a rule true must leave the disabled set empty")
+	}
+}
+
+// A rule that is switched off produces no diagnostics, and the rules beside it
+// are unaffected: the filter is per rule, not per file.
+func TestCheckFileDropsADisabledRule(t *testing.T) {
+	body := "package demo\n\nfunc Long() int {\n" +
+		strings.Repeat("\tx := 1\n", 80) +
+		"\treturn x\n}\n"
+	ranges := []LineRange{{Start: 1, End: 90}}
+	found := CheckFile("demo.go", body, ranges, DefaultOptions("."))
+	if !hasRule(found, RuleFunctionLengthMax) {
+		t.Fatalf("expected the rule to fire when it is on: %+v", found)
+	}
+	options := DefaultOptions(".")
+	options.DisabledRules = map[string]bool{RuleFunctionLengthMax: true}
+	quiet := CheckFile("demo.go", body, ranges, options)
+	if hasRule(quiet, RuleFunctionLengthMax) {
+		t.Fatalf("a switched-off rule must not fire: %+v", quiet)
+	}
+}
+
+// hasRule reports whether a set of diagnostics includes one from a named rule.
+func hasRule(diagnostics []Diagnostic, rule string) bool {
+	for _, diagnostic := range diagnostics {
+		if diagnostic.Rule == rule {
+			return true
+		}
+	}
+	return false
+}

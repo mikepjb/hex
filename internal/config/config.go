@@ -28,6 +28,10 @@ const (
 	// that needs minutes to publish is one that should be disabled instead: the
 	// wait is in the turn's path, not in a background job.
 	lsp_timeout_ms_max uint32 = 120_000
+	// rule_diff_additions_max is verify's added-line budget rule name. It is
+	// repeated here rather than imported so config stays free of verify: config
+	// is loaded by everything, and verify reads config.
+	rule_diff_additions_max string = "diff-additions-max"
 )
 
 type Provider struct {
@@ -129,6 +133,15 @@ type Verify struct {
 	// it for this project, true brings back one the default set leaves off.
 	// The names are the ones the report uses in Report.Skipped.
 	Adapters map[string]bool `yaml:"adapters,omitempty"`
+	// JavaFormatJar is the google-java-format jar to run, for a machine where
+	// it is not at one of the paths a project would pin.
+	JavaFormatJar string `yaml:"java_format_jar,omitempty"`
+	// Rules switches a heuristic rule off by name: "function-length-max",
+	// "hoist-loop-invariant-if", "line-length-max". A rule is a regex over
+	// lines, so a project whose language or style it reads badly can turn it
+	// off without a rebuild. A check named true is the default and does
+	// nothing, so a config can list its opinions either way round.
+	Rules map[string]bool `yaml:"rules,omitempty"`
 }
 
 // LSPServer overrides one language server, or adds one Hex does not ship. A
@@ -139,6 +152,10 @@ type LSPServer struct {
 	// table's servers are: a project-local install wins over a global one.
 	Command string   `yaml:"command,omitempty"`
 	Args    []string `yaml:"args,omitempty"`
+	// Home is the install directory of a server that is a directory of
+	// bundles rather than a binary — jdtls is one — for a machine where it
+	// sits somewhere the built-in candidates do not look.
+	Home string `yaml:"home,omitempty"`
 	// Extensions are the files the server is opened for, e.g. [".py"].
 	Extensions []string `yaml:"extensions,omitempty"`
 	// RootMarkers name the files or directories that mark a project root,
@@ -348,6 +365,18 @@ func (cfg Config) validateVerify() error {
 	for name := range cfg.Verify.Adapters {
 		if strings.TrimSpace(name) == "" {
 			return errors.New("config: verify.adapters names an empty check")
+		}
+	}
+	for name := range cfg.Verify.Rules {
+		if strings.TrimSpace(name) == "" {
+			return errors.New("config: verify.rules names an empty rule")
+		}
+		if name == rule_diff_additions_max {
+			// The budget is the workflow boundary, not a style preference: a
+			// project that cannot fit its blocks in a reviewable size is not a
+			// project that may switch the rule that says so off.
+			return errors.New(
+				"config: verify.rules cannot switch off " + rule_diff_additions_max)
 		}
 	}
 	return nil
