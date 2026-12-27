@@ -5,13 +5,8 @@ as `[x]` in the commit that finishes them and are dropped from this list.
 
 ## 1. Self-Verification & LLM Debugging
 
-- [x] **TUI <-> server bridge:** expose a control socket from `hex` (or attach
-  TUI to `hex serve`) so an LLM can inspect live TUI frames.
-- [x] **Rolling frame history (`GET /frames`):** return the last N frames with
-  structured rects, plain-text lines, and per-row visible widths to catch UI
-  jank without vision.
-- [ ] **TUI input & resize commands:** `send_key`, `type_text`, and `resize`
-  over `/command` to reproduce rendering bugs deterministically.
+Nothing open: the control socket, `GET /frames`, and `send_key` / `type_text` /
+`resize` over `/command` have all landed.
 
 ## 2. Verification Adapters & Extensibility
 
@@ -34,7 +29,23 @@ as `[x]` in the commit that finishes them and are dropped from this list.
 - [ ] **Configurable rulesets / modes** (e.g. toggling bounded 300-line
   enforcement vs. unrestricted mode).
 
-## 4. Misc/Extras
+## 4. Limits & Budgets
+
+- [ ] **Raise the tool-round and context ceilings, possibly to 256k:** both are
+  currently hard-capped in two places — `internal/config/config.go`
+  (`tool_rounds_max = 256`, `context_tokens_default = context_tokens_max =
+  128_000`) and `internal/engine/types.go` (`context_tokens_max = 128_000`,
+  `tool_rounds_default = 128`) — so the config ceiling and the engine guard have
+  to move together. Investigate what the real ceilings should be for the models
+  in use (a 256k context window, and whether `tool_rounds_max` should exceed
+  256 rounds), how many rounds and tokens a long turn actually needs when
+  subagents share the same `Limits`, and what the rest of the stack does once
+  the ceiling is higher: compaction fires at `context_max` with the checkpoint
+  itself capped at `context_max/8` (max 1024 tokens), and the status bar and
+  session `ContextWindow` both report `context_max`. Decide whether these stay
+  hard ceilings or become per-profile / per-model values.
+
+## 5. Misc/Extras
 
 - [ ] **Set reasoning effort explicitly:** choose a default per supported model,
   allow overrides, and send the selected effort in provider requests. Verify
@@ -47,45 +58,35 @@ as `[x]` in the commit that finishes them and are dropped from this list.
 - [ ] **Explicit prompt cache markers:** confirm Hyper support before considering
   markers. The existing setup reported a 97.38% prompt-token hit rate in sessions
   that reported cache metrics.
-
-- Diff/code display could be improved, no syntax highlighting at the moment and
-  the background green/reds aren't the best colors (red actually looks
-  reddy/blue/brown kinda thing. We DO have syntax highlighting if the LLM
-  responds with a code block though so I can see the chroma dep we have is at
-  least being used somewhere.
-- Consider making `AGENTS.md` loading configurable. Hex already loads it from
-  the configuration and working directories.
-- Recheck in a real terminal that the seam above the animation row has no stale
-  background colors after the terminal column-width fix.
-- really long sessions lag when scrolling.
-- generally (and the first part of this todo is to work with the user) I want to
-  make the UI much better to use really improve the UX when using hex, some use
-  cases come to mind:
-  - switching between providers when we run out of credits (and tracking credit
-    usage across providers I am auth'd with)
+- [ ] **Diff/code display could be improved:** no syntax highlighting at the
+  moment and the background green/reds aren't the best colors (red actually
+  looks reddy/blue/brown kinda thing). Syntax highlighting does exist when the
+  LLM responds with a code block, so the chroma dep is being used somewhere.
+- [ ] **Consider making `AGENTS.md` loading configurable.** Hex already loads it
+  from the configuration and working directories.
+- [ ] **Recheck the animation-row seam in a real terminal:** confirm it has no
+  stale background colors after the terminal column-width fix.
+- [ ] **Really long sessions lag when scrolling.**
+- [ ] **Improve the UX generally** (and the first part of this is to work with
+  the user):
+  - switching between providers when we run out of credits, and tracking credit
+    usage across the providers I'm auth'd with
   - moving between sessions
-  - generally opening a modal and being able to change "stuff" (I don't feel
-    like I can yet do much in hex besides the core workflow)
-- Evaluate whether a 100k configured context limit is enough in practice now
-  that Hex compacts older turns into a checkpoint.
-- todos should be on the right hand side, also generally we have too much in the
-  status bar now so need to re-think it's presentation (cost and cache hit/miss
-  are gone as of dfbbd36, needs another pass)
-- [x] Occassionally getting 401 invalid token: token has invalid claims: token
-  is expired. Fixed in 8826155: the client held the bearer it was built with,
-  so an expiry mid-session failed every later round. Clients now read the
-  bearer per request and refresh once on a 401.
-- suspect our verification step or something is eating a ton of context, have a
-  look at previous sessions to figure out what is and address it.
-- also general review of the last few sessions and see what LLMs get confused on
-  in this harness.
-- consider adding some kind of worktree setup so you can run multiple sessions
-  on the same project without them intefering with each other.
-- add a tool call or /skill to raise a draft PR with specific requirements about
-  what is said/raised
-- [x] recover from the occasional 401 expired-token errors: provider clients
-  resolve their bearer per request and a 401 forces an OAuth refresh (through
-  `auth.Store.RefreshBearer`) and one replay, so an access token that expires
-  mid-session no longer strands the turn (8826155). Still open: a 401 on a
-  streaming response body, and a distinct "refresh failed, sign in again"
-  message when the refresh itself fails.
+  - opening a modal and being able to change "stuff" (I don't feel like I can
+    yet do much in hex besides the core workflow)
+- [ ] **Evaluate whether a 100k configured context limit is enough in practice**
+  now that Hex compacts older turns into a checkpoint.
+- [ ] **Rethink the status bar:** todos should be on the right-hand side, and
+  there's too much in the status bar now (needs another pass).
+- [ ] **Find what is eating context:** suspect the verification step or something
+  nearby; look at previous sessions to figure out what and address it.
+- [ ] **Review the last few sessions** and see what LLMs get confused on in this
+  harness.
+- [ ] **Consider a worktree setup** so multiple sessions can run on the same
+  project without interfering with each other.
+- [ ] **Add a tool call or `/skill` to raise a draft PR** with specific
+  requirements about what is said/raised.
+- [ ] **401 handling still open after 8826155:** refresh-and-replay now covers a
+  401 on the request, but a 401 on a streaming response body is not handled, and
+  a failed refresh should surface a distinct "refresh failed, sign in again"
+  message.
