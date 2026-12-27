@@ -42,3 +42,5 @@ _See VERIFICATION_PLAN.md in notes repo (ask user how to find it)_
   - moving between sessions
   - opening a modal and being able to change "stuff" (I don't feel like I can
     yet do much in hex besides the core workflow)
+- change how handoff looks, make it look a little nicer it's currently all green
+  on gray background with no clear separation of the 'handoff' header
