@@ -94,17 +94,15 @@ single directory (like a notes repo) and have a daemon to facilitate waiting to
 execute (i.e every 30 mins, scan for new contributions/issues raised on a
 project).
 
-## Self-verification
+## Follow up tasks
 
-Hex can operate in a server mode, which allows another harness (or hex itself)
-to interact with it getting a JSON response of the state of program during
-execution i.e what flags are set, whether a modal is being shown, the
-conversation history of a chat etc.
+_No rush here, these can be done at a later date and are more quality of
+life/longer term improvements._
 
-Hopefully the responses can be given frame by frame kinda thing so we can see if
-say a block keeps changing size, the LLM will see width as numbers and realise
-it's not stable is my hope and be able to resolve the jank without actually
-visually seeing it.
+- Benchmark cache usage for a simple task vs other harnesses.
+- Review previous sessions and look for common themes where a particular model
+  gets confused during it's workflow (at the time you want to focus on support
+  for particular models like Qwen 4).
 
 ## License
 
