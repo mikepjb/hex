@@ -1049,3 +1049,20 @@ func TestRunningToolRowShowsLiveOutputBox(t *testing.T) {
 		t.Fatalf("expected the finished row to drop the live box, got %q", finished)
 	}
 }
+
+// TestActiveToolPreviewSurvivesWideAndLongLines: real command output is wider
+// than the chat column and full of wide glyphs, so the live box must clip every
+// row to the budget it was given instead of letting a row overshoot.
+func TestActiveToolPreviewSurvivesWideAndLongLines(t *testing.T) {
+	app := NewApp(engine.New(engine.Options{}), "#78a9ff")
+	app.SetSize(80, 28)
+	tool := engine.ToolActivity{
+		ID: "t1", Name: "bash", Summary: "bash make test", Status: engine.ToolRunning,
+		Preview: strings.Repeat("🦀", 200) + "\n" + strings.Repeat("x", 500) + "\n",
+	}
+	for _, row := range app.renderActiveTool(tool, 76) {
+		if got := visibleWidth(row); got > 76 {
+			t.Fatalf("live box row ran to %d columns: %q", got, StripANSI(row))
+		}
+	}
+}

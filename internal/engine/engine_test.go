@@ -609,6 +609,10 @@ func TestEngineLiveToolOutputFeedsRunningRow(t *testing.T) {
 	if got := eng.Snapshot().ActiveTools[0].Preview; got != "go build ./...\n" {
 		t.Fatalf("expected the streamed tail on the row, got %q", got)
 	}
+	eng.SetActiveToolOutput("t1", "\x1b[31mfail\x1b[0m\n")
+	if got := eng.Snapshot().ActiveTools[0].Preview; got != "fail\n" {
+		t.Fatalf("expected the tail sanitized on the way in, got %q", got)
+	}
 
 	eng.mu.Lock()
 	eng.active_tools = removeToolActivity(eng.active_tools, "t1")

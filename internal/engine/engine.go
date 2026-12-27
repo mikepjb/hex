@@ -676,7 +676,10 @@ func (eng *Engine) handleStreamEvent(event provider.Event) {
 // SetActiveToolOutput records the streaming tail of a running tool so the
 // transcript can show what it is printing. It is a no-op for a call that is no
 // longer active: a tool killed by a cancel can still flush one last chunk.
+// The tail is sanitized once here, at the boundary where raw tool bytes enter
+// the frame, so no renderer has to re-derive what is safe to draw.
 func (eng *Engine) SetActiveToolOutput(call_id string, output string) {
+	output = sanitizeToolPreview(output)
 	eng.mu.Lock()
 	defer eng.mu.Unlock()
 	for idx := range eng.active_tools {

@@ -44,6 +44,82 @@ func boundToolOutput(store *SessionStore, session_id string, output string) stri
 	return strings.ToValidUTF8(output[:head], "?") + marker + strings.ToValidUTF8(output[tail:], "?")
 }
 
+// sanitizeToolPreview makes streamed tool output safe to place in a frame. A
+// command writes whatever bytes it likes, so the tail can carry escape
+// sequences and control bytes that would move the terminal's cursor or repaint
+// cells the renderer already counted. Escape sequences are dropped, a lone
+// carriage return becomes a line break (a progress bar rewrites one line, and
+// keeping the CR would make the row lie about its own width), and the remaining
+// control bytes are removed.
+func sanitizeToolPreview(text string) string {
+	var builder strings.Builder
+	builder.Grow(len(text))
+	for index := 0; index < len(text); {
+		char := text[index]
+		switch {
+		case char == '\x1b':
+			index = skipEscapeSequence(text, index)
+		case char == '\r':
+			if index+1 < len(text) && text[index+1] == '\n' {
+				index++
+				continue
+			}
+			builder.WriteByte('\n')
+			index++
+		case char == '\n' || char == '\t':
+			builder.WriteByte(char)
+			index++
+		case char < 0x20 || char == 0x7F:
+			index++
+		default:
+			r, size := utf8.DecodeRuneInString(text[index:])
+			if r >= 0x80 && r <= 0x9F {
+				index += size
+				continue
+			}
+			builder.WriteRune(r)
+			index += size
+		}
+	}
+	return builder.String()
+}
+
+// skipEscapeSequence returns the index just past the escape sequence starting
+// at text[index]. A CSI runs to its final byte, an OSC to BEL or ST, and any
+// other introducer consumes exactly the byte after the ESC, so no sequence can
+// swallow the text behind it.
+func skipEscapeSequence(text string, index int) int {
+	index++
+	if index >= len(text) {
+		return index
+	}
+	switch text[index] {
+	case '[':
+		index++
+		for index < len(text) && text[index] >= 0x20 && text[index] <= 0x3F {
+			index++
+		}
+		if index < len(text) {
+			index++
+		}
+		return index
+	case ']':
+		index++
+		for index < len(text) {
+			if text[index] == '\a' {
+				return index + 1
+			}
+			if text[index] == '\x1b' && index+1 < len(text) && text[index+1] == '\\' {
+				return index + 2
+			}
+			index++
+		}
+		return index
+	default:
+		return index + 1
+	}
+}
+
 func (store *SessionStore) spillToolOutput(session_id string, output string) (string, error) {
 	if err := validateSessionID(session_id); err != nil {
 		return "", err
