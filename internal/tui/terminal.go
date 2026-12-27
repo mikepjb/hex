@@ -68,17 +68,16 @@ func RunTerminal(ctx context.Context, app *App) error {
 			drawScreen(app, differ, true)
 		case <-updates:
 			dirty = true
+			if syncSyntheticInput(app, differ, &dirty) {
+				return nil
+			}
 		case <-app.redraw_ch:
 			dirty = true
 		case <-ticker.C:
-			if app.engine.Snapshot().Streaming {
-				app.Tick()
-				dirty = true
+			if syncSyntheticInput(app, differ, &dirty) {
+				return nil
 			}
-			if dirty {
-				dirty = false
-				drawScreen(app, differ, false)
-			}
+			tickDraw(app, differ, &dirty)
 		case key, ok := <-keys:
 			if !ok {
 				return nil
@@ -90,6 +89,36 @@ func RunTerminal(ctx context.Context, app *App) error {
 			dirty = false
 			drawScreen(app, differ, force_full)
 		}
+	}
+}
+
+// syncSyntheticInput applies input queued over the control socket, marks the
+// frame dirty so the tick redraws it, invalidates the differ when the geometry
+// changed, and reports whether the TUI should quit (a synthetic Ctrl+Q ends the
+// loop exactly like the real key does). It runs on both the update and the tick
+// paths: the update channel is bounded and drops during a streaming flood, which
+// would otherwise strand a queued key.
+func syncSyntheticInput(app *App, differ *screenDiffer, dirty *bool) bool {
+	applied, quit, full_redraw := app.ApplyInput()
+	if applied {
+		*dirty = true
+		if full_redraw {
+			differ.reset()
+		}
+	}
+	return quit
+}
+
+// tickDraw advances the animation while a turn streams and repaints when
+// anything marked the frame dirty since the last draw.
+func tickDraw(app *App, differ *screenDiffer, dirty *bool) {
+	if app.engine.Snapshot().Streaming {
+		app.Tick()
+		*dirty = true
+	}
+	if *dirty {
+		*dirty = false
+		drawScreen(app, differ, false)
 	}
 }
 
@@ -112,6 +141,16 @@ type screenDiffer struct {
 	prev_cursor_row int
 	prev_cursor_col int
 	prev_cursor_vis bool
+	// force_full is set once after a remote resize: the row count can stay
+	// identical while the geometry changed, so the length check below would
+	// otherwise patch rows over stale backgrounds.
+	force_full bool
+}
+
+// reset drops the cached frame so the next BuildPatch repaints from scratch.
+func (differ *screenDiffer) reset() {
+	differ.prev_rows = nil
+	differ.force_full = true
 }
 
 func (differ *screenDiffer) BuildPatch(
@@ -121,7 +160,8 @@ func (differ *screenDiffer) BuildPatch(
 	cursor_vis bool,
 	force_full bool,
 ) string {
-	full := force_full || len(differ.prev_rows) != len(rows)
+	full := force_full || differ.force_full || len(differ.prev_rows) != len(rows)
+	differ.force_full = false
 	var b strings.Builder
 	any_row_changed := false
 	if full {

@@ -57,6 +57,7 @@ type Engine struct {
 	events          eventRing
 	next_event_seq  uint64
 	frames          frameRing
+	input_queue     []InputEvent
 }
 
 func New(options Options) *Engine {
@@ -306,6 +307,8 @@ func (eng *Engine) DispatchCommand(ctx context.Context, cmd Command) (CommandRes
 		return eng.cmdLoadSession(cmd.SessionID)
 	case "list_sessions":
 		return eng.cmdListSessions()
+	case "send_key", "type_text", "resize":
+		return eng.cmdInput(cmd)
 	default:
 		return eng.resultWithState(fmt.Errorf("unknown command action %q", cmd.Action))
 	}

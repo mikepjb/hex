@@ -165,13 +165,36 @@ on the job. You can also ask Hex directly inside chat to create, list, or
 delete scheduled jobs.
 
 Daemon JSON API (Unix socket `<data_dir>/hex.sock` or `--listen` loopback):
-`GET /health`, `GET /state`, `GET /events`, `POST /command`, `GET/POST /schedules`,
-`DELETE /schedules/{id}`, `POST /schedules/{id}/run`.
+`GET /health`, `GET /state`, `GET /events`, `GET /frames`, `POST /command`,
+`GET/POST /schedules`, `DELETE /schedules/{id}`, `POST /schedules/{id}/run`.
 
 `GET /state` includes the latest `verify.Report` as `last_verify`. `GET /events`
 returns the newest engine events (tool, verify, turn, model, error) oldest-first
 as `{sequence, time, kind, detail}` alongside `last_verify`; the window holds
 the last 256 non-streaming events.
+
+`GET /frames` returns the TUI's retained rendered frames oldest-first, as
+`{sequence, time, width, height, rects, rows, row_visible_widths, cursor_row,
+cursor_col, cursor_visible, streaming, active_modal}`. `rows` is plain text with
+ANSI stripped and `row_visible_widths` is the terminal columns each row actually
+occupies, so width jank, clipped rows, and unstable rects are visible as numbers
+instead of pixels. The window holds the last 24 frames. Frames are only retained
+when a TUI runs with the control socket enabled, so a headless daemon answers
+with an empty list.
+
+### TUI control socket
+
+The interactive TUI can publish the same JSON API, including `GET /frames`, so
+another harness (or hex itself) can inspect a live session without a terminal:
+
+```sh
+hex --control-socket            # serves <data_dir>/hex-tui.sock (0600)
+```
+
+It is off by default: nothing is bound, and no frames are retained, unless the
+flag is passed. The control socket lives at `<data_dir>/hex-tui.sock` rather
+than the daemon's `hex.sock`, so a running daemon and a running TUI can both be
+inspected at once, and the socket is removed when the TUI exits.
 
 The HTTP listener is opt-in: by default the daemon serves only the Unix socket
 (`0600`, inside a `0700` data dir). To expose the JSON API over TCP, set a

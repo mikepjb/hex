@@ -143,6 +143,11 @@ const frame_ring_cap_default uint32 = 24
 // single frame record, so a pathological render cannot grow the ring unbounded.
 const frame_rows_max uint32 = 256
 
+// input_queue_max caps queued synthetic inputs. A caller that floods the socket
+// gets a rejected command instead of an unbounded backlog the TUI would replay
+// long after the harness stopped driving it.
+const input_queue_max uint32 = 256
+
 // FrameRecord is one rendered screen captured for debugging over the JSON API.
 // Rows are plain text (ANSI stripped) and RowVisibleWidths holds the terminal
 // columns each row actually occupies, so an LLM can catch width jank, clipped
@@ -185,6 +190,32 @@ type Command struct {
 	Model     string       `json:"model,omitempty"`
 	TodoID    string       `json:"todo_id,omitempty"`
 	Layout    *LayoutFrame `json:"layout,omitempty"`
+	// Key, Text, Width and Height drive a live TUI from the outside: send_key
+	// replays one named key, type_text types a literal string, and resize
+	// changes the geometry the next frame is laid out for.
+	Key    string `json:"key,omitempty"`
+	Text   string `json:"text,omitempty"`
+	Width  uint32 `json:"width,omitempty"`
+	Height uint32 `json:"height,omitempty"`
+}
+
+// InputKind names one synthetic TUI input event queued over the JSON API.
+type InputKind string
+
+const (
+	InputKey    InputKind = "key"
+	InputResize InputKind = "resize"
+)
+
+// InputEvent is one piece of TUI input submitted through POST /command. The
+// engine only queues it; the TUI render loop drains the queue on its own
+// goroutine, so a remote caller never touches app state directly.
+type InputEvent struct {
+	Kind   InputKind `json:"kind"`
+	Key    string    `json:"key,omitempty"`
+	Text   string    `json:"text,omitempty"`
+	Width  uint32    `json:"width,omitempty"`
+	Height uint32    `json:"height,omitempty"`
 }
 
 type CommandResult struct {
