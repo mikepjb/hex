@@ -15,6 +15,17 @@ type lspServer struct {
 	Command    string
 	Args       []string
 	Extensions []string
+	// Launch, when set, builds the command line per project instead of using
+	// Command and Args as given. A server that needs a launcher — a directory
+	// of bundles that must be started by a JDK the project chose — supplies
+	// one; a server that is just a binary leaves this nil.
+	Launch func(work_dir string) (lspLaunch, bool)
+}
+
+// lspLaunch is the command line a launcher resolved for one project.
+type lspLaunch struct {
+	Command string
+	Args    []string
 }
 
 // defaultLSPServers is the server table. Every entry is opt-in by toolchain:
@@ -26,6 +37,11 @@ func defaultLSPServers() []lspServer {
 			Command:    "typescript-language-server",
 			Args:       []string{"--stdio"},
 			Extensions: []string{".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx"},
+		},
+		{
+			Name:       "jdtls",
+			Launch:     jdtlsLaunch,
+			Extensions: []string{".java"},
 		},
 	}
 }
@@ -198,6 +214,18 @@ func (manager *lspManager) probe(work_dir string, command string) string {
 	return found
 }
 
+// commandLine is the server's command and arguments for this session's
+// project: the launcher's when the server has one, otherwise the probed
+// binary with its fixed arguments. ok is false when the server cannot run.
+func (session *lspSession) commandLine(manager *lspManager) (string, []string, bool) {
+	if session.server.Launch != nil {
+		launch, ok := session.server.Launch(session.work_dir)
+		return launch.Command, launch.Args, ok
+	}
+	binary := manager.probe(session.work_dir, session.server.Command)
+	return binary, session.server.Args, binary != ""
+}
+
 func (session *lspSession) ensure(ctx context.Context, manager *lspManager) error {
 	session.starting.Lock()
 	defer session.starting.Unlock()
@@ -207,12 +235,12 @@ func (session *lspSession) ensure(ctx context.Context, manager *lspManager) erro
 	if !session.failed_at.IsZero() && time.Since(session.failed_at) < session.failure_ttl {
 		return errLSPUnavailable
 	}
-	binary := manager.probe(session.work_dir, session.server.Command)
-	if binary == "" {
+	binary, args, ok := session.commandLine(manager)
+	if !ok {
 		session.noteFailure()
 		return errLSPUnavailable
 	}
-	client, err := startLSPClient(ctx, session.work_dir, binary, session.server.Args)
+	client, err := startLSPClient(ctx, session.work_dir, binary, args)
 	if err != nil {
 		session.noteFailure()
 		return err
@@ -251,9 +279,17 @@ func (adapter *lspAdapter) Gate() Gate {
 	return GateLint
 }
 
+// Available reports whether the server could be started. A launcher answers
+// that itself: for jdtls, what has to be installed is a directory of bundles
+// plus a JDK new enough to run them, not a binary. Like the other checks this
+// probes the process's directory rather than the project's, because Available
+// is asked before a project is in hand; Run resolves the real one.
 func (adapter *lspAdapter) Available() bool {
-	return resolveBinary(".", adapter.server.Command) != "" ||
-		lookPathLocal(adapter.server.Command)
+	if adapter.server.Launch != nil {
+		_, ok := adapter.server.Launch(".")
+		return ok
+	}
+	return resolveBinary(".", adapter.server.Command) != ""
 }
 
 // Run opens the changed files, plus the files that import them, and returns
@@ -308,10 +344,6 @@ func pathToURI(full_path string) string {
 		return slashed
 	}
 	return "file://" + slashed
-}
-
-func lookPathLocal(command string) bool {
-	return resolveBinary(".", command) != ""
 }
 
 // ReportsCrossFile lets findings through for files the change did not edit:
