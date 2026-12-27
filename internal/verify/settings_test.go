@@ -1,8 +1,11 @@
 package verify
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"hex/internal/config"
 )
@@ -118,4 +121,109 @@ func lspServerByName(servers []lspServer, name string) *lspServer {
 		}
 	}
 	return nil
+}
+
+// A monorepo package is inside the workspace its markers name. A server started
+// at the package rather than at the root indexes only that package, and a
+// change in one package is then invisible to a file in another.
+func TestServerRootWalksUpToTheMarker(t *testing.T) {
+	root := t.TempDir()
+	writeAt(t, filepath.Join(root, "tsconfig.json"), "{}")
+	nested := filepath.Join(root, "packages", "app", "src")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := serverRoot(nested, []string{"tsconfig.json", "package.json"}); got != root {
+		t.Fatalf("expected the workspace root %q, got %q", root, got)
+	}
+	// A nearer marker wins: a nested package with its own tsconfig is its own
+	// workspace, which is what the server would have read it as anyway.
+	writeAt(t, filepath.Join(root, "packages", "app", "tsconfig.json"), "{}")
+	app := filepath.Join(root, "packages", "app")
+	if got := serverRoot(nested, []string{"tsconfig.json"}); got != app {
+		t.Fatalf("expected the nearest root %q, got %q", app, got)
+	}
+	// No marker anywhere, and no markers configured, both mean "stay put": a
+	// project without a tsconfig is still a project.
+	alone := t.TempDir()
+	if got := serverRoot(alone, []string{"tsconfig.json"}); got != alone {
+		t.Fatalf("no marker must leave the directory alone, got %q", got)
+	}
+	if got := serverRoot(alone, nil); got != alone {
+		t.Fatalf("no markers must leave the directory alone, got %q", got)
+	}
+}
+
+// The configured root is what the handshake reports, so the server indexes the
+// workspace rather than the package.
+func TestLSPInitializeReportsTheConfiguredRoot(t *testing.T) {
+	params := initializeParams(lspStart{root: "/repo", initOption: map[string]any{
+		"typescript": map[string]any{"inlayHints": true},
+	}})
+	if params["rootUri"] != "file:///repo" {
+		t.Fatalf("expected the workspace root as rootUri, got %v", params["rootUri"])
+	}
+	folders, ok := params["workspaceFolders"].([]map[string]any)
+	if !ok || len(folders) != 1 || folders[0]["name"] != "repo" {
+		t.Fatalf("expected one workspace folder named after the root, got %v",
+			params["workspaceFolders"])
+	}
+	if _, present := params["initializationOptions"]; !present {
+		t.Fatal("configured init_options must be sent")
+	}
+	// With none configured the key is absent, not an empty map: a server reads
+	// an empty object as a setting.
+	if bare := initializeParams(lspStart{root: "/repo"}); bare["initializationOptions"] != nil {
+		t.Fatalf("no init_options must not send the key, got %v",
+			bare["initializationOptions"])
+	}
+}
+
+// A server's extra environment is merged over Hex's own, and rendered in a
+// stable order so the child sees the same environment every run.
+func TestEnvPairsSortKeys(t *testing.T) {
+	pairs := envPairs(map[string]string{"ZED": "1", "ALPHA": "2"})
+	if strings.Join(pairs, " ") != "ALPHA=2 ZED=1" {
+		t.Fatalf("expected sorted KEY=VALUE pairs, got %v", pairs)
+	}
+}
+
+// The new lsp: fields fold into a built-in server the same way the old ones do,
+// and an added server gets them too.
+func TestConfiguredLSPServersCarriesTheNewFields(t *testing.T) {
+	servers := configuredLSPServers(map[string]config.LSPServer{
+		"typescript-language-server": {
+			RootMarkers: []string{"tsconfig.json"},
+			Env:         map[string]string{"NODE_OPTIONS": "--max-old-space-size=4096"},
+			InitOptions: map[string]any{"typescript": map[string]any{"tsserver": map[string]any{
+				"maxTsServerMemory": 4096,
+			}}},
+			TimeoutMs: 30_000,
+		},
+		"pyright": {
+			Command:     "pyright-langserver",
+			Args:        []string{"--stdio"},
+			Extensions:  []string{".py"},
+			RootMarkers: []string{"pyproject.toml"},
+			TimeoutMs:   20_000,
+		},
+	})
+	ts := lspServerByName(servers, "typescript-language-server")
+	if ts == nil {
+		t.Fatalf("expected the overridden server: %+v", servers)
+	}
+	if len(ts.RootMarkers) != 1 || ts.RootMarkers[0] != "tsconfig.json" {
+		t.Fatalf("expected the configured markers, got %v", ts.RootMarkers)
+	}
+	if ts.Env["NODE_OPTIONS"] == "" || ts.InitOptions["typescript"] == nil {
+		t.Fatalf("expected env and init options, got %+v", ts)
+	}
+	if ts.Timeout != 30*time.Second {
+		t.Fatalf("expected the configured timeout, got %v", ts.Timeout)
+	}
+	pyright := lspServerByName(servers, "pyright")
+	if pyright == nil || pyright.Timeout != 20*time.Second ||
+		len(pyright.RootMarkers) != 1 {
+		t.Fatalf("an added server must get its configured fields, got %+v", pyright)
+	}
 }

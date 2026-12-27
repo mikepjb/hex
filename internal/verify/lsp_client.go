@@ -80,16 +80,22 @@ type lspDiagnostic struct {
 	Message  string `json:"message"`
 }
 
-// startLSPClient launches a language server for work_dir and completes the
+// lspStart is everything needed to launch one language server. The root is the
+// directory the server is started in and which it is told is its workspace, so
+// it is not always the directory being checked.
+type lspStart struct {
+	root       string
+	command    string
+	args       []string
+	env        map[string]string
+	initOption map[string]any
+}
+
+// startLSPClient launches a language server for one project and completes the
 // handshake. Handlers are registered before initialize: a server that asks the
 // client something mid-handshake treats an unhandled request as fatal.
-func startLSPClient(
-	ctx context.Context,
-	work_dir string,
-	command string,
-	args []string,
-) (*lspClient, error) {
-	connection, err := startLSPConnection(ctx, work_dir, command, args)
+func startLSPClient(ctx context.Context, start lspStart) (*lspClient, error) {
+	connection, err := startLSPConnection(ctx, start)
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +115,7 @@ func startLSPClient(
 		})
 	connection.OnNotification("textDocument/publishDiagnostics",
 		func(params json.RawMessage) { wrapper.notePublication(params) })
-	if err := initializeLSP(ctx, connection, work_dir); err != nil {
+	if err := initializeLSP(ctx, connection, start); err != nil {
 		connection.Close()
 		return nil, err
 	}
@@ -126,9 +132,22 @@ func startLSPClient(
 func initializeLSP(
 	ctx context.Context,
 	connection *lspConnection,
-	work_dir string,
+	start lspStart,
 ) error {
-	root_uri := "file://" + filepath.ToSlash(work_dir)
+	var result struct {
+		Capabilities json.RawMessage `json:"capabilities"`
+	}
+	if err := connection.Call(ctx, "initialize", initializeParams(start), &result); err != nil {
+		return err
+	}
+	return connection.Notify(ctx, "initialized", map[string]any{})
+}
+
+// initializeParams is the handshake's request body. The root is the workspace
+// the server should index, which is the project root a marker named rather than
+// necessarily the directory a file was changed in.
+func initializeParams(start lspStart) map[string]any {
+	root_uri := "file://" + filepath.ToSlash(start.root)
 	params := map[string]any{
 		"processId": nil,
 		"clientInfo": map[string]any{
@@ -138,7 +157,7 @@ func initializeLSP(
 		"rootUri": root_uri,
 		"workspaceFolders": []map[string]any{{
 			"uri":  root_uri,
-			"name": filepath.Base(work_dir),
+			"name": filepath.Base(start.root),
 		}},
 		"capabilities": map[string]any{
 			"textDocument": map[string]any{
@@ -155,13 +174,12 @@ func initializeLSP(
 			},
 		},
 	}
-	var result struct {
-		Capabilities json.RawMessage `json:"capabilities"`
+	if start.initOption != nil {
+		// A server reads its documented settings from here, so an empty map
+		// would be a setting rather than an absence.
+		params["initializationOptions"] = start.initOption
 	}
-	if err := connection.Call(ctx, "initialize", params, &result); err != nil {
-		return err
-	}
-	return connection.Notify(ctx, "initialized", map[string]any{})
+	return params
 }
 
 // notePublication records a publishDiagnostics notification for uri and wakes

@@ -3,6 +3,7 @@ package verify
 import (
 	"os"
 	"sync"
+	"time"
 
 	"hex/internal/config"
 )
@@ -71,12 +72,7 @@ func configuredLSPServers(settings map[string]config.LSPServer) []lspServer {
 		if known[name] || override.Disabled || override.Command == "" {
 			continue
 		}
-		kept = append(kept, lspServer{
-			Name:       name,
-			Command:    override.Command,
-			Args:       override.Args,
-			Extensions: override.Extensions,
-		})
+		kept = append(kept, overrideLSPServer(lspServer{Name: name}, override))
 	}
 	return kept
 }
@@ -96,6 +92,18 @@ func overrideLSPServer(server lspServer, override config.LSPServer) lspServer {
 	}
 	if len(override.Extensions) > 0 {
 		server.Extensions = override.Extensions
+	}
+	if len(override.RootMarkers) > 0 {
+		server.RootMarkers = override.RootMarkers
+	}
+	if len(override.Env) > 0 {
+		server.Env = override.Env
+	}
+	if len(override.InitOptions) > 0 {
+		server.InitOptions = override.InitOptions
+	}
+	if override.TimeoutMs > 0 {
+		server.Timeout = time.Duration(override.TimeoutMs) * time.Millisecond
 	}
 	return server
 }

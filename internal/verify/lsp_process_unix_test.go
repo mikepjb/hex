@@ -23,8 +23,11 @@ func TestLSPProcessGroupKillReachesChildren(t *testing.T) {
 	// The shell forks a long sleep and records its pid, then waits: the sleep
 	// is exactly the descendant a pid-only kill would leave behind.
 	script := "sleep 300 & echo $! > " + pid_file + "; wait"
-	conn, err := startLSPConnection(context.Background(), dir, "/bin/sh",
-		[]string{"-c", script})
+	conn, err := startLSPConnection(context.Background(), lspStart{
+		root:    dir,
+		command: "/bin/sh",
+		args:    []string{"-c", script},
+	})
 	if err != nil {
 		t.Fatalf("start failed: %v", err)
 	}

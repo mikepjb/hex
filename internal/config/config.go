@@ -24,6 +24,10 @@ const (
 	system_prompt_bytes_max uint32 = 64 << 10
 	accent_color_default    string = "#78a9ff"
 	config_file_mode               = 0o600
+	// lsp_timeout_ms_max bounds a configured server timeout. A language server
+	// that needs minutes to publish is one that should be disabled instead: the
+	// wait is in the turn's path, not in a background job.
+	lsp_timeout_ms_max uint32 = 120_000
 )
 
 type Provider struct {
@@ -137,6 +141,20 @@ type LSPServer struct {
 	Args    []string `yaml:"args,omitempty"`
 	// Extensions are the files the server is opened for, e.g. [".py"].
 	Extensions []string `yaml:"extensions,omitempty"`
+	// RootMarkers name the files or directories that mark a project root,
+	// searched for upwards from the working directory: "tsconfig.json",
+	// "pom.xml". A server started in a monorepo subdirectory indexes the whole
+	// workspace only when its root is the real root, so this is what makes a
+	// change in one package visible to a file in another.
+	RootMarkers []string `yaml:"root_markers,omitempty"`
+	// Env is extra environment for the server process, merged over Hex's own.
+	Env map[string]string `yaml:"env,omitempty"`
+	// InitOptions is passed to the server as initialize's initializationOptions,
+	// which is where a language server's documented settings belong.
+	InitOptions map[string]any `yaml:"init_options,omitempty"`
+	// TimeoutMs overrides how long a cold server is given to publish, for one
+	// slower than the built-in grace.
+	TimeoutMs uint32 `yaml:"timeout_ms,omitempty"`
 	// Disabled silences a server without deleting its entry, which is how a
 	// project turns off one of the built-in servers.
 	Disabled bool `yaml:"disabled,omitempty"`
@@ -350,6 +368,15 @@ func (cfg Config) validateLSP() error {
 				return fmt.Errorf(
 					"config: lsp %q extension %q must look like .py", name, extension)
 			}
+		}
+		for _, marker := range server.RootMarkers {
+			if strings.TrimSpace(marker) == "" {
+				return fmt.Errorf("config: lsp %q has an empty root marker", name)
+			}
+		}
+		if server.TimeoutMs > lsp_timeout_ms_max {
+			return fmt.Errorf(
+				"config: lsp %q timeout_ms exceeds %d", name, lsp_timeout_ms_max)
 		}
 	}
 	return nil

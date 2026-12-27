@@ -709,3 +709,69 @@ func TestLoadAcceptsADisabledServerWithNoCommand(t *testing.T) {
 		t.Fatalf("expected jdtls disabled, got %+v", cfg.LSP)
 	}
 }
+
+// The lsp: block carries a server's documented settings: where its workspace
+// root is, what environment it needs, what initialize gets, and how long it may
+// take to publish.
+func TestLoadLSPServerSettingsFields(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	body := `
+providers:
+  llamacpp:
+    base_url: http://127.0.0.1:7777/v1
+lsp:
+  typescript-language-server:
+    root_markers: [tsconfig.json]
+    env:
+      NODE_OPTIONS: --max-old-space-size=4096
+    init_options:
+      typescript:
+        tsserver:
+          maxTsServerMemory: 4096
+    timeout_ms: 30000
+`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("load failed: %v", err)
+	}
+	server := cfg.LSP["typescript-language-server"]
+	if len(server.RootMarkers) != 1 || server.RootMarkers[0] != "tsconfig.json" {
+		t.Fatalf("expected the root marker, got %v", server.RootMarkers)
+	}
+	if server.Env["NODE_OPTIONS"] != "--max-old-space-size=4096" {
+		t.Fatalf("expected the env, got %v", server.Env)
+	}
+	if server.TimeoutMs != 30_000 {
+		t.Fatalf("expected the timeout, got %d", server.TimeoutMs)
+	}
+	typescript, ok := server.InitOptions["typescript"].(map[string]any)
+	if !ok || typescript["tsserver"] == nil {
+		t.Fatalf("expected nested init_options, got %v", server.InitOptions)
+	}
+}
+
+// A timeout past the ceiling is rejected rather than clamped: the wait sits in
+// the turn's path, so a server that needs minutes is one to disable instead.
+func TestLoadRejectsAnLSPServerTimeoutAboveCeiling(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	base := "providers:\n  llamacpp:\n    base_url: http://127.0.0.1:7777/v1\n"
+	body := base + fmt.Sprintf(
+		"lsp:\n  jdtls:\n    timeout_ms: %d\n", lsp_timeout_ms_max+1)
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil ||
+		!strings.Contains(err.Error(), "timeout_ms exceeds") {
+		t.Fatalf("expected a timeout above the ceiling rejected, got err=%v", err)
+	}
+	body = base + fmt.Sprintf("lsp:\n  jdtls:\n    timeout_ms: %d\n", lsp_timeout_ms_max)
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err != nil {
+		t.Fatalf("the ceiling itself must load: %v", err)
+	}
+}

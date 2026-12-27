@@ -53,7 +53,11 @@ func TestLSPInitializeIgnoresUnknownCapabilityShapes(t *testing.T) {
 	t.Setenv("HEX_LSP_STUB_URI", document)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	client, err := startLSPClient(ctx, dir, os.Args[0], []string{"-test.run=TestLSPStubServer"})
+	client, err := startLSPClient(ctx, lspStart{
+		root:    dir,
+		command: os.Args[0],
+		args:    []string{"-test.run=TestLSPStubServer"},
+	})
 	if err != nil {
 		t.Fatalf("handshake with a spec-shaped initialize result failed: %v", err)
 	}

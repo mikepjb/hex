@@ -2,6 +2,7 @@ package verify
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -15,6 +16,17 @@ type lspServer struct {
 	Command    string
 	Args       []string
 	Extensions []string
+	// RootMarkers are the files or directories that mark a project root. The
+	// server is started at the nearest ancestor holding one, so a change inside
+	// a monorepo package is still analysed in the workspace's own context.
+	RootMarkers []string
+	// Env is extra environment for the server process, merged over Hex's own.
+	Env map[string]string
+	// InitOptions is sent as initialize's initializationOptions.
+	InitOptions map[string]any
+	// Timeout is how long a cold server is given to publish before the result
+	// is reported as pending. Zero means the built-in grace.
+	Timeout time.Duration
 	// Launch, when set, builds the command line per project instead of using
 	// Command and Args as given. A server that needs a launcher — a directory
 	// of bundles that must be started by a JDK the project chose — supplies
@@ -33,16 +45,44 @@ type lspLaunch struct {
 func defaultLSPServers() []lspServer {
 	return []lspServer{
 		{
-			Name:       "typescript-language-server",
-			Command:    "typescript-language-server",
-			Args:       []string{"--stdio"},
-			Extensions: []string{".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx"},
+			Name:        "typescript-language-server",
+			Command:     "typescript-language-server",
+			Args:        []string{"--stdio"},
+			Extensions:  []string{".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx"},
+			RootMarkers: []string{"tsconfig.json", "package.json"},
 		},
 		{
-			Name:       "jdtls",
-			Launch:     jdtlsLaunch,
-			Extensions: []string{".java"},
+			Name:        "jdtls",
+			Launch:      jdtlsLaunch,
+			Extensions:  []string{".java"},
+			RootMarkers: []string{"pom.xml", "build.gradle", "build.gradle.kts"},
 		},
+	}
+}
+
+// serverRoot is the directory a server should be started in: the nearest
+// ancestor of work_dir holding one of the server's root markers, or work_dir
+// itself when none does. A monorepo package is inside its workspace's root, and
+// a server started at the package misses everything the markers describe.
+func serverRoot(work_dir string, markers []string) string {
+	if len(markers) == 0 || work_dir == "" {
+		return work_dir
+	}
+	dir, err := filepath.Abs(work_dir)
+	if err != nil {
+		return work_dir
+	}
+	for {
+		for _, marker := range markers {
+			if _, err := os.Stat(filepath.Join(dir, marker)); err == nil {
+				return dir
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return work_dir
+		}
+		dir = parent
 	}
 }
 
@@ -60,6 +100,8 @@ type lspSession struct {
 	failure_ttl time.Duration
 	// last_used is when the session last served a request, for idle eviction.
 	last_used time.Time
+	// server_root is the root the server was started in, resolved once.
+	server_root string
 }
 
 // lspManager holds the live sessions, keyed by server name and project root.
@@ -199,12 +241,26 @@ func (manager *lspManager) probe(work_dir string, command string) string {
 	return probeBinary(work_dir, command)
 }
 
+// root is the directory this session's server is started in: the project root
+// a marker names, or the working directory when the server has no markers or
+// none is found. Starting at the root is what makes a server in a monorepo see
+// the workspace the changed package belongs to.
+func (session *lspSession) root() string {
+	if session.server_root != "" {
+		return session.server_root
+	}
+	session.server_root = serverRoot(session.work_dir, session.server.RootMarkers)
+	return session.server_root
+}
+
 // commandLine is the server's command and arguments for this session's
 // project: the launcher's when the server has one, otherwise the probed
 // binary with its fixed arguments. ok is false when the server cannot run.
+// A launcher resolves against the root, so a project pinned JDK is found from
+// the directory that names it.
 func (session *lspSession) commandLine(manager *lspManager) (string, []string, bool) {
 	if session.server.Launch != nil {
-		launch, ok := session.server.Launch(session.work_dir)
+		launch, ok := session.server.Launch(session.root())
 		return launch.Command, launch.Args, ok
 	}
 	binary := manager.probe(session.work_dir, session.server.Command)
@@ -225,7 +281,13 @@ func (session *lspSession) ensure(ctx context.Context, manager *lspManager) erro
 		session.noteFailure()
 		return errLSPUnavailable
 	}
-	client, err := startLSPClient(ctx, session.work_dir, binary, args)
+	client, err := startLSPClient(ctx, lspStart{
+		root:       session.root(),
+		command:    binary,
+		args:       args,
+		env:        session.server.Env,
+		initOption: session.server.InitOptions,
+	})
 	if err != nil {
 		session.noteFailure()
 		return err
@@ -296,7 +358,10 @@ func (adapter *lspAdapter) Run(
 	changed := request.pathsFor(adapter.Languages())
 	paths := append([]string{}, changed...)
 	paths = append(paths, importersOf(ctx, request.WorkDir, changed)...)
-	timeout := time.Duration(lsp_cold_timeout_ms) * time.Millisecond
+	timeout := adapter.server.Timeout
+	if timeout <= 0 {
+		timeout = time.Duration(lsp_cold_timeout_ms) * time.Millisecond
+	}
 	version := int32(1)
 	var pending bool
 	for _, path := range paths {

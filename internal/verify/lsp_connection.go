@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"os"
 	"os/exec"
+	"sort"
 	"sync"
 
 	"github.com/sourcegraph/jsonrpc2"
@@ -42,14 +44,12 @@ type lspRequestHandler func(ctx context.Context, params json.RawMessage) (any, e
 type lspNotificationHandler func(params json.RawMessage)
 
 // startLSPConnection spawns the server and connects to its stdio.
-func startLSPConnection(
-	ctx context.Context,
-	work_dir string,
-	command string,
-	args []string,
-) (*lspConnection, error) {
-	cmd := exec.CommandContext(ctx, command, args...)
-	cmd.Dir = work_dir
+func startLSPConnection(ctx context.Context, start lspStart) (*lspConnection, error) {
+	cmd := exec.CommandContext(ctx, start.command, start.args...)
+	cmd.Dir = start.root
+	if len(start.env) > 0 {
+		cmd.Env = append(os.Environ(), envPairs(start.env)...)
+	}
 	configureLSPProcess(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -80,6 +80,20 @@ func startLSPConnection(
 		jsonrpc2.SetLogger(log.New(io.Discard, "", 0)),
 	)
 	return connection, nil
+}
+
+// envPairs renders a server's extra environment as KEY=VALUE, sorted so the
+// child sees the same environment whatever order the config was written in.
+func envPairs(env map[string]string) []string {
+	pairs := make([]string, 0, len(env))
+	for key := range env {
+		pairs = append(pairs, key)
+	}
+	sort.Strings(pairs)
+	for index, key := range pairs {
+		pairs[index] = key + "=" + env[key]
+	}
+	return pairs
 }
 
 // drainLSPStderr reads the server's stderr to the end. A language server
