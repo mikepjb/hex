@@ -42,12 +42,21 @@ type lspSession struct {
 	restarts    uint32
 	failed_at   time.Time
 	failure_ttl time.Duration
+	// last_used is when the session last served a request, for idle eviction.
+	last_used time.Time
 }
 
 // lspManager holds the live sessions, keyed by server name and project root.
+// It is owned by whoever runs the verification loop: the one-shot CLI shuts it
+// down before exiting, and the long-running server binds its lifetime to the
+// process context so servers stop when the owner does.
 type lspManager struct {
 	mu       sync.Mutex
 	sessions map[string]*lspSession
+	// probes memoises the "is this binary installed" answer for the process,
+	// because it is asked on every turn for every server.
+	probes    map[string]string
+	reaper_on sync.Once
 }
 
 // Shutdown stops every language server this process started. Callers that run
@@ -55,6 +64,57 @@ type lspManager struct {
 // outlives the check that needed it.
 func ShutdownLSP() {
 	default_lsp_manager.shutdown()
+}
+
+// BindLSP stops every language server when ctx is cancelled. The long-running
+// server calls it once with its process context, so an interrupt or a clean
+// exit does not leave a language server behind.
+func BindLSP(ctx context.Context) {
+	default_lsp_manager.bind(ctx)
+}
+
+func (manager *lspManager) bind(ctx context.Context) {
+	manager.reaper_on.Do(func() {
+		go manager.reapLoop(ctx)
+	})
+}
+
+// reapLoop evicts sessions that have been idle past lsp_idle_ttl until ctx is
+// cancelled, then stops everything left.
+func (manager *lspManager) reapLoop(ctx context.Context) {
+	ticker := time.NewTicker(lsp_evict_interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			manager.shutdown()
+			return
+		case <-ticker.C:
+			manager.evictIdle()
+		}
+	}
+}
+
+// evictIdle drops sessions unused for longer than lsp_idle_ttl, so a long
+// session does not hold a workspace's program in memory for a project that has
+// not been touched in a while.
+func (manager *lspManager) evictIdle() {
+	cutoff := time.Now().Add(-lsp_idle_ttl)
+	manager.mu.Lock()
+	var idle []*lspSession
+	for key, session := range manager.sessions {
+		session.starting.Lock()
+		unused := session.last_used.Before(cutoff)
+		session.starting.Unlock()
+		if unused {
+			idle = append(idle, session)
+			delete(manager.sessions, key)
+		}
+	}
+	manager.mu.Unlock()
+	for _, session := range idle {
+		session.stop()
+	}
 }
 
 func (manager *lspManager) shutdown() {
@@ -81,7 +141,10 @@ func (session *lspSession) stop() {
 }
 
 func newLSPManager() *lspManager {
-	return &lspManager{sessions: map[string]*lspSession{}}
+	return &lspManager{
+		sessions: map[string]*lspSession{},
+		probes:   map[string]string{},
+	}
 }
 
 // defaultLSPManager is the process-wide session table. Verify is called from
@@ -108,14 +171,34 @@ func (manager *lspManager) sessionFor(
 		}
 		manager.sessions[key] = session
 	}
+	session.starting.Lock()
+	session.last_used = time.Now()
+	session.starting.Unlock()
 	manager.mu.Unlock()
-	if err := session.ensure(ctx); err != nil {
+	if err := session.ensure(ctx, manager); err != nil {
 		return nil, err
 	}
 	return session, nil
 }
 
-func (session *lspSession) ensure(ctx context.Context) error {
+// probe finds a server binary once per process. The answer cannot change
+// while Hex runs, and asking it on every turn for every server is pure cost.
+func (manager *lspManager) probe(work_dir string, command string) string {
+	key := work_dir + "\x00" + command
+	manager.mu.Lock()
+	if found, ok := manager.probes[key]; ok {
+		manager.mu.Unlock()
+		return found
+	}
+	manager.mu.Unlock()
+	found := resolveBinary(work_dir, command)
+	manager.mu.Lock()
+	manager.probes[key] = found
+	manager.mu.Unlock()
+	return found
+}
+
+func (session *lspSession) ensure(ctx context.Context, manager *lspManager) error {
 	session.starting.Lock()
 	defer session.starting.Unlock()
 	if session.client != nil {
@@ -124,7 +207,7 @@ func (session *lspSession) ensure(ctx context.Context) error {
 	if !session.failed_at.IsZero() && time.Since(session.failed_at) < session.failure_ttl {
 		return errLSPUnavailable
 	}
-	binary := resolveBinary(session.work_dir, session.server.Command)
+	binary := manager.probe(session.work_dir, session.server.Command)
 	if binary == "" {
 		session.noteFailure()
 		return errLSPUnavailable

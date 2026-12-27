@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseUnifiedDiffCountsAndExclusions(t *testing.T) {
@@ -601,4 +602,65 @@ func (adapter *crossFileFake) Run(ctx context.Context, request Request) ([]Diagn
 	_ = ctx
 	_ = request
 	return nil, nil
+}
+
+// An idle session must be released; one that is in use must never be.
+func TestLSPManagerEvictsIdleSessionsOnly(t *testing.T) {
+	manager := newLSPManager()
+	server := lspServer{Name: "test", Command: "test", Extensions: []string{".ts"}}
+	idle_key := "test\x00/idle"
+	busy_key := "test\x00/busy"
+	idle := &lspSession{server: server, work_dir: "/idle"}
+	busy := &lspSession{server: server, work_dir: "/busy"}
+	idle.last_used = time.Now().Add(-2 * lsp_idle_ttl)
+	busy.last_used = time.Now()
+	manager.sessions[idle_key] = idle
+	manager.sessions[busy_key] = busy
+
+	manager.evictIdle()
+
+	if _, ok := manager.sessions[idle_key]; ok {
+		t.Fatal("an idle session must be evicted")
+	}
+	if _, ok := manager.sessions[busy_key]; !ok {
+		t.Fatal("a session in use must not be evicted")
+	}
+}
+
+// Binding cancels with the owner: the reaper stops every session it kept.
+func TestLSPManagerBindStopsSessionsOnCancel(t *testing.T) {
+	manager := newLSPManager()
+	server := lspServer{Name: "test", Command: "test", Extensions: []string{".ts"}}
+	session := &lspSession{server: server, work_dir: "/proj", last_used: time.Now()}
+	manager.sessions["test\x00/proj"] = session
+
+	ctx, cancel := context.WithCancel(context.Background())
+	manager.bind(ctx)
+	cancel()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		manager.mu.Lock()
+		remaining := len(manager.sessions)
+		manager.mu.Unlock()
+		if remaining == 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("sessions must be stopped when the owner's context is cancelled")
+}
+
+// The binary probe is asked once per process, not once per turn.
+func TestLSPManagerProbeIsMemoised(t *testing.T) {
+	manager := newLSPManager()
+	first := manager.probe("/proj", "hex-nonexistent-server")
+	manager.probes["/proj\x00hex-nonexistent-server"] = "/cached/path"
+	second := manager.probe("/proj", "hex-nonexistent-server")
+	if first != "" {
+		t.Fatalf("expected the missing binary to resolve to empty, got %q", first)
+	}
+	if second != "/cached/path" {
+		t.Fatalf("expected the memoised path, got %q", second)
+	}
 }

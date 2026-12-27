@@ -35,6 +35,13 @@ const (
 	// that cannot start costs one probe per window rather than one per turn.
 	lsp_restart_backoff     time.Duration = 30 * time.Second
 	lsp_restart_backoff_max time.Duration = 5 * time.Minute
+	// lsp_idle_ttl is how long a session may sit unused before it is stopped.
+	// A server holds a workspace's program in memory, so an idle one is worth
+	// releasing; a working session is never evicted because every use
+	// refreshes it.
+	lsp_idle_ttl time.Duration = 10 * time.Minute
+	// lsp_evict_interval is how often the reaper looks for idle sessions.
+	lsp_evict_interval time.Duration = 2 * time.Minute
 )
 
 // lspPublication records what a server has published for one document, and the

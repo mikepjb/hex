@@ -126,6 +126,10 @@ func runTUI(args []string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// Language servers started by verification stop when Hex does: on an
+	// interrupt the reaper tears them down, and an idle one is evicted rather
+	// than held for the life of the process.
+	verify.BindLSP(ctx)
 
 	app := tui.NewApp(rt.engine, rt.accent)
 	app.SetModalInfo(rt.modalInfo())
@@ -264,6 +268,10 @@ func runServeForeground(data_dir string, listen string, profile string) int {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// Language servers started by verification stop when Hex does: on an
+	// interrupt the reaper tears them down, and an idle one is evicted rather
+	// than held for the life of the process.
+	verify.BindLSP(ctx)
 
 	srv := server.New(eng)
 	srv.SetListenAddr(listen_addr)
