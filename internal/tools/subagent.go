@@ -196,7 +196,7 @@ func (sub *SubagentExecutor) Execute(
 		Kind:       engine.EntryTool,
 		ToolCallID: child_id,
 		ToolName:   call.Name,
-		Summary:    call.Name,
+		Summary:    sub.base.CallSummary(call),
 		Running:    true,
 		Timestamp:  time.Now().UTC(),
 	})

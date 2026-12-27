@@ -201,3 +201,49 @@ func TestReadSpillPagination(t *testing.T) {
 		t.Fatalf("byte pages did not reconstruct spill (got %d bytes)", rebuilt.Len())
 	}
 }
+
+// TestCallSummaryNamesRunningWork: a call has to be recognisable before its
+// result exists, so the summary is derived from the arguments alone and must
+// match the file naming the finished call reports.
+func TestCallSummaryNamesRunningWork(t *testing.T) {
+	work_dir := t.TempDir()
+	reg, err := NewRegistry(work_dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		tool string
+		args string
+		want string
+	}{
+		{name: "bash", tool: "bash", args: `{"command":"go test ./..."}`,
+			want: "bash go test ./..."},
+		{name: "grep", tool: "grep", args: `{"pattern":"needle"}`, want: "grep needle"},
+		{name: "glob", tool: "glob", args: `{"pattern":"**/*.go"}`, want: "glob **/*.go"},
+		{name: "relative path", tool: "read", args: `{"path":"sub/a.go"}`,
+			want: "read sub/a.go"},
+		{name: "absolute path", tool: "edit",
+			args: fmt.Sprintf(`{"path":%q}`, filepath.Join(work_dir, "b.go")),
+			want: "edit b.go"},
+		{name: "no arguments", tool: "verify", want: "verify"},
+		{name: "unparsed arguments", tool: "bash", args: `{"command":`, want: "bash"},
+		{name: "unknown tool", tool: "mystery", want: "mystery"},
+	}
+	for _, test_case := range cases {
+		call := provider.ToolCall{Name: test_case.tool, Arguments: test_case.args}
+		if got := reg.CallSummary(call); got != test_case.want {
+			t.Fatalf("%s: expected %q, got %q", test_case.name, test_case.want, got)
+		}
+	}
+	// The name a running call shows must agree with the summary it finishes
+	// with, so the row does not change wording when the result lands.
+	call := provider.ToolCall{
+		Name:      "write",
+		Arguments: `{"path":"n.go","content":"package main\n"}`,
+	}
+	finished := reg.Execute(context.Background(), call)
+	if got := reg.CallSummary(call); got != finished.Summary {
+		t.Fatalf("running summary %q drifts from finished summary %q", got, finished.Summary)
+	}
+}

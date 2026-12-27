@@ -55,6 +55,7 @@ type App struct {
 	palette           Palette
 	markdown          *MarkdownRenderer
 	anim              *SparkAnim
+	tool_anim         *SparkAnim
 	composer          Composer
 	history           *InputHistory
 	kill_buffer       string
@@ -121,6 +122,7 @@ func NewApp(eng *engine.Engine, accent string) *App {
 		palette:           palette,
 		markdown:          NewMarkdownRenderer(palette),
 		anim:              NewSparkAnim(uint64(time.Now().UnixNano()), accent),
+		tool_anim:         NewSparkAnim(uint64(time.Now().UnixNano())^0x5deece66d, accent),
 		history:           NewInputHistory(""),
 		kill_buffer:       "",
 		width:             100,
@@ -188,6 +190,7 @@ func (app *App) SetSize(width int, height int) {
 
 func (app *App) Tick() {
 	app.anim.Advance()
+	app.tool_anim.Advance()
 }
 
 func (app *App) HandleMouse(ev MouseEvent) {
@@ -941,7 +944,8 @@ func (app *App) renderActiveTool(tool engine.ToolActivity, inner_width int) []st
 	case engine.ToolFailed:
 		icon = fgText(app.palette.Failure, "✗")
 	default:
-		icon = fgText(app.palette.ToolPulseColor(app.frame_seq), "●")
+		glyph, color := app.tool_anim.ToolGlyph()
+		icon = fgText(color, string(glyph))
 	}
 	summary := truncatePlain(tool.Summary, min(inner_width-3, tool_summary_cols_max))
 	lines := []string{icon + " " + fgText(app.palette.Text, summary)}
@@ -1051,7 +1055,8 @@ func (app *App) renderDiffStats(diff string) string {
 func (app *App) subagentIcon(running bool, is_error bool) string {
 	switch {
 	case running:
-		return fgText(app.palette.ToolPulseColor(app.frame_seq), "●")
+		glyph, color := app.tool_anim.ToolGlyph()
+		return fgText(color, string(glyph))
 	case is_error:
 		return fgText(app.palette.Failure, "✗")
 	default:
@@ -1152,7 +1157,8 @@ func (app *App) renderSubagentChildren(
 
 func (app *App) childStatusIcon(child engine.Entry) string {
 	if child.Running {
-		return fgText(app.palette.ToolPulseColor(app.frame_seq), "●")
+		glyph, color := app.tool_anim.ToolGlyph()
+		return fgText(color, string(glyph))
 	}
 	if child.IsError {
 		return fgText(app.palette.Failure, "✗")
@@ -1249,12 +1255,27 @@ func (app *App) renderAnimLines(
 	if app.turn_started.IsZero() {
 		elapsed = 0
 	}
+	app.anim.SetLabel(animLabelFor(snap))
 	margin := strings.Repeat(" ", chat_margin_cols)
 	anim_line := fitVisible(app.anim.Render(elapsed), chat_inner)
 	return []string{
 		strings.Repeat(" ", chat_width),
 		fitVisible(margin+anim_line+margin, chat_width),
 	}
+}
+
+// animLabelFor names what the turn is doing right now, or "" when the spinner
+// alone says it: the spinner is on screen for the whole turn, including while
+// the answer streams or the provider has not sent anything yet, and calling
+// every one of those moments "Thinking" tells the user something untrue.
+func animLabelFor(snap engine.StateSnapshot) string {
+	if len(snap.ActiveTools) > 0 {
+		return anim_label_running
+	}
+	if snap.LiveThinking != "" && snap.LiveContent == "" {
+		return anim_label_thinking
+	}
+	return ""
 }
 
 func (app *App) renderComposerLines(geom frameGeometry) []string {

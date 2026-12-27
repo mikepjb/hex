@@ -713,13 +713,25 @@ func (eng *Engine) AppendSubagentChild(call_id string, child Entry) {
 	eng.mu.Unlock()
 }
 
+// callSummary names a call before it runs, so the transcript shows what the
+// tool is doing while it does it. Executors that cannot describe a call fall
+// back to its name.
+func (eng *Engine) callSummary(call provider.ToolCall) string {
+	if summarizer, ok := eng.tools.(ToolCallSummarizer); ok {
+		if summary := summarizer.CallSummary(call); summary != "" {
+			return summary
+		}
+	}
+	return call.Name
+}
+
 func (eng *Engine) executeToolCalls(ctx context.Context, calls []provider.ToolCall) bool {
 	mutated := false
 	for _, call := range calls {
 		activity := ToolActivity{
 			ID:      call.ID,
 			Name:    call.Name,
-			Summary: call.Name,
+			Summary: eng.callSummary(call),
 			Status:  ToolRunning,
 		}
 		eng.mu.Lock()

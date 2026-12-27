@@ -92,6 +92,12 @@ func (h *heldToolExecutor) Specs() []provider.ToolSpec {
 	return []provider.ToolSpec{{Name: "edit", Description: "edit file"}}
 }
 
+// CallSummary names the call from its arguments, the way the real registry
+// does, so the engine's plumbing is exercised end to end.
+func (h *heldToolExecutor) CallSummary(call provider.ToolCall) string {
+	return call.Name + " " + call.Arguments
+}
+
 func (h *heldToolExecutor) Execute(_ context.Context, _ provider.ToolCall) ToolExecution {
 	h.once.Do(func() { close(h.started) })
 	<-h.release
@@ -247,5 +253,48 @@ func TestCancelAndClearQueueDropQueuedPrompts(t *testing.T) {
 		if content == "drop me" || content == "drop me too" {
 			t.Fatalf("dropped prompt leaked into transcript: %q", content)
 		}
+	}
+}
+
+// TestRunningToolShowsDerivedCallSummary: while a tool runs, the snapshot's
+// active tool must already name the work from the call's arguments, not just
+// the tool name, so the transcript is not reduced to "bash" for the whole run.
+func TestRunningToolShowsDerivedCallSummary(t *testing.T) {
+	client := newGatedClient(
+		provider.FakeTurn{Events: []provider.Event{{Kind: provider.EventToolCall,
+			ToolCall: &provider.ToolCall{
+				ID:        "c1",
+				Name:      "bash",
+				Arguments: `{"command":"make test"}`,
+			}}}},
+		provider.FakeTurn{Events: []provider.Event{{Kind: provider.EventTextDelta, Text: "done"}}},
+	)
+	close(client.gate)
+	tools := &heldToolExecutor{started: make(chan struct{}), release: make(chan struct{})}
+	eng := New(Options{ProviderName: "fake", ModelName: "luna", Client: client, Tools: tools})
+
+	done := make(chan error, 1)
+	go func() { done <- eng.SendPrompt(context.Background(), "run tests") }()
+	<-tools.started
+
+	active := eng.Snapshot().ActiveTools
+	if len(active) != 1 {
+		t.Fatalf("expected one running tool, got %+v", active)
+	}
+	if active[0].Summary != `bash {"command":"make test"}` {
+		t.Fatalf("expected the derived call summary, got %q", active[0].Summary)
+	}
+	close(tools.release)
+	if err := <-done; err != nil {
+		t.Fatalf("turn failed: %v", err)
+	}
+	// Executors that cannot summarise fall back to the tool name.
+	plain := New(Options{
+		ProviderName: "fake", ModelName: "luna", Client: client,
+		Tools: &stubToolExecutor{},
+	})
+	unsummarised := provider.ToolCall{Name: "edit", Arguments: `{"path":"a.go"}`}
+	if got := plain.callSummary(unsummarised); got != "edit" {
+		t.Fatalf("expected the tool name as fallback, got %q", got)
 	}
 }

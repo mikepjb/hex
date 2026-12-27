@@ -13,8 +13,14 @@ const (
 	anim_frame_interval            = 50 * time.Millisecond
 	anim_crystal_lit_frame uint64  = 5
 	anim_pulse_period      float64 = 24.0
-	anim_default_label             = "Thinking"
 	anim_initial_glyph             = '.'
+)
+
+// Spinner labels. Only one of these may be shown, and only while the turn is
+// actually doing that thing: see animLabelFor.
+const (
+	anim_label_thinking = "Thinking"
+	anim_label_running  = "Running"
 )
 
 var (
@@ -54,7 +60,7 @@ func animPaletteFor(accent string) animPalette {
 func NewSparkAnim(seed uint64, accent string) *SparkAnim {
 	return &SparkAnim{
 		seed:    seed,
-		label:   anim_default_label,
+		label:   "",
 		palette: animPaletteFor(accent),
 	}
 }
@@ -70,6 +76,21 @@ func (anim *SparkAnim) Reset() {
 
 func (anim *SparkAnim) SetLabel(label string) {
 	anim.label = label
+}
+
+// ToolGlyph renders the single centre crystal for a compact spinner sitting in
+// front of a running tool row. A tool row has no room for the full wave, and
+// the crystal alone carries the same birth, breath and colour as the turn
+// spinner so the two read as one animation language.
+func (anim *SparkAnim) ToolGlyph() (rune, rgbColor) {
+	if anim.born_frames < anim_crystal_lit_frame {
+		return anim.birthCell(anim_center_col)
+	}
+	phase := math.Mod(
+		float64(anim.born_frames-anim_crystal_lit_frame),
+		anim_pulse_period,
+	)
+	return anim.centerCrystal(phase)
 }
 
 func (anim *SparkAnim) Render(elapsed time.Duration) string {

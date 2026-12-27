@@ -933,3 +933,90 @@ func TestStatusBarShowsHandoffBadge(t *testing.T) {
 		t.Fatalf("expected handoff badge in status bar, got %q", bar)
 	}
 }
+
+// TestAnimationLabelDescribesTheLiveState guards the spinner's honesty: the
+// animation row is drawn for the whole turn, so it may only name the work the
+// turn is doing at that moment and says nothing when it names nothing.
+func TestAnimationLabelDescribesTheLiveState(t *testing.T) {
+	app := NewApp(engine.New(engine.Options{}), "#78a9ff")
+	app.SetSize(80, 28)
+	cases := []struct {
+		name  string
+		snap  engine.StateSnapshot
+		label string
+	}{
+		{
+			name:  "reasoning",
+			snap:  engine.StateSnapshot{Streaming: true, LiveThinking: "weighing options"},
+			label: anim_label_thinking,
+		},
+		{
+			name: "tool round",
+			snap: engine.StateSnapshot{
+				Streaming:   true,
+				ActiveTools: []engine.ToolActivity{{ID: "1", Name: "bash"}},
+			},
+			label: anim_label_running,
+		},
+		{
+			name:  "answer text",
+			snap:  engine.StateSnapshot{Streaming: true, LiveContent: "Here is the answer."},
+			label: "",
+		},
+		{
+			name:  "awaiting first token",
+			snap:  engine.StateSnapshot{Streaming: true},
+			label: "",
+		},
+	}
+	for _, test_case := range cases {
+		lines := app.renderAnimLines(test_case.snap, 80, 76)
+		if len(lines) == 0 {
+			t.Fatalf("%s: expected an animation row while streaming", test_case.name)
+		}
+		row := StripANSI(lines[len(lines)-1])
+		if test_case.label == "" {
+			// Only the elapsed timer may follow the glyphs.
+			if strings.Contains(row, anim_label_thinking) ||
+				strings.Contains(row, anim_label_running) {
+				t.Fatalf("%s: unnamed state rendered a label: %q", test_case.name, row)
+			}
+			continue
+		}
+		if !strings.Contains(row, test_case.label) {
+			t.Fatalf("%s: expected label %q, got %q", test_case.name, test_case.label, row)
+		}
+	}
+	if lines := app.renderAnimLines(engine.StateSnapshot{}, 80, 76); len(lines) != 0 {
+		t.Fatalf("expected no animation row outside a turn, got %v", lines)
+	}
+}
+
+// TestRunningToolRowCarriesAnimatedCrystal: a running tool row leads with the
+// spinner's centre crystal so it animates like the turn spinner instead of
+// sitting on a static dot, and a finished row keeps the check/cross.
+func TestRunningToolRowCarriesAnimatedCrystal(t *testing.T) {
+	app := NewApp(engine.New(engine.Options{}), "#78a9ff")
+	app.SetSize(80, 28)
+	running := engine.ToolActivity{
+		ID: "t1", Name: "bash", Summary: "bash make test", Status: engine.ToolRunning,
+	}
+	seen := map[rune]bool{}
+	for range 36 {
+		row := StripANSI(app.renderActiveTool(running, 76)[0])
+		glyph := []rune(strings.TrimSpace(row))[0]
+		seen[glyph] = true
+		app.Tick()
+	}
+	if !seen['✦'] || !seen['◆'] || !seen['◇'] {
+		t.Fatalf("expected the running tool to cycle crystal glyphs, saw %+v", seen)
+	}
+	if seen['●'] {
+		t.Fatal("expected the running tool row to drop the static pulse dot")
+	}
+	done := running
+	done.Status = engine.ToolDone
+	if row := StripANSI(app.renderActiveTool(done, 76)[0]); !strings.HasPrefix(row, "✓") {
+		t.Fatalf("expected a finished tool row to lead with the check, got %q", row)
+	}
+}

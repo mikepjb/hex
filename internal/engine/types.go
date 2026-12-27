@@ -239,6 +239,13 @@ type ToolExecutor interface {
 	Execute(ctx context.Context, call provider.ToolCall) ToolExecution
 }
 
+// ToolCallSummarizer is implemented by executors that can name a call from its
+// arguments alone, so the transcript can show what a running tool is doing
+// instead of just its name.
+type ToolCallSummarizer interface {
+	CallSummary(call provider.ToolCall) string
+}
+
 type VerifierFunc func(ctx context.Context, work_dir string) (verify.Report, error)
 
 type Update struct {

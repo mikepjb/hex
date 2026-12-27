@@ -2,7 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
 )
@@ -41,8 +40,6 @@ type Palette struct {
 	DiffRemoveBg rgbColor
 	Success      rgbColor
 	Failure      rgbColor
-	PulseLow     rgbColor
-	PulseHigh    rgbColor
 }
 
 func PaletteFor(accent string) Palette {
@@ -64,14 +61,7 @@ func PaletteFor(accent string) Palette {
 		DiffRemoveBg: rgbColor{0x3a, 0x30, 0x30},
 		Success:      rgbColor{0x3f, 0xb9, 0x50},
 		Failure:      rgbColor{0xf8, 0x51, 0x49},
-		PulseLow:     rgbColor{0x2b, 0x5d, 0xb8},
-		PulseHigh:    rgbColor{0x79, 0xc0, 0xff},
 	}
-}
-
-func (p Palette) ToolPulseColor(frame uint64) rgbColor {
-	wave := 0.5 + 0.5*math.Sin(float64(frame)*0.35)
-	return blendRGB(p.PulseLow, p.PulseHigh, wave)
 }
 
 func parseHexRGB(value string) (rgbColor, bool) {
