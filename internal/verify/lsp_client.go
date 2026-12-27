@@ -8,9 +8,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/charmbracelet/x/powernap/pkg/lsp"
-	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 )
 
 const (
@@ -51,11 +48,11 @@ type lspPublication struct {
 	version int32
 }
 
-// lspClient wraps a powernap client with the diagnostics bookkeeping the
+// lspClient wraps the JSON-RPC connection with the diagnostics bookkeeping the
 // session needs: a per-document publication count, the diagnostics themselves,
 // and the wait algorithm.
 type lspClient struct {
-	client *lsp.Client
+	connection *lspConnection
 
 	mu          sync.Mutex
 	published   map[string]lspPublication
@@ -92,41 +89,79 @@ func startLSPClient(
 	command string,
 	args []string,
 ) (*lspClient, error) {
-	root_uri := "file://" + filepath.ToSlash(work_dir)
-	raw, err := lsp.NewClient(lsp.ClientConfig{
-		Command: command,
-		Args:    args,
-		RootURI: root_uri,
-		WorkspaceFolders: []protocol.WorkspaceFolder{{
-			URI:  root_uri,
-			Name: filepath.Base(work_dir),
-		}},
-	})
+	connection, err := startLSPConnection(ctx, work_dir, command, args)
 	if err != nil {
 		return nil, err
 	}
 	wrapper := &lspClient{
-		client:      raw,
+		connection:  connection,
 		published:   map[string]lspPublication{},
 		changed:     make(chan struct{}),
 		diagnostics: map[string][]lspDiagnostic{},
 	}
-	// Handle window/workDoneProgress/create: typescript-language-server sends
-	// it during the handshake and gives up if nothing answers.
-	raw.RegisterHandler("window/workDoneProgress/create",
-		func(_ context.Context, _ string, _ json.RawMessage) (any, error) {
+	// Handlers are registered before initialize: a server that asks the client
+	// something mid-handshake treats an unhandled request as fatal.
+	// typescript-language-server sends window/workDoneProgress/create during
+	// the handshake and gives up if nothing answers.
+	connection.OnRequest("window/workDoneProgress/create",
+		func(_ context.Context, _ json.RawMessage) (any, error) {
 			return nil, nil
 		})
-	raw.RegisterNotificationHandler("textDocument/publishDiagnostics",
-		func(_ context.Context, _ string, params json.RawMessage) {
-			wrapper.notePublication(params)
-		})
-	if err := raw.Initialize(ctx, false); err != nil {
-		raw.Kill()
+	connection.OnNotification("textDocument/publishDiagnostics",
+		func(params json.RawMessage) { wrapper.notePublication(params) })
+	if err := initializeLSP(ctx, connection, work_dir); err != nil {
+		connection.Close()
 		return nil, err
 	}
 	wrapper.start_total = wrapper.totalCount()
 	return wrapper, nil
+}
+
+// initializeLSP completes the handshake: initialize, then initialized.
+//
+// The result is read into a struct holding only raw JSON. Hex uses no
+// capability negotiation — the servers it starts publish diagnostics without
+// being asked — so decoding the capability graph would only be a chance to
+// fail on a field we never read.
+func initializeLSP(
+	ctx context.Context,
+	connection *lspConnection,
+	work_dir string,
+) error {
+	root_uri := "file://" + filepath.ToSlash(work_dir)
+	params := map[string]any{
+		"processId": nil,
+		"clientInfo": map[string]any{
+			"name":    "hex",
+			"version": "1",
+		},
+		"rootUri": root_uri,
+		"workspaceFolders": []map[string]any{{
+			"uri":  root_uri,
+			"name": filepath.Base(work_dir),
+		}},
+		"capabilities": map[string]any{
+			"textDocument": map[string]any{
+				"publishDiagnostics": map[string]any{
+					"relatedInformation": true,
+					"versionSupport":     true,
+				},
+				"synchronization": map[string]any{
+					"didSave": false,
+				},
+			},
+			"workspace": map[string]any{
+				"workspaceFolders": true,
+			},
+		},
+	}
+	var result struct {
+		Capabilities json.RawMessage `json:"capabilities"`
+	}
+	if err := connection.Call(ctx, "initialize", params, &result); err != nil {
+		return err
+	}
+	return connection.Notify(ctx, "initialized", map[string]any{})
 }
 
 // notePublication records a publishDiagnostics notification for uri and wakes
@@ -282,9 +317,20 @@ func (wrapper *lspClient) diagnosticsFor(work_dir string) []Diagnostic {
 // openInEditor tells the server about a file and its content. The server
 // answers with diagnostics for the file and, when the change broke them, for
 // files that reference it.
-func (wrapper *lspClient) open(ctx context.Context, uri string, version int32, text string) error {
-	language_id := lspLanguageID(uri)
-	return wrapper.client.NotifyDidOpenTextDocument(ctx, uri, language_id, int(version), text)
+func (wrapper *lspClient) open(
+	ctx context.Context,
+	uri string,
+	version int32,
+	text string,
+) error {
+	return wrapper.connection.Notify(ctx, "textDocument/didOpen", map[string]any{
+		"textDocument": map[string]any{
+			"uri":        uri,
+			"languageId": lspLanguageID(uri),
+			"version":    version,
+			"text":       text,
+		},
+	})
 }
 
 // lspRuleName names a diagnostic after its LSP code when it has one, so the
@@ -358,8 +404,8 @@ var errLSPPending = errors.New("language server diagnostics pending")
 
 // kill stops the language server process.
 func (wrapper *lspClient) kill() {
-	if wrapper.client == nil {
+	if wrapper.connection == nil {
 		return
 	}
-	wrapper.client.Kill()
+	wrapper.connection.Close()
 }
