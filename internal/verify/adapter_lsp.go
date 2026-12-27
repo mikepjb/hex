@@ -67,11 +67,8 @@ type lspSession struct {
 // down before exiting, and the long-running server binds its lifetime to the
 // process context so servers stop when the owner does.
 type lspManager struct {
-	mu       sync.Mutex
-	sessions map[string]*lspSession
-	// probes memoises the "is this binary installed" answer for the process,
-	// because it is asked on every turn for every server.
-	probes    map[string]string
+	mu        sync.Mutex
+	sessions  map[string]*lspSession
 	reaper_on sync.Once
 }
 
@@ -159,7 +156,6 @@ func (session *lspSession) stop() {
 func newLSPManager() *lspManager {
 	return &lspManager{
 		sessions: map[string]*lspSession{},
-		probes:   map[string]string{},
 	}
 }
 
@@ -197,21 +193,10 @@ func (manager *lspManager) sessionFor(
 	return session, nil
 }
 
-// probe finds a server binary once per process. The answer cannot change
-// while Hex runs, and asking it on every turn for every server is pure cost.
+// probe finds a server binary through the process-wide memo, so the answer is
+// paid once per server per project however many adapters ask.
 func (manager *lspManager) probe(work_dir string, command string) string {
-	key := work_dir + "\x00" + command
-	manager.mu.Lock()
-	if found, ok := manager.probes[key]; ok {
-		manager.mu.Unlock()
-		return found
-	}
-	manager.mu.Unlock()
-	found := resolveBinary(work_dir, command)
-	manager.mu.Lock()
-	manager.probes[key] = found
-	manager.mu.Unlock()
-	return found
+	return probeBinary(work_dir, command)
 }
 
 // commandLine is the server's command and arguments for this session's
@@ -279,17 +264,15 @@ func (adapter *lspAdapter) Gate() Gate {
 	return GateLint
 }
 
-// Available reports whether the server could be started. A launcher answers
-// that itself: for jdtls, what has to be installed is a directory of bundles
-// plus a JDK new enough to run them, not a binary. Like the other checks this
-// probes the process's directory rather than the project's, because Available
-// is asked before a project is in hand; Run resolves the real one.
-func (adapter *lspAdapter) Available() bool {
+// Available reports whether the server could be started in this project. A
+// launcher answers that itself: for jdtls, what has to be installed is a
+// directory of bundles plus a JDK new enough to run them, not a binary.
+func (adapter *lspAdapter) Available(work_dir string) bool {
 	if adapter.server.Launch != nil {
-		_, ok := adapter.server.Launch(".")
+		_, ok := adapter.server.Launch(work_dir)
 		return ok
 	}
-	return resolveBinary(".", adapter.server.Command) != ""
+	return probeBinary(work_dir, adapter.server.Command) != ""
 }
 
 // Run opens the changed files, plus the files that import them, and returns

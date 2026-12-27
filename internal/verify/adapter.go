@@ -10,8 +10,16 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
+
+// probes memoises the per-project binary probe, keyed by project and tool. It
+// is process-wide because the same tool is asked about from every adapter and
+// from the language-server manager.
+var probes = map[string]string{}
+
+var probes_mu sync.Mutex
 
 // Adapter is one external per-language check (a linter or typechecker) run
 // alongside the heuristic rules. Adapters are diff-scoped and fail open: a
@@ -23,7 +31,11 @@ type Adapter interface {
 	// Languages are the file extensions the check claims, e.g. [".ts"].
 	Languages() []string
 	Gate() Gate
-	Available() bool
+	// Available reports whether the check could run in that project. The
+	// directory is a parameter because a project-local install (a module's
+	// node_modules/.bin, a pinned jar) beats a global one, and a probe run
+	// in Hex's own directory would miss it.
+	Available(work_dir string) bool
 	Run(ctx context.Context, request Request) ([]Diagnostic, error)
 }
 
@@ -68,7 +80,7 @@ func runAdapters(
 		if len(request.pathsFor(adapter.Languages())) == 0 {
 			continue
 		}
-		if !adapter.Available() {
+		if !adapter.Available(request.WorkDir) {
 			skipped = append(skipped, adapter.Name()+" not installed")
 			continue
 		}
@@ -235,6 +247,25 @@ func resolveBinary(work_dir string, name string) string {
 		return path
 	}
 	return ""
+}
+
+// probeBinary is resolveBinary behind a process-wide memo. Available() is asked
+// on every turn for every adapter whose language a changed file uses, and the
+// answer changes at most once per project — when a dependency is installed —
+// so the probe is paid once per tool per project instead of once per turn.
+func probeBinary(work_dir string, name string) string {
+	key := work_dir + "\x00" + name
+	probes_mu.Lock()
+	if found, ok := probes[key]; ok {
+		probes_mu.Unlock()
+		return found
+	}
+	probes_mu.Unlock()
+	found := resolveBinary(work_dir, name)
+	probes_mu.Lock()
+	probes[key] = found
+	probes_mu.Unlock()
+	return found
 }
 
 func adapterTimeout() time.Duration {

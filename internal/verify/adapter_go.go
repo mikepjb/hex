@@ -29,8 +29,8 @@ func (adapter *GoFmtAdapter) Gate() Gate {
 	return GateLint
 }
 
-func (adapter *GoFmtAdapter) Available() bool {
-	return resolveBinary(".", "gofmt") != ""
+func (adapter *GoFmtAdapter) Available(work_dir string) bool {
+	return probeBinary(work_dir, "gofmt") != ""
 }
 
 func (adapter *GoFmtAdapter) Run(
@@ -163,8 +163,8 @@ func (adapter *GoVetAdapter) Slow() bool {
 	return true
 }
 
-func (adapter *GoVetAdapter) Available() bool {
-	return resolveBinary(".", "go") != ""
+func (adapter *GoVetAdapter) Available(work_dir string) bool {
+	return probeBinary(work_dir, "go") != ""
 }
 
 func (adapter *GoVetAdapter) Run(

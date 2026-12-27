@@ -122,7 +122,7 @@ func TestResolveJavaFormatJarPrefersProjectRoot(t *testing.T) {
 func TestJavaFmtAdapterIsUnavailableWithoutJar(t *testing.T) {
 	t.Setenv("JAVA_FMT_JAR", "")
 	adapter := &JavaFmtAdapter{}
-	if adapter.Available() {
+	if adapter.Available(".") {
 		t.Fatal("a repo with no jar must report the check as unavailable")
 	}
 }

@@ -24,8 +24,8 @@ func (adapter *ZigFmtAdapter) Gate() Gate {
 	return GateLint
 }
 
-func (adapter *ZigFmtAdapter) Available() bool {
-	return resolveBinary(".", "zig") != ""
+func (adapter *ZigFmtAdapter) Available(work_dir string) bool {
+	return probeBinary(work_dir, "zig") != ""
 }
 
 func (adapter *ZigFmtAdapter) Run(
@@ -92,8 +92,8 @@ func (adapter *ZigAstCheckAdapter) Gate() Gate {
 	return GateLint
 }
 
-func (adapter *ZigAstCheckAdapter) Available() bool {
-	return resolveBinary(".", "zig") != ""
+func (adapter *ZigAstCheckAdapter) Available(work_dir string) bool {
+	return probeBinary(work_dir, "zig") != ""
 }
 
 // Run checks the changed files one at a time: `zig ast-check` takes a single

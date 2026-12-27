@@ -27,8 +27,8 @@ func (adapter *BiomeAdapter) Gate() Gate {
 	return GateLint
 }
 
-func (adapter *BiomeAdapter) Available() bool {
-	return adapter.ConfigPath != "" && resolveBinary(".", "biome") != ""
+func (adapter *BiomeAdapter) Available(work_dir string) bool {
+	return adapter.ConfigPath != "" && probeBinary(work_dir, "biome") != ""
 }
 
 func (adapter *BiomeAdapter) Run(

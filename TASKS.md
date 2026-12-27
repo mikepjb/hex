@@ -7,11 +7,13 @@ as `[x]` in the commit that finishes them and are dropped from this list.
 
 _See VERIFICATION_PLAN.md in notes repo (ask user how to find it)_
 
-**Where to start in a new session:** the verification work landed in five
-blocks, ending at `verify: own the lsp connection instead of powernap's client`.
-The only untested piece is the jdtls launcher (`internal/verify/java_lsp.go`),
-so item 3 below — its tests — is the natural next block. Everything is
-committed; the tree is clean.
+**Where to start in a new session:** the verification work landed in eight
+blocks, ending at `verify: drop jdtls protocol logging, record what landed`.
+`Available` takes the project directory and goes through one process-wide
+binary probe, and the language server is killed as a process group. Everything
+is committed; the tree is clean. The largest remaining item is the config
+surface (`hex.yaml`), which is what unblocks adding a check or a server without
+a code change.
 
 Landed: the `Adapter` contract and registry, `Gate` on `Diagnostic`
 (`lint`/`diff-gate`/`project`), the fail-open probe (`node_modules/.bin` →
@@ -21,8 +23,10 @@ Java adapter (`google-java-format`, diff-scoped through `--lines`), the jdtls
 launcher (`java_lsp.go`), and our own LSP connection (`lsp_connection.go`,
 replacing powernap's client) with the session machinery: mark→notify→wait→settle,
 cold/warm grace, backoff, importer scan for cross-file breakage, idle eviction,
-`BindLSP` lifecycle. Adapters run in `Verify` only — post-turn and the `verify`
-tool — not on the per-edit inline path, which is heuristics only.
+`BindLSP` lifecycle. The server is spawned in its own process group so a kill
+reaches the children a JVM or a wrapper forks. Adapters run in `Verify` only —
+post-turn and the `verify` tool — not on the per-edit inline path, which is
+heuristics only.
 
 Adapters registered in `defaultAdapters()`: biome, gofmt, go vet, zig fmt,
 zig ast-check, google-java-format, typescript-language-server, jdtls. A check
@@ -56,20 +60,11 @@ re-running those integration paths (the tests skip when the tool is absent).
   opt-in `zig build test`, Go's opt-in `golangci-lint --new-from-rev=HEAD`.
   `gopls`/`zls` drop into the existing `lspServer` table (each needs a `Launch`
   func only if it needs more than a binary + fixed args).
-- [ ] **jdtls launcher tests:** `java_lsp.go` has no test file yet — the block
-  that landed it was over budget before tests. Cover: arg construction
-  (`jdtlsArgs`), `.sdkmanrc` version resolution walking up parent dirs, the
-  below-Java-21 candidate gate, `jdtlsLauncherJar` with and without the
-  versioned filename, `jdtlsWorkspaceDir` hashing, and workspace-dir creation.
-  There IS a live end-to-end check (jdtls → published diagnostic through
-  `startLSPClient`) but it needs an install: `HEX_JDTLS_HOME` + writable
-  `HEX_DATA_DIR`, so it was verified by hand rather than committed as a test.
-- [ ] **jdtls start-path details worth revisiting:** `-Dlog.protocol=true` and
-  `-Dlog.level=ALL` (inherited from `jdtlsw`) send the whole protocol log to
-  stderr, which our client now discards — wasted I/O, worth dropping or
-  scoping. jdtls also reports `The declared package "demo" does not match the
-  expected package ""` when a file's directory does not match its package
-  declaration; that is real but noisy on non-maven/gradle layouts.
+- [ ] **jdtls start-path details worth revisiting:** jdtls reports `The declared
+  package "demo" does not match the expected package ""` when a file's directory
+  does not match its package declaration; that is real but noisy on
+  non-maven/gradle layouts. (The `-Dlog.protocol`/`-Dlog.level` flags are gone —
+  they wrote to a stderr this client discards.)
 - [ ] **Config surface:** `hex.yaml` gains `verify.adapters` / `verify.checks`
   and `lsp:` (per-server `command`, `args`, `extensions`, `root_markers`,
   `env`, `init_options`, `disabled`, `timeout`), so a repo can add a check or
@@ -92,15 +87,6 @@ re-running those integration paths (the tests skip when the tool is absent).
   importers of the changed module stems. Transitive breakage, and importers
   that resolve through a barrel/`index` file or an alias (`@/…`), are missed.
   Fall back to changed-files-only if this proves noisy.
-- [ ] **Available() should use the memoised probe:** `lspAdapter.Available()`
-  still calls `resolveBinary` directly per turn; the memo lives in the manager
-  and is only consulted on the start path. `Available()` also probes the
-  process's directory rather than the project's (it is asked before a Request
-  is in hand), so a project-local server binary is not seen there.
-  Also: a hard kill (SIGKILL/crash) orphans language servers — fixing that
-  needs process-group kill, which `jsonrpc2` does not expose; our own
-  `lspConnection` now spawns the process, so `SysProcAttr{Setpgid: true}` plus
-  `kill(-pgid)` is now ours to add.
 - [ ] **Also need to support Python** — opt-in `ruff` adapter (not installed
   here, so it would probe-fail-open) plus a `python3 -m py_compile` tier for
   repos without ruff. A Python LSP would be `pyright`/`pylsp` in the

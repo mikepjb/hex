@@ -39,11 +39,11 @@ func (adapter *JavaFmtAdapter) Slow() bool {
 	return true
 }
 
-func (adapter *JavaFmtAdapter) Available() bool {
-	if resolveBinary(".", "java") == "" {
+func (adapter *JavaFmtAdapter) Available(work_dir string) bool {
+	if probeBinary(work_dir, "java") == "" {
 		return false
 	}
-	return adapter.jarFor(".") != ""
+	return adapter.jarFor(work_dir) != ""
 }
 
 // jarFor picks the jar to run: an explicit path when one was configured,

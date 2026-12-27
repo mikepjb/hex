@@ -41,15 +41,17 @@ func jdtlsLaunch(work_dir string) (lspLaunch, bool) {
 }
 
 // jdtlsArgs is the argument set jdtls is started with: the flags the jdtlsw
-// wrapper this replaces carried, minus its hardcoded JDK and its editor-owned
-// directories.
+// wrapper this replaces carried, minus its hardcoded JDK, its editor-owned
+// directories, and its protocol logging.
+//
+// -Dlog.protocol=true and -Dlog.level=ALL write the whole protocol log to
+// stderr, and this client discards stderr: on a cold start that is hundreds of
+// kilobytes of formatting and writing for output nothing ever reads.
 func jdtlsArgs(launcher string, config_dir string, work_dir string) []string {
 	args := []string{
 		"-Declipse.application=org.eclipse.jdt.ls.core.id1",
 		"-Dosgi.bundles.defaultStartLevel=4",
 		"-Declipse.product=org.eclipse.jdt.ls.core.product",
-		"-Dlog.protocol=true",
-		"-Dlog.level=ALL",
 		// Keep the generated .project/.classpath out of the project root: they
 		// would land in the working tree and be charged to the block's diff.
 		"-Djava.import.generatesMetadataFilesAtProjectRoot=false",

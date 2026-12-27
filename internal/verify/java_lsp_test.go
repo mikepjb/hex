@@ -26,6 +26,13 @@ func TestJdtlsArgsCarryApplicationProductAndWorkspace(t *testing.T) {
 			t.Fatalf("expected %q in %v", want, args)
 		}
 	}
+	// The protocol log carries the whole session to stderr, which this client
+	// discards: it is I/O nothing reads, so it must not come back.
+	for _, unwanted := range []string{"-Dlog.protocol=true", "-Dlog.level=ALL"} {
+		if strings.Contains(joined, unwanted) {
+			t.Fatalf("%q is logged to a stream nobody reads: %v", unwanted, args)
+		}
+	}
 	// The launcher takes its jar, configuration and data dir as bare flags
 	// after the -jar, in that order, with nothing trailing.
 	tail := args[len(args)-6:]

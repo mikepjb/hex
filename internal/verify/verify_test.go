@@ -378,10 +378,10 @@ type fakeAdapter struct {
 	ran       bool
 }
 
-func (adapter *fakeAdapter) Name() string        { return adapter.name }
-func (adapter *fakeAdapter) Languages() []string { return adapter.languages }
-func (adapter *fakeAdapter) Gate() Gate          { return GateLint }
-func (adapter *fakeAdapter) Available() bool     { return adapter.available }
+func (adapter *fakeAdapter) Name() string          { return adapter.name }
+func (adapter *fakeAdapter) Languages() []string   { return adapter.languages }
+func (adapter *fakeAdapter) Gate() Gate            { return GateLint }
+func (adapter *fakeAdapter) Available(string) bool { return adapter.available }
 func (adapter *fakeAdapter) Run(ctx context.Context, request Request) ([]Diagnostic, error) {
 	_ = ctx
 	_ = request
@@ -591,10 +591,10 @@ func TestFilterFindingsKeepsCrossFileFindingsOnlyForCrossFileChecks(t *testing.T
 
 type crossFileFake struct{ name string }
 
-func (adapter *crossFileFake) Name() string        { return adapter.name }
-func (adapter *crossFileFake) Languages() []string { return []string{".ts"} }
-func (adapter *crossFileFake) Gate() Gate          { return GateLint }
-func (adapter *crossFileFake) Available() bool     { return true }
+func (adapter *crossFileFake) Name() string          { return adapter.name }
+func (adapter *crossFileFake) Languages() []string   { return []string{".ts"} }
+func (adapter *crossFileFake) Gate() Gate            { return GateLint }
+func (adapter *crossFileFake) Available(string) bool { return true }
 func (adapter *crossFileFake) ReportsCrossFile() bool {
 	return true
 }
@@ -651,16 +651,30 @@ func TestLSPManagerBindStopsSessionsOnCancel(t *testing.T) {
 	t.Fatal("sessions must be stopped when the owner's context is cancelled")
 }
 
-// The binary probe is asked once per process, not once per turn.
-func TestLSPManagerProbeIsMemoised(t *testing.T) {
-	manager := newLSPManager()
-	first := manager.probe("/proj", "hex-nonexistent-server")
-	manager.probes["/proj\x00hex-nonexistent-server"] = "/cached/path"
-	second := manager.probe("/proj", "hex-nonexistent-server")
-	if first != "" {
-		t.Fatalf("expected the missing binary to resolve to empty, got %q", first)
+// The binary probe is asked once per process, not once per turn, and every
+// adapter shares the one answer: the same tool is asked about by the manager
+// and by the linter adapters that run beside it.
+func TestBinaryProbeIsMemoisedAcrossAdapters(t *testing.T) {
+	dir := t.TempDir()
+	// A project-local install must beat PATH, which is the whole reason the
+	// probe is per project rather than per process.
+	writeAt(t, filepath.Join(dir, "node_modules", ".bin", "hex-probe-tool"), "#!/bin/sh\n")
+	if got := probeBinary(dir, "hex-probe-tool"); got != filepath.Join(
+		dir, "node_modules", ".bin", "hex-probe-tool") {
+		t.Fatalf("expected the project-local binary, got %q", got)
 	}
-	if second != "/cached/path" {
-		t.Fatalf("expected the memoised path, got %q", second)
+	probes_mu.Lock()
+	probes[dir+"\x00hex-probe-tool"] = "/cached/path"
+	probes_mu.Unlock()
+	if got := probeBinary(dir, "hex-probe-tool"); got != "/cached/path" {
+		t.Fatalf("expected the memoised path, got %q", got)
+	}
+	// The manager's probe is the same memo, not a second cache.
+	manager := newLSPManager()
+	if got := manager.probe(dir, "hex-probe-tool"); got != "/cached/path" {
+		t.Fatalf("the manager must share the memo, got %q", got)
+	}
+	if got := probeBinary("/elsewhere", "hex-nonexistent-tool"); got != "" {
+		t.Fatalf("a missing tool must resolve to empty, got %q", got)
 	}
 }

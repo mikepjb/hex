@@ -50,6 +50,7 @@ func startLSPConnection(
 ) (*lspConnection, error) {
 	cmd := exec.CommandContext(ctx, command, args...)
 	cmd.Dir = work_dir
+	configureLSPProcess(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -149,12 +150,10 @@ func (connection *lspConnection) Notify(ctx context.Context, method string, para
 }
 
 // Close stops the server: the connection first, so the process gets a clean
-// EOF on stdin, then the process itself in case it ignores that.
+// EOF on stdin, then the process group in case it ignores that.
 func (connection *lspConnection) Close() {
 	_ = connection.conn.Close()
-	if connection.cmd.Process != nil {
-		_ = connection.cmd.Process.Kill()
-	}
+	killLSPProcess(connection.cmd)
 	_ = connection.cmd.Wait()
 }
 
