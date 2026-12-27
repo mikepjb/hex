@@ -37,6 +37,7 @@ func defaultAdapters() []Adapter {
 		&GoVetAdapter{},
 		&ZigFmtAdapter{},
 		&ZigAstCheckAdapter{},
+		&JavaFmtAdapter{JarPath: ResolveJavaFormatJar(".")},
 	)
 	return adapters
 }
