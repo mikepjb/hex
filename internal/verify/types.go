@@ -10,6 +10,15 @@ const (
 	// specially: alone it means "hand off", not "keep trying".
 	RuleDiffAdditionsMax string = "diff-additions-max"
 
+	// GateLint is a style or correctness finding the model should fix.
+	GateLint Gate = "lint"
+	// GateDiffGate is a workflow boundary; a violation ends the turn as a
+	// handoff instead of a retry.
+	GateDiffGate Gate = "diff-gate"
+	// GateProject is a repository-specific invariant. It is opt-in by
+	// definition: nothing repo-specific runs unless the repo configures it.
+	GateProject Gate = "project"
+
 	addition_count_default uint32 = 300
 	// advisory_band_divisor puts the "approaching the block budget" nudge in
 	// the last 1/5 of the added-line budget (240 of 300).
@@ -17,15 +26,24 @@ const (
 	line_length_default   uint32 = 100
 	func_length_default   uint32 = 70
 	timeout_ms_default    uint32 = 10_000
-	file_bytes_max        uint64 = 2 * 1024 * 1024
-	diff_bytes_max        uint64 = 16 * 1024 * 1024
-	tab_width_columns     uint32 = 4
+	// adapter_timeout_ms_default bounds one language check so no external tool
+	// can stretch a turn; a check that overruns is skipped, not failed.
+	adapter_timeout_ms_default uint32 = 5_000
+	// adapter_bytes_max caps tool output the same way diff_bytes_max caps git.
+	adapter_bytes_max uint64 = 8 * 1024 * 1024
+	file_bytes_max    uint64 = 2 * 1024 * 1024
+	diff_bytes_max    uint64 = 16 * 1024 * 1024
+	tab_width_columns uint32 = 4
 )
 
 type LineRange struct {
 	Start uint32 `json:"start"`
 	End   uint32 `json:"end"`
 }
+
+// Gate classifies how a diagnostic is enforced, so policy can differ without
+// every rule knowing about it.
+type Gate string
 
 // Diagnostic is a single rule violation. Every rule is a hard rule: there is
 // no advisory tier, so any diagnostic must be resolved before a turn ends.
@@ -36,6 +54,10 @@ type Diagnostic struct {
 	Column    uint32 `json:"column"`
 	Rule      string `json:"rule"`
 	Message   string `json:"message"`
+	// Gate is the enforcement class. It is not serialized: the rule name
+	// already identifies the gate, and the JSON report shape stays stable for
+	// the tool output the model reads.
+	Gate Gate `json:"-"`
 }
 
 func (diagnostic Diagnostic) Format() string {
@@ -55,6 +77,11 @@ type Options struct {
 	LineLengthMax     uint32
 	FunctionLengthMax uint32
 	TimeoutMsMax      uint32
+	// Adapters are the language checks to run beside the heuristic rules.
+	// Options carries them rather than Verify taking a second argument so
+	// every existing call site (CLI, tools, engine) gets the default set by
+	// only filling in DefaultOptions.
+	Adapters []Adapter
 }
 
 func DefaultOptions(work_dir string) Options {
@@ -64,6 +91,7 @@ func DefaultOptions(work_dir string) Options {
 		LineLengthMax:     line_length_default,
 		FunctionLengthMax: func_length_default,
 		TimeoutMsMax:      timeout_ms_default,
+		Adapters:          defaultAdapters(),
 	}
 }
 
@@ -74,6 +102,10 @@ type Report struct {
 	// It is guidance, not a rule: it is never a Diagnostic and never fails a
 	// call.
 	Advisory string `json:"advisory,omitempty"`
+	// Skipped names the language checks that did not run (missing binary,
+	// timeout, unparseable output). A skipped check means the report is
+	// incomplete, never that it is clean.
+	Skipped []string `json:"skipped,omitempty"`
 }
 
 // FormatText renders the report as plain text for chat transcripts, tool
@@ -83,6 +115,9 @@ func (report Report) FormatText() string {
 	fmt.Fprintf(&builder, "verify: %d added non-blank lines\n", report.AddedNonBlankLines)
 	if report.Advisory != "" {
 		fmt.Fprintf(&builder, "verify: %s\n", report.Advisory)
+	}
+	for _, note := range report.Skipped {
+		fmt.Fprintf(&builder, "verify: %s\n", note)
 	}
 	if len(report.Diagnostics) == 0 {
 		builder.WriteString("verify: clean, no diagnostics")
@@ -126,6 +161,21 @@ func (report Report) HandoffOnly() bool {
 		if diagnostic.Rule != RuleDiffAdditionsMax {
 			return false
 		}
+		if gateOf(diagnostic) != GateDiffGate {
+			return false
+		}
 	}
 	return true
+}
+
+// gateOf reports the diagnostic's enforcement class, falling back to the rule
+// name so callers that construct a Diagnostic by hand still classify correctly.
+func gateOf(diagnostic Diagnostic) Gate {
+	if diagnostic.Gate != "" {
+		return diagnostic.Gate
+	}
+	if diagnostic.Rule == RuleDiffAdditionsMax {
+		return GateDiffGate
+	}
+	return GateLint
 }

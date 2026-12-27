@@ -66,6 +66,13 @@ func Verify(ctx context.Context, options Options) (Report, error) {
 		diags := CheckFile(path, content, diff_result.RangesByPath[path], options)
 		report.Diagnostics = append(report.Diagnostics, diags...)
 	}
+
+	adapter_diags, skipped := runAdapters(ctx, options.Adapters, Request{
+		WorkDir: options.WorkDir,
+		Ranges:  diff_result.RangesByPath,
+	})
+	report.Diagnostics = append(report.Diagnostics, adapter_diags...)
+	report.Skipped = skipped
 	return report, nil
 }
 

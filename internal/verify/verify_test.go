@@ -336,3 +336,110 @@ func TestParseUnifiedDiffChargesNotesDocsToBudget(t *testing.T) {
 		}
 	}
 }
+
+func TestFilterToRangesDropsUntouchedFindings(t *testing.T) {
+	diagnostics := []Diagnostic{
+		{Path: "src/App.jsx", LineStart: 5, Rule: "lint/style/useConst"},
+		{Path: "src/App.jsx", LineStart: 40, Rule: "lint/style/useConst"},
+		{Path: "src/Other.jsx", LineStart: 5, Rule: "lint/style/useConst"},
+	}
+	ranges := map[string][]LineRange{
+		"src/App.jsx": {{Start: 4, End: 6}},
+	}
+	kept := filterToRanges(diagnostics, ranges)
+	if len(kept) != 1 || kept[0].LineStart != 5 || kept[0].Path != "src/App.jsx" {
+		t.Fatalf("expected only the finding inside the hunk, got %+v", kept)
+	}
+}
+
+func TestRequestPathsForClaimsOnlyChangedFiles(t *testing.T) {
+	request := Request{Ranges: map[string][]LineRange{
+		"src/App.jsx":       {{Start: 1, End: 2}},
+		"src/util.ts":       {{Start: 1, End: 2}},
+		"README.md":         {{Start: 1, End: 2}},
+		"node_modules/a.js": {{Start: 1, End: 2}},
+	}}
+	adapter := &BiomeAdapter{ConfigPath: "baseline.biome.json"}
+	paths := request.pathsFor(adapter.Languages())
+	if len(paths) != 2 || paths[0] != "src/App.jsx" || paths[1] != "src/util.ts" {
+		t.Fatalf("expected the two claimed source paths, got %v", paths)
+	}
+}
+
+// fakeAdapter records whether it ran and returns canned findings.
+type fakeAdapter struct {
+	name      string
+	languages []string
+	available bool
+	findings  []Diagnostic
+	err       error
+	ran       bool
+}
+
+func (adapter *fakeAdapter) Name() string        { return adapter.name }
+func (adapter *fakeAdapter) Languages() []string { return adapter.languages }
+func (adapter *fakeAdapter) Gate() Gate          { return GateLint }
+func (adapter *fakeAdapter) Available() bool     { return adapter.available }
+func (adapter *fakeAdapter) Run(ctx context.Context, request Request) ([]Diagnostic, error) {
+	_ = ctx
+	_ = request
+	adapter.ran = true
+	return adapter.findings, adapter.err
+}
+
+func TestRunAdaptersFailsOpenWhenToolMissing(t *testing.T) {
+	adapter := &fakeAdapter{
+		name:      "missing-tool",
+		languages: []string{".ts"},
+		available: false,
+		findings:  []Diagnostic{{Path: "src/a.ts", LineStart: 1, Rule: "boom"}},
+	}
+	request := Request{Ranges: map[string][]LineRange{"src/a.ts": {{Start: 1, End: 1}}}}
+	diagnostics, skipped := runAdapters(context.Background(), []Adapter{adapter}, request)
+	if len(diagnostics) != 0 {
+		t.Fatalf("a missing tool must never produce diagnostics, got %+v", diagnostics)
+	}
+	if adapter.ran {
+		t.Fatal("Run must not be called when the tool is unavailable")
+	}
+	if len(skipped) != 1 || !strings.Contains(skipped[0], "not installed") {
+		t.Fatalf("expected a skipped note, got %v", skipped)
+	}
+}
+
+func TestRunAdaptersSkipsWhenNoChangedFileMatches(t *testing.T) {
+	adapter := &fakeAdapter{
+		name:      "typescript-only",
+		languages: []string{".ts"},
+		available: true,
+		findings:  []Diagnostic{{Path: "README.md", LineStart: 1, Rule: "boom"}},
+	}
+	request := Request{Ranges: map[string][]LineRange{"README.md": {{Start: 1, End: 1}}}}
+	diagnostics, skipped := runAdapters(context.Background(), []Adapter{adapter}, request)
+	if len(diagnostics) != 0 || len(skipped) != 0 || adapter.ran {
+		t.Fatalf("adapter must not run outside its languages: %+v %v", diagnostics, skipped)
+	}
+}
+
+func TestParseBiomeReportDropsParseErrorsAndNormalisesPaths(t *testing.T) {
+	data := []byte(`{"diagnostics":[
+		{"severity":"error","category":"parse","message":"syntax",
+		 "location":{"path":"/repo/src/broken.ts","start":{"line":1,"column":1},
+		 "end":{"line":1,"column":2}}},
+		{"severity":"warn","category":"lint/style/useConst","message":"use const",
+		 "location":{"path":"/repo/src/ok.ts","start":{"line":4,"column":3},
+		 "end":{"line":4,"column":9}}}
+	]}`)
+	diagnostics, err := parseBiomeReport(data, "/repo")
+	if err != nil {
+		t.Fatalf("parse failed: %v", err)
+	}
+	if len(diagnostics) != 1 {
+		t.Fatalf("expected the parse error to be dropped, got %+v", diagnostics)
+	}
+	found := diagnostics[0]
+	if found.Path != "src/ok.ts" || found.LineStart != 4 || found.Column != 3 ||
+		found.Rule != "lint/style/useConst" || found.Gate != GateLint {
+		t.Fatalf("unexpected diagnostic: %+v", found)
+	}
+}

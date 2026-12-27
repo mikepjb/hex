@@ -1,0 +1,30 @@
+{
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "recommended": false,
+      "correctness": {
+        "noUnusedImports": "warn",
+        "noUnusedVariables": "warn",
+        "noConstAssign": "error",
+        "noSelfAssign": "error",
+        "useExhaustiveDependencies": "error"
+      },
+      "suspicious": {
+        "noDoubleEquals": "error",
+        "noAsyncPromiseExecutor": "error",
+        "noConsole": "warn"
+      },
+      "style": {
+        "useConst": "warn",
+        "useTemplate": "warn",
+        "noNonNullAssertion": "warn"
+      },
+      "complexity": {
+        "noForEach": "warn"
+      }
+    }
+  },
+  "formatter": { "enabled": false },
+  "assist": { "enabled": false }
+}
