@@ -71,7 +71,8 @@ as `[x]` in the commit that finishes them and are dropped from this list.
 - Evaluate whether a 100k configured context limit is enough in practice now
   that Hex compacts older turns into a checkpoint.
 - todos should be on the right hand side, also generally we have too much in the
-  status bar now so need to re-think it's presentation (i.e cache hits etc)
+  status bar now so need to re-think it's presentation (cost and cache hit/miss
+  are gone as of dfbbd36, needs another pass)
 - Occassionally getting 401 invalid token: token has invalid claims: token is
   expired.
 - suspect our verification step or something is eating a ton of context, have a

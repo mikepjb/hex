@@ -1429,18 +1429,10 @@ func (app *App) statusLeft(snap engine.StateSnapshot) string {
 		}
 	}
 	stats := fmt.Sprintf(
-		"%s / %s $%.3f",
+		"%s / %s",
 		formatTokens(snap.Session.Usage.ContextTokens),
 		formatTokens(snap.Session.Usage.ContextWindow),
-		snap.Session.Usage.CostUSD,
 	)
-	if usage := snap.Session.Usage; usage.CacheUsageRounds > 0 {
-		stats += fmt.Sprintf(
-			" · cache %s hit / %s miss",
-			formatTokens(usage.CacheReadTokens),
-			formatTokens(usage.CacheMissTokens),
-		)
-	}
 	if cwd == "" {
 		return stats
 	}
