@@ -9,8 +9,10 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"hex/internal/engine"
+	"hex/internal/provider"
 	"hex/internal/sandbox"
 )
 
@@ -21,13 +23,52 @@ type cappedBuffer struct {
 	tail      []byte
 	tail_next int
 	total     int64
+	// preview holds the last preview_limit bytes written, in order, so a live
+	// echo can sample the streaming tail without assembling the head/tail view
+	// the finished result needs.
+	preview []byte
+	// preview_limit bounds the retained tail; zero keeps no preview.
+	preview_limit int
+	// preview_sent is when the preview was last handed to on_output, so a
+	// burst of writes cannot flood the engine with snapshot updates.
+	preview_sent time.Time
+	// on_output runs after each sampled write with the buffered preview, when
+	// the tool is streaming its output to the transcript while it runs.
+	on_output func(preview string)
 }
 
 func (b *cappedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
+	n := b.writeLocked(p)
+	callback, preview := b.takePreviewLocked()
+	b.mu.Unlock()
+	if callback != nil {
+		callback(preview)
+	}
+	return n, nil
+}
+
+// takePreviewLocked decides whether this write deserves a transcript update. A
+// chatty command writes thousands of times a second and every update copies the
+// engine snapshot into the TUI, so the streaming tail is sampled at most once
+// per preview_interval. The first write always samples, so a tool row appears
+// with its output as soon as the command says anything.
+func (b *cappedBuffer) takePreviewLocked() (func(string), string) {
+	if b.on_output == nil {
+		return nil, ""
+	}
+	now := time.Now()
+	if !b.preview_sent.IsZero() && now.Sub(b.preview_sent) < bash_preview_interval {
+		return nil, ""
+	}
+	b.preview_sent = now
+	return b.on_output, trimPartialRune(string(b.preview))
+}
+
+func (b *cappedBuffer) writeLocked(p []byte) int {
 	n := len(p)
 	b.total += int64(n)
+	b.appendPreviewLocked(p)
 	head_limit := b.limit / 2
 	tail_limit := b.limit - head_limit
 	keep := min(n, head_limit-len(b.head))
@@ -36,7 +77,7 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 	if len(p) >= tail_limit {
 		b.tail = append(b.tail[:0], p[len(p)-tail_limit:]...)
 		b.tail_next = 0
-		return n, nil
+		return n
 	}
 	keep = min(len(p), tail_limit-len(b.tail))
 	b.tail = append(b.tail, p[:keep]...)
@@ -46,7 +87,33 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 		copy(b.tail, p[first:])
 		b.tail_next = (b.tail_next + len(p)) % tail_limit
 	}
-	return n, nil
+	return n
+}
+
+func (b *cappedBuffer) appendPreviewLocked(p []byte) {
+	if b.preview_limit <= 0 {
+		return
+	}
+	b.preview = append(b.preview, p...)
+	if extra := len(b.preview) - b.preview_limit; extra > 0 {
+		b.preview = append(b.preview[:0], b.preview[extra:]...)
+	}
+}
+
+// trimPartialRune drops a trailing incomplete UTF-8 sequence from a byte slice
+// cut at an arbitrary offset. The preview tail is sampled mid-write, so the
+// last rune can be half-written; showing it would put a replacement glyph in
+// the transcript until the next chunk arrives.
+func trimPartialRune(text string) string {
+	for back := 1; back <= utf8.UTFMax && back <= len(text); back++ {
+		if utf8.RuneStart(text[len(text)-back]) {
+			if utf8.FullRuneInString(text[len(text)-back:]) {
+				return text
+			}
+			return text[:len(text)-back]
+		}
+	}
+	return text
 }
 
 func (b *cappedBuffer) String() string {
@@ -76,12 +143,12 @@ func bashFailureDetail(wait_err error, context_err error, timeout_ms uint32) str
 	}
 }
 
-func (reg *Registry) execBash(ctx context.Context, raw_args string) engine.ToolExecution {
+func (reg *Registry) execBash(ctx context.Context, call provider.ToolCall) engine.ToolExecution {
 	var args struct {
 		Command   string `json:"command"`
 		TimeoutMs uint32 `json:"timeout_ms"`
 	}
-	if err := json.Unmarshal([]byte(raw_args), &args); err != nil {
+	if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil {
 		return toolError("bash", err)
 	}
 	if err := sandbox.CheckBashCommand(args.Command); err != nil {
@@ -101,6 +168,7 @@ func (reg *Registry) execBash(ctx context.Context, raw_args string) engine.ToolE
 
 	cmd := sandbox.WrapCommand(run_ctx, reg.hex_exe, reg.policy, args.Command)
 	output_buf := &cappedBuffer{limit: int(bash_output_max)}
+	reg.attachLiveOutput(output_buf, call.ID)
 	cmd.Stdout = output_buf
 	cmd.Stderr = output_buf
 

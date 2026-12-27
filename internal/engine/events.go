@@ -74,7 +74,7 @@ func cloneVerifyReport(report *verify.Report) *verify.Report {
 // recordEventLocked appends an event for every state transition. Streaming
 // deltas are skipped: they fire per token and would flush the whole window.
 func (eng *Engine) recordEventLocked(kind string) {
-	if kind == "thinking_delta" || kind == "text_delta" {
+	if kind == "thinking_delta" || kind == "text_delta" || kind == "tool_output" {
 		return
 	}
 	eng.next_event_seq++

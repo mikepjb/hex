@@ -592,3 +592,29 @@ func TestContextReadoutGrowsWithTranscript(t *testing.T) {
 		t.Fatalf("readout did not grow with the transcript: %d -> %d", before, after)
 	}
 }
+
+// TestEngineLiveToolOutputFeedsRunningRow: a running tool's streamed tail is
+// attached to the active row so the transcript can show what it is printing,
+// and a chunk that arrives after the call finished is ignored rather than
+// resurrecting a removed row.
+func TestEngineLiveToolOutputFeedsRunningRow(t *testing.T) {
+	eng := New(Options{ProviderName: "fake", ModelName: "luna"})
+	eng.mu.Lock()
+	eng.active_tools = []ToolActivity{{
+		ID: "t1", Name: "bash", Summary: "bash make test", Status: ToolRunning,
+	}}
+	eng.mu.Unlock()
+
+	eng.SetActiveToolOutput("t1", "go build ./...\n")
+	if got := eng.Snapshot().ActiveTools[0].Preview; got != "go build ./...\n" {
+		t.Fatalf("expected the streamed tail on the row, got %q", got)
+	}
+
+	eng.mu.Lock()
+	eng.active_tools = removeToolActivity(eng.active_tools, "t1")
+	eng.mu.Unlock()
+	eng.SetActiveToolOutput("t1", "late chunk")
+	if got := len(eng.Snapshot().ActiveTools); got != 0 {
+		t.Fatalf("expected a late chunk to be dropped, got %d active tools", got)
+	}
+}

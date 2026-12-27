@@ -415,6 +415,7 @@ func buildRuntimeFull(
 		eng.StartSubagent,
 		eng.AppendSubagentChild,
 	)
+	registry.SetToolOutput(eng.SetActiveToolOutput)
 	return &runtimeBundle{
 		engine: eng, auth_store: auth_store, cfg_path: cfg_path, cfg: cfg,
 		profile: resolved_profile, cache: cache, hostname: hostname,

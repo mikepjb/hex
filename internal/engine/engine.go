@@ -673,6 +673,25 @@ func (eng *Engine) handleStreamEvent(event provider.Event) {
 	}
 }
 
+// SetActiveToolOutput records the streaming tail of a running tool so the
+// transcript can show what it is printing. It is a no-op for a call that is no
+// longer active: a tool killed by a cancel can still flush one last chunk.
+func (eng *Engine) SetActiveToolOutput(call_id string, output string) {
+	eng.mu.Lock()
+	defer eng.mu.Unlock()
+	for idx := range eng.active_tools {
+		if eng.active_tools[idx].ID != call_id {
+			continue
+		}
+		if eng.active_tools[idx].Preview == output {
+			return
+		}
+		eng.active_tools[idx].Preview = output
+		break
+	}
+	eng.notifyLocked("tool_output")
+}
+
 func (eng *Engine) StartSubagent(call_id string, label string, access string, task string) {
 	eng.mu.Lock()
 	for idx := range eng.active_tools {

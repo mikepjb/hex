@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"hex/internal/provider"
 )
@@ -96,5 +97,78 @@ func TestCappedBufferRetainsFullOutputAtLimit(t *testing.T) {
 	}
 	if got := buf.String(); got != input {
 		t.Fatalf("want exact output at limit, got %d bytes", len(got))
+	}
+}
+
+// TestCappedBufferPreviewKeepsTailOnly: the live echo holds only the newest
+// bytes so a long-running command cannot grow the snapshot the TUI copies, and
+// it never hands out a half-written rune.
+func TestCappedBufferPreviewKeepsTailOnly(t *testing.T) {
+	var previews []string
+	buf := &cappedBuffer{limit: int(bash_output_max), preview_limit: 16}
+	buf.on_output = func(preview string) { previews = append(previews, preview) }
+	_, _ = buf.Write([]byte(strings.Repeat("a", 32<<10)))
+	// The echo is throttled, so clear the sample clock to see the next write.
+	buf.mu.Lock()
+	buf.preview_sent = time.Time{}
+	buf.mu.Unlock()
+	_, _ = buf.Write([]byte("🦀"))
+
+	if len(previews) < 2 {
+		t.Fatalf("expected first and last write echoed, got %d previews", len(previews))
+	}
+	for _, preview := range previews {
+		if len(preview) > 16 || !utf8.ValidString(preview) {
+			t.Fatalf("preview %q broke the tail cap or rune boundary", preview)
+		}
+	}
+	if got := previews[0]; got != strings.Repeat("a", 16) {
+		t.Fatalf("want the newest bytes echoed, got %q", got)
+	}
+	if got := buf.String(); !strings.Contains(got, "🦀") {
+		t.Fatalf("finished result lost the streamed rune: %q", got)
+	}
+}
+
+// TestCappedBufferPreviewIsSampled: a chatty command writes far faster than a
+// transcript can redraw, so the echo is throttled instead of firing per write.
+func TestCappedBufferPreviewIsSampled(t *testing.T) {
+	calls := 0
+	buf := &cappedBuffer{limit: int(bash_output_max), preview_limit: 64}
+	buf.on_output = func(string) { calls++ }
+	for range 5000 {
+		_, _ = buf.Write([]byte("tick\n"))
+	}
+	if calls == 0 || calls > 2 {
+		t.Fatalf("expected the burst sampled down to one echo, got %d", calls)
+	}
+}
+
+// TestBashStreamsOutputToLiveEcho: the registry hands a running command's tail
+// to the callback the engine registers, under the running call's id.
+func TestBashStreamsOutputToLiveEcho(t *testing.T) {
+	work_dir := t.TempDir()
+	reg, err := NewRegistry(work_dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var previews []string
+	reg.SetToolOutput(func(call_id string, output string) {
+		if call_id != "call_1" {
+			t.Errorf("expected the running call id, got %q", call_id)
+		}
+		previews = append(previews, output)
+	})
+
+	res := reg.Execute(context.Background(), provider.ToolCall{
+		ID:        "call_1",
+		Name:      "bash",
+		Arguments: `{"command":"echo hello","timeout_ms":5000}`,
+	})
+	if res.IsError || strings.TrimSpace(res.Output) != "hello" {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	if len(previews) == 0 || strings.TrimSpace(previews[len(previews)-1]) != "hello" {
+		t.Fatalf("expected the live echo to carry the output, got %q", previews)
 	}
 }

@@ -1020,3 +1020,32 @@ func TestRunningToolRowCarriesAnimatedCrystal(t *testing.T) {
 		t.Fatalf("expected a finished tool row to lead with the check, got %q", row)
 	}
 }
+
+// TestRunningToolRowShowsLiveOutputBox: while a tool streams output the row
+// carries a box with the newest lines, and finishing the tool drops the box
+// because the result itself becomes a transcript entry.
+func TestRunningToolRowShowsLiveOutputBox(t *testing.T) {
+	app := NewApp(engine.New(engine.Options{}), "#78a9ff")
+	app.SetSize(80, 28)
+	running := engine.ToolActivity{
+		ID: "t1", Name: "bash", Summary: "bash make test",
+		Preview: "go build ./...\nok  hex/internal/engine\n", Status: engine.ToolRunning,
+	}
+	lines := app.renderActiveTool(running, 76)
+	joined := StripANSI(strings.Join(lines, "\n"))
+	if !strings.Contains(joined, "go build ./...") ||
+		!strings.Contains(joined, "ok  hex/internal/engine") {
+		t.Fatalf("expected live output under the running tool row, got %q", joined)
+	}
+	for _, row := range lines {
+		if got := visibleWidth(row); got > 76 {
+			t.Fatalf("live output row overflowed the chat width: %d cols in %q", got, row)
+		}
+	}
+	done := running
+	done.Status = engine.ToolDone
+	finished := StripANSI(strings.Join(app.renderActiveTool(done, 76), "\n"))
+	if finished != "✓ bash make test" {
+		t.Fatalf("expected the finished row to drop the live box, got %q", finished)
+	}
+}

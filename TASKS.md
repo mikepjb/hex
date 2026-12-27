@@ -81,3 +81,6 @@ as `[x]` in the commit that finishes them and are dropped from this list.
   in this harness.
 - consider adding some kind of worktree setup so you can run multiple sessions
   on the same project without them intefering with each other.
+- add a tool call or /skill to raise a draft PR with specific requirements about
+  what is said/raised
+- need to be able to recover from those ocassional 401 token.. something errors

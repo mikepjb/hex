@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"hex/internal/engine"
 	"hex/internal/provider"
@@ -26,6 +27,13 @@ const (
 	bash_output_max     int64  = 256 << 10
 	bash_timeout_ms_def uint32 = 30_000
 	bash_timeout_ms_max uint32 = 120_000
+	// bash_preview_bytes_max caps the streaming tail kept for the live echo, so
+	// a chatty command cannot grow the snapshot the TUI copies every frame.
+	bash_preview_bytes_max int = 4 << 10
+	// bash_preview_interval is the shortest gap between two live echoes. Every
+	// echo copies the whole engine snapshot, so sampling at write rate would
+	// spend the CPU that a cheap live view is meant to save.
+	bash_preview_interval time.Duration = 100 * time.Millisecond
 )
 
 type Registry struct {
@@ -37,9 +45,12 @@ type Registry struct {
 	subagent_run SubagentRunner
 	subagent_on  func(string, string, string, string)
 	child_on     func(string, engine.Entry)
-	schedules    *schedule.Store
-	verifier     VerifyFunc
-	verify_mu    *sync.Mutex
+	// tool_output streams a running tool's output to the transcript, when the
+	// owner of the registry (the engine) asked for it.
+	tool_output func(call_id string, output string)
+	schedules   *schedule.Store
+	verifier    VerifyFunc
+	verify_mu   *sync.Mutex
 	// edit_diagnostics_on reports whether write/edit run the per-file rule
 	// checks inline, so rule violations surface on the edit that caused them.
 	edit_diagnostics_on bool
@@ -67,6 +78,32 @@ func (reg *Registry) SetSubagentRunner(runner SubagentRunner) {
 	reg.mu.Lock()
 	reg.subagent_run = runner
 	reg.mu.Unlock()
+}
+
+// SetToolOutput enables live output for running tools: every chunk a tool
+// streams is handed to on_output along with the call id, so the transcript can
+// show what a long command is printing while it runs. A nil callback turns it
+// off again.
+func (reg *Registry) SetToolOutput(on_output func(call_id string, output string)) {
+	reg.mu.Lock()
+	reg.tool_output = on_output
+	reg.mu.Unlock()
+}
+
+// attachLiveOutput routes a running tool's output to the registered callback.
+// The buffer keeps only the tail (bash_preview_bytes_max) because a live echo
+// shows the newest lines, not the whole stream.
+func (reg *Registry) attachLiveOutput(buf *cappedBuffer, call_id string) {
+	reg.mu.RLock()
+	callback := reg.tool_output
+	reg.mu.RUnlock()
+	if callback == nil {
+		return
+	}
+	buf.preview_limit = bash_preview_bytes_max
+	buf.on_output = func(preview string) {
+		callback(call_id, preview)
+	}
 }
 
 func (reg *Registry) SetSubagentCallbacks(
@@ -260,7 +297,7 @@ func (reg *Registry) Execute(ctx context.Context, call provider.ToolCall) engine
 	case "grep":
 		return reg.execGrep(ctx, call.Arguments)
 	case "bash":
-		return reg.execBash(ctx, call.Arguments)
+		return reg.execBash(ctx, call)
 	case "todo":
 		return reg.execTodo(call.Arguments)
 	case "verify":
