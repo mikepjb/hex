@@ -316,9 +316,36 @@ func applyDefaults(cfg *Config) {
 	}
 	if len(cfg.Providers) == 0 {
 		cfg.Providers = defaults.Providers
+	} else {
+		applyProviderDefaults(cfg.Providers, defaults.Providers)
 	}
 	if len(cfg.Models) == 0 && len(cfg.Profiles) == 0 {
 		cfg.Models = defaults.Models
+	}
+}
+
+// applyProviderDefaults fills in the per-provider built-in settings a config
+// entry left unset. A config that declares `google: {base_url: ...}` is
+// describing where to reach Google, not re-declaring which env var holds its
+// key or which wire protocol it speaks: dropping the whole built-in entry
+// because the provider map was non-empty left api_key_env empty, so no
+// credential was ever resolved and the request went out with no bearer at all.
+func applyProviderDefaults(providers map[string]Provider, defaults map[string]Provider) {
+	for name, provider := range providers {
+		builtin, ok := defaults[name]
+		if !ok {
+			continue
+		}
+		if strings.TrimSpace(provider.APIKeyEnv) == "" {
+			provider.APIKeyEnv = builtin.APIKeyEnv
+		}
+		if strings.TrimSpace(provider.Protocol) == "" {
+			provider.Protocol = builtin.Protocol
+		}
+		if strings.TrimSpace(provider.BaseURL) == "" {
+			provider.BaseURL = builtin.BaseURL
+		}
+		providers[name] = provider
 	}
 }
 

@@ -158,6 +158,71 @@ providers:
 	}
 }
 
+// A config that lists a built-in provider to say where it lives must keep the
+// built-in api_key_env and protocol. Dropping them sent every request out with
+// no bearer at all, which the provider reports as 401 missing authorization
+// (Hyper) or 404 (Google's OpenAI-compat endpoint, which answers an
+// unauthenticated /models with NOT_FOUND).
+func TestLoadKeepsBuiltinProviderDefaults(t *testing.T) {
+	yaml_text := `
+models:
+  - hyper/prism
+providers:
+  hyper:
+    base_url: https://hyper.charm.land/v1
+  openai:
+    base_url: https://api.openai.com/v1
+  google:
+    base_url: https://generativelanguage.googleapis.com/v1beta/openai
+`
+	cfg_path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(cfg_path, []byte(yaml_text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(cfg_path)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+
+	for name, want := range map[string]string{
+		"hyper":  "HYPER_API_KEY",
+		"openai": "OPENAI_API_KEY",
+		"google": "GEMINI_API_KEY",
+	} {
+		if got := cfg.Providers[name].APIKeyEnv; got != want {
+			t.Fatalf("provider %q api_key_env = %q, want %q", name, got, want)
+		}
+	}
+	if got := cfg.Providers["openai"].Protocol; got != "openai-responses" {
+		t.Fatalf("openai protocol = %q, want openai-responses", got)
+	}
+
+	// An explicit choice still wins over the built-in.
+	explicit_path := filepath.Join(t.TempDir(), "config.yaml")
+	explicit := `
+models:
+  - openai/sol
+providers:
+  openai:
+    base_url: https://api.openai.com/v1
+    api_key_env: WORK_OPENAI_KEY
+    protocol: openai-compat
+`
+	if err := os.WriteFile(explicit_path, []byte(explicit), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	explicit_cfg, err := Load(explicit_path)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if got := explicit_cfg.Providers["openai"].APIKeyEnv; got != "WORK_OPENAI_KEY" {
+		t.Fatalf("explicit api_key_env = %q, want WORK_OPENAI_KEY", got)
+	}
+	if got := explicit_cfg.Providers["openai"].Protocol; got != "openai-compat" {
+		t.Fatalf("explicit protocol = %q, want openai-compat", got)
+	}
+}
+
 func TestLoadRejectsUnknownFieldsAndBadProviders(t *testing.T) {
 	bad_path := filepath.Join(t.TempDir(), "bad.yaml")
 	if err := os.WriteFile(bad_path, []byte("unknown_key: true\n"), 0o600); err != nil {
