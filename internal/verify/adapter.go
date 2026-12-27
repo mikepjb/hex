@@ -131,16 +131,19 @@ func filterFindings(
 	return kept
 }
 
-// filterToRanges keeps only findings that land on a changed line. A tool sees
+// filterToRanges keeps only findings that overlap a changed line. A tool sees
 // whole files, so without this an edit to one line surfaces every pre-existing
-// violation in that file.
+// violation in that file. A finding that spans lines — a rewritten run, a
+// whole-file format finding — is kept when any line of the span changed.
 func filterToRanges(
 	diagnostics []Diagnostic,
 	ranges map[string][]LineRange,
 ) []Diagnostic {
 	var kept []Diagnostic
 	for _, diagnostic := range diagnostics {
-		if lineInRanges(diagnostic.LineStart, ranges[diagnostic.Path]) {
+		span_start := diagnostic.LineStart
+		span_end := max(diagnostic.LineEnd, span_start)
+		if rangeOverlaps(span_start, span_end, ranges[diagnostic.Path]) {
 			kept = append(kept, diagnostic)
 		}
 	}
@@ -151,12 +154,17 @@ func filterToRanges(
 // findings, so the exit code alone never means the run failed.
 type commandResult struct {
 	Stdout   []byte
+	Stderr   []byte
 	ExitCode int
 }
 
-// runCommandBounded runs a tool in work_dir, capping stdout at bytes_max. It
-// returns an error only when the tool could not be started or its output could
-// not be read; a non-zero exit is reported in the result.
+// runCommandBounded runs a tool in work_dir, capping stdout and stderr at
+// bytes_max. It returns an error only when the tool could not be started or
+// its output could not be read; a non-zero exit is reported in the result.
+//
+// Stderr is kept because some tools report there what others report on
+// stdout: `zig ast-check` prints its findings to stderr, so discarding it
+// would report a broken file as clean.
 func runCommandBounded(
 	ctx context.Context,
 	work_dir string,
@@ -171,7 +179,8 @@ func runCommandBounded(
 	if err != nil {
 		return commandResult{}, err
 	}
-	cmd.Stderr = io.Discard
+	stderr := &cappedBuffer{limit: bytes_max}
+	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
 		return commandResult{}, err
 	}
@@ -184,7 +193,7 @@ func runCommandBounded(
 	if uint64(len(data)) > bytes_max {
 		return commandResult{}, fmt.Errorf("%s output exceeded %d bytes", name, bytes_max)
 	}
-	result := commandResult{Stdout: data}
+	result := commandResult{Stdout: data, Stderr: stderr.Bytes()}
 	if wait_err != nil {
 		var exit_err *exec.ExitError
 		if !errorAs(wait_err, &exit_err) {
@@ -193,6 +202,26 @@ func runCommandBounded(
 		result.ExitCode = exit_err.ExitCode()
 	}
 	return result, nil
+}
+
+// cappedBuffer keeps at most limit bytes and silently drops the rest, so a
+// tool that floods stderr cannot grow a turn's memory without bound.
+type cappedBuffer struct {
+	data  []byte
+	limit uint64
+}
+
+func (buffer *cappedBuffer) Write(text []byte) (int, error) {
+	room := int(buffer.limit) - len(buffer.data)
+	if room > 0 {
+		buffer.data = append(buffer.data, text[:min(room, len(text))]...)
+	}
+	// Report everything as written: the tool is not at fault for our cap.
+	return len(text), nil
+}
+
+func (buffer *cappedBuffer) Bytes() []byte {
+	return buffer.data
 }
 
 // resolveBinary finds a tool the way a project would: its own node_modules

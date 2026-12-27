@@ -31,7 +31,13 @@ func defaultAdapters() []Adapter {
 	if config_path, err := baselineConfigPath(); err == nil {
 		adapters = append(adapters, &BiomeAdapter{ConfigPath: config_path})
 	}
-	adapters = append(adapters, &GoFmtAdapter{}, &GoVetAdapter{})
+	adapters = append(
+		adapters,
+		&GoFmtAdapter{},
+		&GoVetAdapter{},
+		&ZigFmtAdapter{},
+		&ZigAstCheckAdapter{},
+	)
 	return adapters
 }
 
