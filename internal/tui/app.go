@@ -842,37 +842,16 @@ func (app *App) renderTranscriptLinesWithMeta(
 // single-spaced while separating other blocks with one blank row. It returns
 // the kind of the last entry that actually rendered so the sections appended
 // after the transcript keep the same spacing rule.
+//
+// The join of the per-entry rows is memoised in the cache, so a frame where no
+// entry changed does not rebuild it: see entryRowCache.transcriptRows.
 func (app *App) appendEntryLines(
 	entries []engine.Entry,
 	inner_width int,
 ) ([]string, []string, engine.EntryKind) {
-	var lines []string
-	var keys []string
-	var prev_kind engine.EntryKind
 	app.transcript_cache.truncate(len(entries))
 	app.transcript_cache.reserve(len(entries))
-	// One reservation for the whole transcript: growing these two slices entry
-	// by entry copied the row array several times per frame, and after the row
-	// cache landed that copy was most of the remaining transcript render.
-	lines = make([]string, 0, app.transcript_cache.rowTotal())
-	keys = make([]string, 0, app.transcript_cache.rowTotal()+len(entries))
-	for index, entry := range entries {
-		rendered := app.transcript_cache.rowsFor(app, index, entry, inner_width)
-		if len(rendered) == 0 {
-			continue
-		}
-		if len(lines) > 0 && (prev_kind != engine.EntryTool || entry.Kind != engine.EntryTool) {
-			lines = append(lines, "")
-			keys = append(keys, "")
-		}
-		key := app.transcript_cache.expandKeyAt(index, entry)
-		lines = append(lines, rendered...)
-		for range rendered {
-			keys = append(keys, key)
-		}
-		prev_kind = entry.Kind
-	}
-	return lines, keys, prev_kind
+	return app.transcript_cache.transcriptRows(app, entries, inner_width)
 }
 
 // renderToolEntry draws a finished tool call: one summary row, its diff

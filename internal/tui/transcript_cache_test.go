@@ -162,3 +162,128 @@ func TestEntryExpandedShortCircuitsOnEmptyState(t *testing.T) {
 		t.Fatal("a folded entry reported expanded")
 	}
 }
+
+// The join memo is the cache's second half: the per-entry rows are memoised, and
+// so is the transcript they concatenate to. What it can get wrong is serving a
+// join that stopped matching the slots, so these pin the two ways a frame can
+// change the transcript: an entry that renders something new, and a running
+// block whose rows are never cached at all.
+func TestTranscriptJoinIsReusedWhileNothingChanges(t *testing.T) {
+	app, entries := replayThroughApp(t, 40)
+	first, keys := app.renderTranscriptLinesWithMeta(engine.StateSnapshot{
+		Session: engine.Session{Entries: entries},
+	}, bench_chat_in)
+	second, second_keys := app.renderTranscriptLinesWithMeta(engine.StateSnapshot{
+		Session: engine.Session{Entries: entries},
+	}, bench_chat_in)
+	if len(first) != len(second) || len(keys) != len(second_keys) {
+		t.Fatalf("warm frame changed the transcript shape: %d/%d rows, %d/%d keys",
+			len(first), len(second), len(keys), len(second_keys))
+	}
+	if !slices.Equal(first, second) || !slices.Equal(keys, second_keys) {
+		t.Fatal("warm frame did not reproduce the transcript rows and keys")
+	}
+	// The memo is the reason the warm frame is cheap, so it has to actually be
+	// the same slice: a copy here is the 160 KB the memo exists to skip.
+	if &first[0] != &second[0] {
+		t.Fatal("warm frame rebuilt the transcript join instead of reusing it")
+	}
+}
+
+// TestTranscriptJoinSurvivesALiveSplit covers the split between the transcript
+// and the sections appended after it: the live block is added by the caller, not
+// by the join, and must not write into the memoised rows the next frame reads.
+func TestTranscriptJoinSurvivesALiveSplit(t *testing.T) {
+	app, entries := replayThroughApp(t, 40)
+	quiet := engine.StateSnapshot{Session: engine.Session{Entries: entries}}
+	before, _ := app.renderTranscriptLinesWithMeta(quiet, bench_chat_in)
+
+	live := quiet
+	live.LiveContent = bench_prose
+	streamed, _ := app.renderTranscriptLinesWithMeta(live, bench_chat_in)
+	if len(streamed) <= len(before) {
+		t.Fatalf("live block added %d rows to a %d-row transcript", len(streamed), len(before))
+	}
+	// The transcript itself must be untouched: the live block was appended to a
+	// copy, not over the top of the memoised rows.
+	after, _ := app.renderTranscriptLinesWithMeta(quiet, bench_chat_in)
+	if !slices.Equal(before, after) {
+		t.Fatal("a live block overwrote the memoised transcript rows")
+	}
+}
+
+// TestTranscriptJoinInvalidatesOnRunningBlock: a running block draws the
+// spinner, so its rows are never cached and the join cannot be reused from the
+// previous frame.
+func TestTranscriptJoinInvalidatesOnRunningBlock(t *testing.T) {
+	app, entries := replayThroughApp(t, 40)
+	running := engine.Entry{
+		Kind:    engine.EntrySubagent,
+		Summary: "delegate_subagent",
+		Running: true,
+	}
+	entries = append(entries, running)
+	first, _ := app.renderTranscriptLinesWithMeta(engine.StateSnapshot{
+		Session: engine.Session{Entries: entries},
+	}, bench_chat_in)
+	entries[len(entries)-1].Running = false
+	entries[len(entries)-1].Label = "finished"
+	second, _ := app.renderTranscriptLinesWithMeta(engine.StateSnapshot{
+		Session: engine.Session{Entries: entries},
+	}, bench_chat_in)
+	if slices.Equal(first, second) {
+		t.Fatal("finishing a running block reused the join from its spinner frame")
+	}
+	if !strings.Contains(strings.Join(second, "\n"), "finished") {
+		t.Fatal("the finished block's rows are missing from the transcript")
+	}
+}
+
+// TestTranscriptJoinInvalidatesOnWidthChange pins the join's width: a resize
+// re-renders every block, so the join cannot be reused at the new width.
+func TestTranscriptJoinInvalidatesOnWidthChange(t *testing.T) {
+	app, entries := replayThroughApp(t, 40)
+	snap := engine.StateSnapshot{Session: engine.Session{Entries: entries}}
+	narrow, _ := app.renderTranscriptLinesWithMeta(snap, bench_chat_in-20)
+	wide, _ := app.renderTranscriptLinesWithMeta(snap, bench_chat_in)
+	if slices.Equal(narrow, wide) {
+		t.Fatal("a resize reused the join rendered at the old width")
+	}
+	// And going back to the original width must reproduce it, not serve the
+	// narrower rows the resize left in the join.
+	again, _ := app.renderTranscriptLinesWithMeta(snap, bench_chat_in)
+	if !slices.Equal(wide, again) {
+		t.Fatal("resizing back did not reproduce the wider join")
+	}
+}
+
+// TestTranscriptJoinInvalidatesOnRewriteInPlace covers the transcript entry the
+// engine rewrites rather than appends: the join is only valid while every slot
+// still matches its entry, so a rewritten slot must force the rebuild even
+// though the slot count, the width and the expansion state never moved.
+func TestTranscriptJoinInvalidatesOnRewriteInPlace(t *testing.T) {
+	app, entries := replayThroughApp(t, 40)
+	snap := engine.StateSnapshot{Session: engine.Session{Entries: entries}}
+	before, _ := app.renderTranscriptLinesWithMeta(snap, bench_chat_in)
+
+	slices.Reverse(entries)
+	after, _ := app.renderTranscriptLinesWithMeta(snap, bench_chat_in)
+	if slices.Equal(before, after) {
+		t.Fatal("reordered entries reused the join from the order they were in")
+	}
+	if !slices.Equal(after, reverseTranscript(t, app, entries)) {
+		t.Fatal("the rebuilt join does not match a fresh render of the reordered entries")
+	}
+}
+
+// reverseTranscript renders entries through a second app, so the comparison
+// above is against an unwarmed cache rather than against the join under test.
+func reverseTranscript(t *testing.T, app *App, entries []engine.Entry) []string {
+	t.Helper()
+	fresh := benchApp(t, nil)
+	fresh.markdown = app.markdown
+	rows, _ := fresh.renderTranscriptLinesWithMeta(engine.StateSnapshot{
+		Session: engine.Session{Entries: entries},
+	}, bench_chat_in)
+	return rows
+}

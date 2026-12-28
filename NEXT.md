@@ -122,12 +122,61 @@ the frame path calls it any more. All three transcript call sites go through
 `max_rows=6`. Of that, classification of 255 lines is 5 µs, so the preview is
 already dominated by the rows it actually highlights.
 
+### Fifth pass: the joined transcript
+
+The join was the last per-frame whole-transcript copy: `appendEntryLines`
+concatenated every cached block's rows into two fresh slices, 3167 rows and
+160 KB on the 704-entry real session, and then `renderChatViewport` copied a
+screenful out of the result. Now the join itself is memoised, and a warm frame
+only compares.
+
+| benchmark                        | before  | after   | allocs before | allocs after |
+| -------------------------------- | ------- | ------- | ------------- | ------------ |
+| `FrameRealSession/warm`          | 205 µs  | 156 µs  | 386 KB / 120  | 223 KB / 117 |
+| `FrameRealSession/keystroke`     | 205 µs  | 154 µs  | 389 KB / 141  | 225 KB / 136 |
+| `FrameRealSession/live_block`    | 99 µs   | 111 µs  | 166 KB / 27   | 150 KB / 31  |
+| `FrameTranscript/entries=800`    | 246 µs  | 167 µs  | 302 KB / 112  | 254 KB / 109 |
+| `RenderTranscriptLines/entries=400` | 22 µs | 32 µs  | —             | **0 B / 0**  |
+
+That last row is the point: `renderTranscriptLines` (the transcript render alone,
+no snapshot clone, no fit) now allocates nothing at all on a warm frame at 400
+entries. `FrameRealSession/warm` still allocates 223 KB, and 197 KB of it is
+`Engine.Snapshot`'s `slices.Clone` of the 704-entry slice — see the next steps.
+
+What changed:
+
+- `entryRowCache.transcriptRows` returns the memoised join when
+  `allHit` says every slot still matches its entry, its width and its expansion
+  state. `allHit` is the compare-only half of a frame: it renders nothing, so
+  the join is skipped on the strength of it.
+- `capToLen` clamps the returned slices' capacity to their length, because
+  `renderTranscriptLinesWithMeta` appends the live block and the queued prompts
+  to them; without the clamp that append would write into the memoised join.
+- `truncate` now only clears the join when the slot count actually moved (it is
+  called every frame and used to reassign `slots` unconditionally).
+- `rowsFor` says `entryAnimates` at the top, so `allHit` asks the same question
+  and a running block - never cached - forces the join to rebuild. Its rows come
+  from the render pass, not from a slot: do not give an animating entry a slot.
+
+`TestTranscriptJoin*` pins the four ways the join can go stale (a rewrite in
+place, a resize, a running block, a reorder), that it is reused while nothing
+changes (`&first[0] == &second[0]`), and that a live block does not overwrite it.
+
 Remaining, in rough value order:
 
-1. **`FrameRealSession/warm` is 205 µs** — profile it before picking anything
-   else. `appendEntryLines` re-concatenates 3167 cached rows per frame (58 µs of
-   it, inherent to the slice copy) and compares 704 entries (100 µs).
-2. **`visibleWidth` on an already-styled string** is still ~456 ns a table cell
+1. **`Engine.Snapshot` is 197 KB of the 223 KB a warm frame allocates**, and 16%
+   of its time. `RenderRows` takes one snapshot per frame to render, and the
+   clone is of a 704-entry slice that is append-only in the engine
+   (`appendEntryLocked` is the only writer; compaction only moves `ReplayStart`).
+   A published immutable slice, or a revision counter the TUI can compare to
+   skip the clone, is the fix — and it must not break the invariant that a
+   snapshot is safe to read after the lock is dropped.
+2. **`allHit` is 100 µs of a 156 µs frame**: 704 calls to `sameRenderedEntry`,
+   which is 16 field compares per entry and a recursive `Children` walk. The
+   `Content` compares dominate (a 704-entry session has ~350 assistant bodies).
+   Reusing the fingerprint of the engine's revision is the cheaper signal, if
+   step 1 lands.
+3. **`visibleWidth` on an already-styled string** is still ~456 ns a table cell
    on the crop path, if anyone wants to keep going on tables.
 
 ## Benchmark harness

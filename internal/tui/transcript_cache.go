@@ -31,6 +31,21 @@ type entryRow struct {
 // this a frame is linear in conversation length forever.
 type entryRowCache struct {
 	slots []entryRow
+	// joined_* memoise the transcript the slots add up to: their rows
+	// concatenated with the blank spacer rows between blocks, plus the
+	// per-row expansion key a click resolves through. Rebuilding those two
+	// slices per frame was 160 KB and a 3167-row copy on a warm 704-entry
+	// frame even though every slot was a hit; a whole frame is 386 KB.
+	//
+	// joined_valid is cleared when the slot count moves (reserve, truncate,
+	// invalidate). A slot that is rewritten in place keeps it: allHit compares
+	// the slots against the entries before the join is reused, so a rewritten
+	// slot cannot slip past the memo.
+	joined_lines     []string
+	joined_keys      []string
+	joined_prev_kind engine.EntryKind
+	joined_width     int
+	joined_valid     bool
 }
 
 // reserve makes room for n entries so a session load does not regrow the slot
@@ -40,17 +55,25 @@ func (cache *entryRowCache) reserve(n int) {
 		return
 	}
 	cache.slots = slices.Grow(cache.slots, n-len(cache.slots))[:n]
+	cache.joined_valid = false
 }
 
 // truncate drops slots past the end of the transcript, so a switched or
-// compacted session does not keep rendering rows nobody can see.
+// compacted session does not keep rendering rows nobody can see. It only drops
+// the memoised join when the slot count actually moved: an unchanged transcript
+// calls this every frame.
 func (cache *entryRowCache) truncate(n int) {
-	cache.slots = cache.slots[:min(len(cache.slots), n)]
+	if len(cache.slots) <= n {
+		return
+	}
+	cache.slots = cache.slots[:n]
+	cache.joined_valid = false
 }
 
 // invalidate forgets every cached block.
 func (cache *entryRowCache) invalidate() {
 	cache.slots = nil
+	cache.joined_valid = false
 }
 
 // rowTotal is how many rows the cached blocks add up to, so the caller can
@@ -79,12 +102,8 @@ func (cache *entryRowCache) rowsFor(
 		return app.renderEntry(entry, width)
 	}
 	expanded := app.entryExpanded(entry)
-	if index < len(cache.slots) {
-		slot := cache.slots[index]
-		if slot.width == width && slot.expanded == expanded &&
-			sameRenderedEntry(slot.entry, entry) {
-			return slot.rows
-		}
+	if index < len(cache.slots) && slotMatches(cache.slots[index], entry, width, expanded) {
+		return cache.slots[index].rows
 	}
 	rows := app.renderEntry(entry, width)
 	if index < len(cache.slots) {
@@ -107,6 +126,111 @@ func (cache *entryRowCache) expandKeyAt(index int, entry engine.Entry) string {
 		return cache.slots[index].expand_key
 	}
 	return expandKeyForEntry(entry)
+}
+
+// slotMatches reports whether a cached block is the rows this entry, width and
+// expansion state render to.
+func slotMatches(slot entryRow, entry engine.Entry, width int, expanded bool) bool {
+	return slot.width == width && slot.expanded == expanded &&
+		sameRenderedEntry(slot.entry, entry)
+}
+
+// transcriptRows returns the whole transcript, one line per rendered row: every
+// cached block's rows with a blank spacer row between blocks, and beside each
+// row the click target it resolves to. It returns the kind of the last block
+// that rendered, which is what keeps the spacing of the sections appended after
+// the transcript right.
+//
+// A frame where every block is still current reuses the previous join. That is
+// the difference between re-concatenating 3167 rows into 160 KB of new slices
+// on every keystroke and reading two headers: a warm 704-entry frame allocated
+// 386 KB, 160 KB of it here.
+//
+// The join is only reused when allHit says every slot is current. A block that
+// has to be re-rendered - changed, resized, toggled, or running (never cached,
+// its spinner moves every frame) - forces a rebuild, so the rows returned always
+// match the entries they came from.
+func (cache *entryRowCache) transcriptRows(
+	app *App,
+	entries []engine.Entry,
+	width int,
+) ([]string, []string, engine.EntryKind) {
+	if cache.joined_valid && cache.joined_width == width &&
+		cache.allHit(app, entries, width) {
+		return capToLen(cache.joined_lines), capToLen(cache.joined_keys),
+			cache.joined_prev_kind
+	}
+	lines, keys, prev_kind := cache.joinEntries(app, entries, width)
+	cache.joined_lines = lines
+	cache.joined_keys = keys
+	cache.joined_prev_kind = prev_kind
+	cache.joined_width = width
+	cache.joined_valid = true
+	return capToLen(lines), capToLen(keys), prev_kind
+}
+
+// capToLen clamps a shared slice's capacity to its length, so a caller that
+// appends to it - renderTranscriptLinesWithMeta appends the live block and the
+// queued prompts - is forced to copy instead of writing into the memoised join
+// every later frame reads.
+func capToLen(rows []string) []string {
+	return rows[:len(rows):len(rows)]
+}
+
+// allHit reports whether every transcript entry still renders to the rows its
+// slot holds. It is the compare-only half of a frame: it renders nothing, so
+// the join can be skipped on the strength of it. The lengths must agree too, so
+// a transcript that grew or shrank cannot be served the old join.
+func (cache *entryRowCache) allHit(
+	app *App,
+	entries []engine.Entry,
+	width int,
+) bool {
+	if len(entries) != len(cache.slots) {
+		return false
+	}
+	for index, entry := range entries {
+		if entryAnimates(entry) {
+			return false
+		}
+		if !slotMatches(cache.slots[index], entry, width, app.entryExpanded(entry)) {
+			return false
+		}
+	}
+	return true
+}
+
+// joinEntries walks the transcript and concatenates the per-entry rows. This is
+// the frame work the join memo skips: one pass that renders what changed and
+// copies every row into the transcript, spacer rows between blocks included.
+func (cache *entryRowCache) joinEntries(
+	app *App,
+	entries []engine.Entry,
+	width int,
+) ([]string, []string, engine.EntryKind) {
+	// One reservation for the whole transcript: growing these two slices entry
+	// by entry copied the row array several times per frame, and after the row
+	// cache landed that copy was most of the remaining transcript render.
+	lines := make([]string, 0, cache.rowTotal())
+	keys := make([]string, 0, cache.rowTotal()+len(entries))
+	var prev_kind engine.EntryKind
+	for index, entry := range entries {
+		rendered := cache.rowsFor(app, index, entry, width)
+		if len(rendered) == 0 {
+			continue
+		}
+		if len(lines) > 0 && (prev_kind != engine.EntryTool || entry.Kind != engine.EntryTool) {
+			lines = append(lines, "")
+			keys = append(keys, "")
+		}
+		key := cache.expandKeyAt(index, entry)
+		lines = append(lines, rendered...)
+		for range rendered {
+			keys = append(keys, key)
+		}
+		prev_kind = entry.Kind
+	}
+	return lines, keys, prev_kind
 }
 
 // expandKeyForEntry is the click target for an entry, or "" for a block a click
