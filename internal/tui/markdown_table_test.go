@@ -418,3 +418,55 @@ func TestRowMemoStaysBounded(t *testing.T) {
 		t.Fatalf("resolve after a memo clear differs\n got: %+v\nwant: %+v", got, cold)
 	}
 }
+
+// TestSplitTableRowFastPathMatchesEscapedPath pins the no-backslash shortcut to
+// the byte loop it replaces. A cell holding a literal pipe only reaches the
+// escaped path, so the two must produce identical cells for every row shape.
+func TestSplitTableRowFastPathMatchesEscapedPath(t *testing.T) {
+	rows := []string{
+		"| a | b | c |",
+		"| a | b | c",
+		"a | b | c",
+		"| a \\| b | c |",
+		"| `code | more` | b |",
+		"| a |",
+		"| a | b \\| |",
+		"|  spaced   cells  | x |",
+		"|",
+		"| |",
+		"a",
+	}
+	for _, raw := range rows {
+		line := strings.TrimSpace(raw)
+		line = strings.TrimPrefix(line, "|")
+		if strings.HasSuffix(line, "|") && !strings.HasSuffix(line, "\\|") {
+			line = line[:len(line)-1]
+		}
+		want := referenceSplitTableRow(line)
+		got := splitTableRow(raw)
+		if !slices.Equal(got, want) {
+			t.Fatalf("splitTableRow(%q) = %q, reference gives %q", raw, got, want)
+		}
+	}
+}
+
+// referenceSplitTableRow is the byte loop the fast path replaces, kept so the
+// two can be compared directly.
+func referenceSplitTableRow(line string) []string {
+	cells := make([]string, 0, 2)
+	var cell strings.Builder
+	for index := 0; index < len(line); index++ {
+		if line[index] == '\\' && index+1 < len(line) && line[index+1] == '|' {
+			cell.WriteByte('|')
+			index++
+			continue
+		}
+		if line[index] == '|' {
+			cells = append(cells, strings.TrimSpace(cell.String()))
+			cell.Reset()
+			continue
+		}
+		cell.WriteByte(line[index])
+	}
+	return append(cells, strings.TrimSpace(cell.String()))
+}
