@@ -203,3 +203,8 @@ tool is absent).
 - checking for repo / new PR changes
 - daily summary of errors in the systems I watch
 - workshop some more useful dev workflows.
+
+## 6. Testing
+
+- (human) think some more on more verification i.e how to ensure assertions are
+  placed, how to ensure limits are placed i.e upper and lower?
