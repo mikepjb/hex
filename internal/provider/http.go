@@ -53,20 +53,12 @@ func NormalizeBaseURL(raw string) (string, error) {
 	return trimmed, nil
 }
 
-func doWithRetry(
-	ctx context.Context,
-	http_client *http.Client,
-	build_request func() (*http.Request, error),
-	policy retryPolicy,
-) (*http.Response, error) {
-	return doWithRetryAndAuth(ctx, http_client, build_request, policy, nil)
-}
-
 // doWithRetryAndAuth is the retry loop plus a one-shot credential refresh on
 // 401. An OAuth access token can expire between rounds of a long session, so
 // the first 401 is treated as "the bearer is stale": ask the credential source
-// to force a refresh and replay the request once with the new token. A second
-// 401 is real and falls through as the usual provider error.
+// to refresh the bearer that was refused and replay the request once with the
+// new token. A second 401 is real and falls through as the usual provider
+// error.
 func doWithRetryAndAuth(
 	ctx context.Context,
 	http_client *http.Client,
@@ -78,7 +70,7 @@ func doWithRetryAndAuth(
 	if err == nil || creds == nil || !isUnauthorized(err) {
 		return resp, err
 	}
-	refreshed := strings.TrimSpace(creds.Token(ctx, true))
+	refreshed := strings.TrimSpace(creds.Token(ctx, rejectedBearer(err)))
 	if refreshed == "" {
 		return nil, err
 	}
@@ -90,6 +82,21 @@ func doWithRetryAndAuth(
 		req.Header.Set("Authorization", "Bearer "+refreshed)
 		return req, nil
 	}, policy)
+}
+
+// rejectedBearer names the bare credential the provider refused, so the
+// credential source can tell a stale token from one another request already
+// replaced.
+func rejectedBearer(err error) string {
+	var http_err *HTTPError
+	if !errors.As(err, &http_err) {
+		return ""
+	}
+	credential, ok := strings.CutPrefix(http_err.authorization, "Bearer ")
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(credential)
 }
 
 func doAttempts(
@@ -157,10 +164,14 @@ func isUnauthorized(err error) bool {
 }
 
 // HTTPError is a provider response that was not 2xx. It carries the status so
-// callers can react to specific codes (a 401 triggers a credential refresh).
+// callers can react to specific codes (a 401 triggers a credential refresh),
+// and the authorization header that was refused, so the refresh names the
+// bearer the provider rejected. That header stays unexported: it is a
+// credential, and Error deliberately does not include it.
 type HTTPError struct {
-	Status  int
-	Message string
+	Status        int
+	Message       string
+	authorization string
 }
 
 func (err *HTTPError) Error() string {
@@ -171,7 +182,7 @@ func (err *HTTPError) Error() string {
 }
 
 func providerHTTPError(resp *http.Response, authorization string) error {
-	base := &HTTPError{Status: resp.StatusCode}
+	base := &HTTPError{Status: resp.StatusCode, authorization: authorization}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, http_error_bytes_max+1))
 	if err != nil || int64(len(body)) > http_error_bytes_max {
 		return base
@@ -350,7 +361,7 @@ func listOpenAIModels(
 			return nil, req_err
 		}
 		req.Header.Set("Accept", "application/json")
-		if token := creds.Token(run_ctx, false); token != "" {
+		if token := creds.Token(run_ctx, ""); token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
 		return req, nil

@@ -61,11 +61,12 @@ type Event struct {
 	Error    string    `json:"error,omitempty"`
 }
 
-// CredentialSource hands out the bearer token for one provider request. force
-// asks for a refresh even when the cached token still looks valid, which is
-// how a mid-session 401 (clock skew, revoked token) recovers.
+// CredentialSource hands out the bearer token for one provider request.
+// rejected is the bearer the caller found refused; "" means "just resolve the
+// current one". Passing the refused token lets the source tell a genuinely
+// stale bearer from one another request has already refreshed.
 type CredentialSource interface {
-	Token(ctx context.Context, force bool) string
+	Token(ctx context.Context, rejected string) string
 }
 
 // StaticCredential wraps a plain API key as a CredentialSource.
@@ -75,7 +76,7 @@ func StaticCredential(token string) CredentialSource {
 
 type staticCredential string
 
-func (token staticCredential) Token(context.Context, bool) string { return string(token) }
+func (token staticCredential) Token(context.Context, string) string { return string(token) }
 
 type Request struct {
 	SessionID       string

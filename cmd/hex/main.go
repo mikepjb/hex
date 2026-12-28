@@ -688,10 +688,15 @@ func (rt *runtimeBundle) refreshModelsAsync(ctx context.Context, app *tui.App) {
 		}
 		prov_name := name
 		fetcher := func(fetch_ctx context.Context) ([]string, error) {
-			token, _ := rt.auth_store.ResolveBearer(
-				fetch_ctx, prov_name, prov_cfg.APIKeyEnv, os.Getenv,
-			)
-			client, err := provider.NewClient(prov_cfg, token, nil)
+			// The catalog refresh goes through the same credential source as
+			// the stream, so a bearer that expires between rounds is refreshed
+			// rather than resolved once and replayed as a 401.
+			creds := authCredential{
+				store:    rt.auth_store,
+				provider: prov_name,
+				env_var:  prov_cfg.APIKeyEnv,
+			}
+			client, err := provider.NewClientWithCredential(prov_cfg, creds, nil)
 			if err != nil {
 				return nil, err
 			}
@@ -770,17 +775,15 @@ type authCredential struct {
 	env_var  string
 }
 
-func (cred authCredential) Token(ctx context.Context, force bool) string {
+func (cred authCredential) Token(ctx context.Context, rejected string) string {
 	if cred.store == nil {
 		return ""
 	}
-	if force {
-		if stale, ok := cred.store.GetOAuth(cred.provider); ok {
-			if token, refreshed := cred.store.RefreshBearer(
-				ctx, cred.provider, stale.AccessToken,
-			); refreshed {
-				return token
-			}
+	if rejected != "" {
+		if token, refreshed := cred.store.RefreshBearer(
+			ctx, cred.provider, rejected,
+		); refreshed {
+			return token
 		}
 	}
 	token, _ := cred.store.ResolveBearer(ctx, cred.provider, cred.env_var, os.Getenv)

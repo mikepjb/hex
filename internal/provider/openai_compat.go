@@ -68,7 +68,7 @@ func (client *OpenAICompatClient) Stream(
 		}
 		http_req.Header.Set("Content-Type", "application/json")
 		http_req.Header.Set("Accept", "text/event-stream")
-		if token := client.creds.Token(ctx, false); token != "" {
+		if token := client.creds.Token(ctx, ""); token != "" {
 			http_req.Header.Set("Authorization", "Bearer "+token)
 		}
 		return http_req, nil

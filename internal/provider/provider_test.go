@@ -319,6 +319,13 @@ func TestStreamRefreshesCredentialOn401(t *testing.T) {
 	if creds.forces != 1 {
 		t.Fatalf("expected exactly one forced refresh, got %d", creds.forces)
 	}
+	// The source must be told the bare bearer that was refused, not the whole
+	// authorization header: it compares that against the token it holds to
+	// tell a stale bearer from one another request already refreshed.
+	if creds.refused != "stale-token" {
+		t.Fatalf("credential source was told %q was refused, want stale-token",
+			creds.refused)
+	}
 	if len(seen) != 2 || seen[0] != "Bearer stale-token" || seen[1] != "Bearer fresh-token" {
 		t.Fatalf("unexpected authorization headers: %v", seen)
 	}
@@ -360,13 +367,17 @@ type refreshingCredential struct {
 	token     string
 	refreshed string
 	forces    int
+	// refused records the last bearer the caller named as rejected, so a test
+	// can check the credential source is told which token failed.
+	refused string
 }
 
-func (cred *refreshingCredential) Token(_ context.Context, force bool) string {
-	if !force {
+func (cred *refreshingCredential) Token(_ context.Context, rejected string) string {
+	if rejected == "" {
 		return cred.token
 	}
 	cred.forces++
+	cred.refused = rejected
 	cred.token = cred.refreshed
 	return cred.refreshed
 }
@@ -400,6 +411,46 @@ func TestListModelsAccountCatalogShape(t *testing.T) {
 	}
 	if len(models) != 2 || models[0] != "gpt-5.6-sol" || models[1] != "gpt-5.6-luna" {
 		t.Fatalf("unexpected models: %v", models)
+	}
+}
+
+// The catalog refresh goes through the same credential source as the stream,
+// so a bearer rejected with 401 on /models is refreshed and replayed rather
+// than failing the whole listing.
+func TestListModelsRefreshesCredentialOn401(t *testing.T) {
+	var seen []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		header := r.Header.Get("Authorization")
+		seen = append(seen, header)
+		if header != "Bearer fresh-token" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = fmt.Fprint(w, `{"error":{"message":"invalid token: token is expired"}}`)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"data":[{"id":"gemini-2.5-pro"}]}`)
+	}))
+	defer server.Close()
+
+	creds := &refreshingCredential{token: "stale-token", refreshed: "fresh-token"}
+	client, err := NewClientWithCredential(
+		config.Provider{BaseURL: server.URL + "/v1"}, creds, server.Client(),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	models, err := client.ListModels(context.Background())
+	if err != nil {
+		t.Fatalf("ListModels after refresh failed: %v", err)
+	}
+	if len(models) != 1 || models[0] != "gemini-2.5-pro" {
+		t.Fatalf("unexpected models: %v", models)
+	}
+	if creds.forces != 1 {
+		t.Fatalf("expected exactly one forced refresh, got %d", creds.forces)
+	}
+	if len(seen) != 2 || seen[0] != "Bearer stale-token" || seen[1] != "Bearer fresh-token" {
+		t.Fatalf("unexpected authorization headers: %v", seen)
 	}
 }
 
