@@ -29,6 +29,7 @@ func Verify(ctx context.Context, options Options) (Report, error) {
 
 	report := Report{
 		AddedNonBlankLines: diff_result.AddedNonBlankLines,
+		AddedLinesMax:      options.AdditionsMax,
 	}
 	if diff_result.AddedNonBlankLines > options.AdditionsMax {
 		report.Diagnostics = append(report.Diagnostics, Diagnostic{

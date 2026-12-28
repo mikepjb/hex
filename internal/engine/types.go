@@ -75,6 +75,11 @@ type Entry struct {
 	// is complete and handed back, not broken, so the transcript can style it
 	// as a handoff instead of as a defect report.
 	Handoff bool `json:"handoff,omitempty"`
+	// AddedLines and AddedLinesMax are the added-line count and the budget it
+	// was measured against, kept on a handoff entry so the transcript header
+	// can say "412 of 300 lines" long after the live verify report is gone.
+	AddedLines    uint32 `json:"added_lines,omitempty"`
+	AddedLinesMax uint32 `json:"added_lines_max,omitempty"`
 }
 
 type SessionUsage struct {

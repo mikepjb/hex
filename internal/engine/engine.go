@@ -610,10 +610,10 @@ func (eng *Engine) runTurnLoop(ctx context.Context) error {
 		}
 
 		if mutated_any && eng.verifier != nil && verify_rounds < verify_rounds_max {
-			feedback, should_retry, handoff := eng.runPostTurnVerify(ctx)
+			feedback, should_retry, handoff, report := eng.runPostTurnVerify(ctx)
 			mutated_any = false
 			if feedback != "" {
-				eng.appendVerifyEntry(feedback, handoff)
+				eng.appendVerifyEntry(feedback, handoff, report)
 			}
 			if should_retry {
 				verify_rounds++
@@ -863,25 +863,34 @@ func removeToolActivity(items []ToolActivity, call_id string) []ToolActivity {
 // appendVerifyEntry records a non-empty verification outcome in the transcript.
 // A retry and a handoff are both visible to the user, so a turn's last verify
 // result is never dropped on the floor. handoff marks the entry as an
-// over-budget block being handed back rather than a defect report.
-func (eng *Engine) appendVerifyEntry(feedback string, handoff bool) {
-	eng.mu.Lock()
-	defer eng.mu.Unlock()
-	eng.appendEntryLocked(Entry{
+// over-budget block being handed back rather than a defect report; report is
+// the report the feedback came from (nil when the verifier itself failed) and
+// carries the added-line count and budget onto the entry for the transcript.
+func (eng *Engine) appendVerifyEntry(feedback string, handoff bool, report *verify.Report) {
+	entry := Entry{
 		Kind:      EntryVerify,
 		Content:   feedback,
 		Handoff:   handoff,
 		Timestamp: time.Now().UTC(),
-	})
+	}
+	if report != nil {
+		entry.AddedLines = report.AddedNonBlankLines
+		entry.AddedLinesMax = report.AddedLinesMax
+	}
+	eng.mu.Lock()
+	defer eng.mu.Unlock()
+	eng.appendEntryLocked(entry)
 	eng.notifyLocked("verify_feedback")
 }
 
 // runPostTurnVerify runs the verifier and reports whether the turn should
 // retry another model round. handoff is true when the added-line budget is the
 // only violation left, i.e. the block is complete and must be handed back.
+// The returned pointer is the report behind the feedback, or nil when the
+// verifier failed to run.
 func (eng *Engine) runPostTurnVerify(
 	ctx context.Context,
-) (feedback string, should_retry bool, handoff bool) {
+) (feedback string, should_retry bool, handoff bool, report_ptr *verify.Report) {
 	eng.mu.RLock()
 	work_dir := eng.session.WorkDir
 	eng.mu.RUnlock()
@@ -896,10 +905,10 @@ func (eng *Engine) runPostTurnVerify(
 	eng.notifyLocked("verify")
 	eng.mu.Unlock()
 	if err != nil {
-		return fmt.Sprintf("Verification failed to run: %v", err), false, false
+		return fmt.Sprintf("Verification failed to run: %v", err), false, false, nil
 	}
 	if len(report.Diagnostics) == 0 {
-		return "", false, false
+		return "", false, false, &report
 	}
 	var lines []string
 	handoff = report.HandoffOnly()
@@ -918,9 +927,9 @@ func (eng *Engine) runPostTurnVerify(
 		lines = append(lines, "Stop here: hand off the block in your reply with the verify count, "+
 			"the files touched, and numbered next steps. Do not write the handoff to a notes "+
 			"file, and do not trim, revert, or commit to clear the budget.")
-		return strings.Join(lines, "\n"), false, true
+		return strings.Join(lines, "\n"), false, true, &report
 	}
-	return strings.Join(lines, "\n"), report.HasDiagnostics(), false
+	return strings.Join(lines, "\n"), report.HasDiagnostics(), false, &report
 }
 
 func (eng *Engine) appendEntryLocked(entry Entry) {

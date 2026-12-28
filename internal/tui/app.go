@@ -31,6 +31,12 @@ const (
 	composer_input_rows_max int     = 6
 	status_bar_rows_height  int     = 1
 	status_tokens_unit      float64 = 1000.0
+	// handoff_summary replaces the model-directed opening line of a handoff
+	// entry: the transcript addresses the user, not the agent.
+	handoff_summary = "Block complete, over budget — handed off, awaiting review."
+	// handoff_chip is the handoff box's header label, symbol spaced off the
+	// word so the glyph never crowds it.
+	handoff_chip = "⏹  handoff "
 )
 
 const queued_prompt_notice = "queued - will fold into the running turn (Ctrl+C cancels both)"
@@ -1527,20 +1533,102 @@ func handoffBadgeText(report *verify.Report) string {
 }
 
 // renderVerifyEntry styles a handoff entry differently from a normal verify
-// entry: a handoff closes a completed block (success colour, "handoff" label),
-// while a retry's diagnostics stay neutral.
+// entry. A handoff closes a completed block, so it gets its own header row
+// (chip, dim rule, and the added-line count against the budget), a blank row
+// separating that header from the body, and a quiet body in the normal text
+// colour: the block is over budget, not broken, and green everywhere read as
+// neither. The instruction sentence addressed to the agent is not shown — the
+// entry's content still carries it to the model.
 func (app *App) renderVerifyEntry(entry engine.Entry, inner_width int) []string {
 	if entry.Handoff {
-		return app.renderSurfaceBoxStyled(
-			"handoff",
-			entry.Content,
-			inner_width,
-			thinking_box_rows_max,
-			app.palette.Success,
-			app.palette.Success,
-		)
+		return app.renderHandoffBox(entry, inner_width)
 	}
 	return app.renderSurfaceBox("verify", entry.Content, inner_width, thinking_box_rows_max)
+}
+
+// renderHandoffBox draws the handoff box: a header row with the chip, a faint
+// rule and the count, one blank row, then the summary and diagnostics. The
+// rule is dim rather than accent so it separates the row without competing
+// with the chip; the blank row keeps the body off the header even when the
+// body wraps to the row budget.
+func (app *App) renderHandoffBox(entry engine.Entry, inner_width int) []string {
+	box_width := max(8, inner_width-2)
+	rows := []string{app.handoffHeaderRow(entry, box_width)}
+	rows = append(rows, app.handoffBodyRows(entry.Content, box_width)...)
+	padded := make([]string, 0, len(rows))
+	for _, row := range rows {
+		padded = append(padded, " "+fgBgText(
+			app.palette.Text,
+			app.palette.Surface,
+			padColumns(row, box_width),
+		)+" ")
+	}
+	return padded
+}
+
+// handoffHeaderRow builds the styled header: the bold chip, a dim rule filling
+// the gap, and the muted "412 of 300 lines" count on the right. When the box is
+// too narrow for both the chip and the rule, the count is dropped rather than
+// clipped so the chip always reads whole.
+func (app *App) handoffHeaderRow(entry engine.Entry, box_width int) string {
+	chip := boldFgText(app.palette.AccentBright, handoff_chip)
+	count := ""
+	if entry.AddedLinesMax > 0 {
+		count = fmt.Sprintf("%d of %d lines", entry.AddedLines, entry.AddedLinesMax)
+	}
+	count_cols := visibleWidth(count)
+	if count_cols > 0 {
+		count_cols += 1
+	}
+	rule_cols := box_width - visibleWidth(handoff_chip) - count_cols - 1
+	if rule_cols < 1 {
+		return chip
+	}
+	header := chip + fgText(app.palette.Dim, strings.Repeat("─", rule_cols))
+	if count != "" {
+		header += fgText(app.palette.Muted, " "+count+" ")
+	}
+	return header
+}
+
+// handoffBodyRows renders the handoff box's body: the user-facing summary, a
+// blank row, then the diagnostics with the agent-directed instruction sentence
+// stripped. Rows are clipped to the box's row budget the same way every other
+// surface box is, so a wide body cannot push the transcript off screen.
+func (app *App) handoffBodyRows(content string, box_width int) []string {
+	inner_cols := max(4, box_width-2)
+	summary := wrapPlain(handoff_summary, inner_cols)
+	rows := make([]string, 0, 2+len(summary))
+	for _, raw := range summary {
+		rows = append(rows, fgText(app.palette.Dim, " "+raw))
+	}
+	// The summary and the gap under it are what make the box read as a handoff
+	// rather than a wall of diagnostics, so a long body is clipped below them
+	// instead of eating them.
+	head := append(rows, "")
+	tail := make([]string, 0, 4)
+	for _, raw := range wrapPlain(stripHandoffInstruction(content), inner_cols) {
+		tail = append(tail, fgText(app.palette.Text, " "+raw))
+	}
+	return append(head, boxRows(tail, thinking_box_rows_max-len(head), "lines")...)
+}
+
+// stripHandoffInstruction drops the sentence the engine appends for the agent
+// ("Stop here: hand off …") so the transcript shows the finding, not the
+// instruction the model was given.
+func stripHandoffInstruction(content string) string {
+	lines := strings.Split(content, "\n")
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		switch {
+		case strings.HasPrefix(line, "The reviewable block is over budget"):
+			continue
+		case strings.HasPrefix(line, "Stop here:"):
+			continue
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
 }
 
 // renderCtrlCWarningBar takes over the status bar row so the quit hint reads as

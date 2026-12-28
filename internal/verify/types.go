@@ -114,8 +114,12 @@ func DefaultOptions(work_dir string) Options {
 }
 
 type Report struct {
-	AddedNonBlankLines uint32       `json:"added_non_blank_lines"`
-	Diagnostics        []Diagnostic `json:"diagnostics"`
+	AddedNonBlankLines uint32 `json:"added_non_blank_lines"`
+	// AddedLinesMax is the budget AddedNonBlankLines was measured against, so
+	// surfaces that display a handoff can show "412 of 300" without reaching
+	// into config. Zero means unknown.
+	AddedLinesMax uint32       `json:"added_lines_max,omitempty"`
+	Diagnostics   []Diagnostic `json:"diagnostics"`
 	// Advisory carries budget guidance (e.g. approaching the added-line limit).
 	// It is guidance, not a rule: it is never a Diagnostic and never fails a
 	// call.

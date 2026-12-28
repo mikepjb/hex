@@ -941,9 +941,13 @@ func TestHandoffEntryAndStatusBadge(t *testing.T) {
 
 	snap := engine.StateSnapshot{
 		Session: engine.Session{Entries: []engine.Entry{{
-			Kind:    engine.EntryVerify,
-			Content: "The reviewable block is over budget and otherwise clean.",
-			Handoff: true,
+			Kind: engine.EntryVerify,
+			Content: "The reviewable block is over budget and otherwise clean.\n" +
+				"- .:1:1: diff-additions-max: added 412 non-blank lines (max 300)\n" +
+				"Stop here: hand off the block in your reply with the verify count.",
+			Handoff:       true,
+			AddedLines:    412,
+			AddedLinesMax: 300,
 		}}},
 		LastVerify: &verify.Report{
 			AddedNonBlankLines: 412,
@@ -967,6 +971,48 @@ func TestHandoffEntryAndStatusBadge(t *testing.T) {
 	}
 	if badge := handoffBadgeText(nil); badge != "" {
 		t.Fatalf("expected no badge without a report, got %q", badge)
+	}
+}
+
+// TestHandoffBoxLayout pins the handoff box's shape: a header row carrying the
+// chip and the count against the budget, a blank row under it, a quiet body
+// whose diagnostics survive, and none of the instruction sentence the engine
+// wrote for the model.
+func TestHandoffBoxLayout(t *testing.T) {
+	app := NewApp(engine.New(engine.Options{}), "#78a9ff")
+	app.SetSize(100, 28)
+	entry := engine.Entry{
+		Kind:    engine.EntryVerify,
+		Handoff: true,
+		Content: "The reviewable block is over budget and otherwise clean.\n" +
+			"- .:1:1: diff-additions-max: added 412 non-blank lines (max 300)\n" +
+			"Stop here: hand off the block in your reply with the verify count.",
+		AddedLines:    412,
+		AddedLinesMax: 300,
+	}
+	rows := app.renderVerifyEntry(entry, 80)
+	if len(rows) < 4 {
+		t.Fatalf("expected header, summary, blank row and body, got %d rows", len(rows))
+	}
+	header := StripANSI(rows[0])
+	if !strings.Contains(header, "⏹") || !strings.Contains(header, "412 of 300 lines") {
+		t.Fatalf("header must carry the chip and the count, got %q", header)
+	}
+	if !strings.Contains(header, "─") {
+		t.Fatalf("expected a rule in the header row, got %q", header)
+	}
+	if strings.TrimSpace(StripANSI(rows[2])) != "" {
+		t.Fatalf("expected a blank row after the header block, got %q", StripANSI(rows[2]))
+	}
+	body := StripANSI(strings.Join(rows, "\n"))
+	if strings.Contains(body, "Stop here") {
+		t.Fatalf("the agent-directed instruction must not be shown: %q", body)
+	}
+	if !strings.Contains(body, "diff-additions-max") {
+		t.Fatalf("expected the diagnostic to survive, got %q", body)
+	}
+	if rows[len(rows)-1] == "" {
+		t.Fatal("expected the body to be padded to the box width")
 	}
 }
 
