@@ -472,3 +472,52 @@ func TestListModelsRejectsUnknownCatalogShape(t *testing.T) {
 		t.Fatal("expected an error for an unrecognized catalog shape")
 	}
 }
+
+// A local llama.cpp server that is not running refuses the connection. That is
+// an absent endpoint, not a provider that answered badly, and the caller needs
+// to tell the two apart to stay quiet about the expected one.
+func TestListModelsRefusedConnectionIsUnreachable(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	base_url := server.URL + "/v1"
+	server.Close()
+
+	client, err := NewOpenAICompatClient(base_url, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.policy = retryPolicy{attempts: 1, delay_ms: 1, delay_ms_max: 1}
+
+	_, err = client.ListModels(context.Background())
+	if err == nil {
+		t.Fatal("expected an error for a refused connection")
+	}
+	if !errors.Is(err, ErrEndpointUnreachable) {
+		t.Fatalf("expected ErrEndpointUnreachable, got %v", err)
+	}
+	if strings.Contains(err.Error(), "127.0.0.1") {
+		t.Fatalf("endpoint leaked in error message: %v", err)
+	}
+}
+
+// A provider that answers with an HTTP error did answer: that stays a catalog
+// failure rather than an unreachable endpoint.
+func TestListModelsHTTPErrorIsNotUnreachable(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+
+	client, err := NewOpenAICompatClient(server.URL+"/v1", "", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.policy = retryPolicy{attempts: 1, delay_ms: 1, delay_ms_max: 1}
+
+	_, err = client.ListModels(context.Background())
+	if err == nil {
+		t.Fatal("expected an error for HTTP 404")
+	}
+	if errors.Is(err, ErrEndpointUnreachable) {
+		t.Fatalf("HTTP 404 is an answer, not an unreachable endpoint: %v", err)
+	}
+}

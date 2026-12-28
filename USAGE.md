@@ -119,6 +119,13 @@ rather than clamped, so Hex never runs at a smaller budget than the file states.
 
 ## 3. Connect Providers (`hex auth`)
 
+Hex lists each provider's models in the background at startup and caches them in
+`~/.config/hex/models.yaml`, so the picker offers everything a provider reports
+rather than only the models the config names. A refresh that fails leaves the
+cached list in place and puts a line on screen — except for a provider whose
+`base_url` is loopback (`llamacpp` on `127.0.0.1`): a local server is not always
+running, so a refused connection there is an expected state and stays quiet.
+
 Credentials are stored in `~/.config/hex/auth.json` (`0600` permissions,
 blocked from agent reads by Hex's sandbox). Env vars (`OPENAI_API_KEY`,
 `HYPER_API_KEY`, `GEMINI_API_KEY`) also work as fallback; local `llama.cpp`

@@ -2,12 +2,14 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"hex/internal/config"
@@ -223,6 +225,38 @@ func TestResolveListenAddrPrefersFlagAndRejectsNonLoopback(t *testing.T) {
 		}
 		if _, err := resolveListenAddr("", bad); err == nil {
 			t.Fatalf("expected config listen %q to be rejected", bad)
+		}
+	}
+}
+
+// llama.cpp is not always running, so a loopback endpoint that will not
+// connect must not put an error line on screen on every start. Every other
+// catalog failure still has to say what went wrong: a signed-in provider with
+// no models and no message is the failure that notice exists for.
+func TestCatalogFailureNoticeStaysQuietForADownLocalEndpoint(t *testing.T) {
+	local := config.Provider{BaseURL: "http://127.0.0.1:7777/v1"}
+	remote := config.Provider{BaseURL: "https://api.openai.com/v1"}
+	unreachable := fmt.Errorf("list models: %w", provider.ErrEndpointUnreachable)
+	answered := errors.New("invalid models catalog JSON")
+
+	for _, tc := range []struct {
+		name      string
+		prov_name string
+		prov_cfg  config.Provider
+		err       error
+		want      bool
+	}{
+		{"local endpoint down", "llamacpp", local, unreachable, false},
+		{"local endpoint answers badly", "llamacpp", local, answered, true},
+		{"remote endpoint unreachable", "openai", remote, unreachable, true},
+		{"remote endpoint answers badly", "openai", remote, answered, true},
+	} {
+		notice := catalogFailureNotice(tc.prov_name, tc.prov_cfg, tc.err)
+		if (notice != "") != tc.want {
+			t.Fatalf("%s: notice = %q; want a notice: %v", tc.name, notice, tc.want)
+		}
+		if tc.want && !strings.Contains(notice, tc.prov_name) {
+			t.Fatalf("%s: notice %q does not name the provider", tc.name, notice)
 		}
 	}
 }

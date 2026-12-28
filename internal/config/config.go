@@ -59,6 +59,23 @@ func (provider Provider) IsAllowedOnHost(hostname string) bool {
 	return false
 }
 
+// HasLoopbackEndpoint reports whether BaseURL points back at this machine. A
+// loopback provider is the one kind that is legitimately absent — a llama.cpp
+// server on 127.0.0.1 is not always running — so its catalog refresh failing
+// is an expected state rather than something to report.
+func (provider Provider) HasLoopbackEndpoint() bool {
+	parsed, err := url.Parse(strings.TrimSpace(provider.BaseURL))
+	if err != nil || parsed.Host == "" {
+		return false
+	}
+	host := strings.TrimSpace(parsed.Hostname())
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 type ModelChoice struct {
 	Provider string `yaml:"provider"`
 	Model    string `yaml:"model"`

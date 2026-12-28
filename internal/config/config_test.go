@@ -884,3 +884,26 @@ func TestLoadRejectsSwitchingOffTheBudgetRule(t *testing.T) {
 		t.Fatalf("expected the budget rule refused, got err=%v", err)
 	}
 }
+
+// A provider endpoint on this machine is the one kind that is legitimately
+// absent, so the catalog refresh has to be able to tell loopback from remote.
+func TestProviderHasLoopbackEndpoint(t *testing.T) {
+	for _, tc := range []struct {
+		base_url string
+		want     bool
+	}{
+		{"http://127.0.0.1:7777/v1", true},
+		{"http://localhost:8080/v1", true},
+		{"http://[::1]:7777/v1", true},
+		{"https://api.openai.com/v1", false},
+		{"https://hyper.charm.land/v1", false},
+		{"http://192.168.1.5:7777/v1", false},
+		{"", false},
+		{"not a URL", false},
+	} {
+		provider := Provider{BaseURL: tc.base_url}
+		if got := provider.HasLoopbackEndpoint(); got != tc.want {
+			t.Fatalf("HasLoopbackEndpoint(%q) = %v; want %v", tc.base_url, got, tc.want)
+		}
+	}
+}

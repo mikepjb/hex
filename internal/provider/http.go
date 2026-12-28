@@ -30,6 +30,13 @@ const (
 	models_timeout_ms_max    uint32 = 10_000
 )
 
+// ErrEndpointUnreachable marks a request that never got an answer at all: a
+// local server that is not running, or a host that refused the connection. It
+// is kept separate from a provider that answered with an error, so a local
+// endpoint that is simply down reads as an expected state rather than a
+// broken catalog.
+var ErrEndpointUnreachable = errors.New("provider endpoint unreachable")
+
 type retryPolicy struct {
 	attempts     uint32
 	delay_ms     uint32
@@ -125,7 +132,7 @@ func doAttempts(
 				return nil, ctx.Err()
 			}
 			// Never include request headers or URLs with tokens in errors.
-			last_err = errors.New("provider HTTP request failed")
+			last_err = ErrEndpointUnreachable
 			if errors.Is(err, syscall.ECONNREFUSED) || attempt+1 == policy.attempts {
 				return nil, last_err
 			}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -705,15 +706,31 @@ func (rt *runtimeBundle) refreshModelsAsync(ctx context.Context, app *tui.App) {
 		done := rt.cache.RefreshAsync(ctx, prov_name, fetcher)
 		go func() {
 			if err := <-done; err != nil {
-				// Falling back to the cached catalog is right, but a silent
-				// failure is why a signed-in provider can offer no models at
-				// all with nothing on screen to explain it.
-				app.SetNotice("could not list " + prov_name + " models: " + err.Error())
+				if notice := catalogFailureNotice(prov_name, prov_cfg, err); notice != "" {
+					app.SetNotice(notice)
+				}
 				return
 			}
 			rt.publishModalInfo(app)
 		}()
 	}
+}
+
+// catalogFailureNotice is what to say when a provider's model listing failed.
+// A loopback endpoint that will not connect is the one expected failure: a
+// local llama.cpp server is not always running, and its cached models still
+// list, so there is nothing on screen to report. Any other failure is worth a
+// line, since a signed-in provider can otherwise offer no models at all with
+// nothing to explain it.
+func catalogFailureNotice(
+	prov_name string,
+	prov_cfg config.Provider,
+	err error,
+) string {
+	if prov_cfg.HasLoopbackEndpoint() && errors.Is(err, provider.ErrEndpointUnreachable) {
+		return ""
+	}
+	return "could not list " + prov_name + " models: " + err.Error()
 }
 
 // publishModalInfo pushes freshly built modal metadata at a running app.
