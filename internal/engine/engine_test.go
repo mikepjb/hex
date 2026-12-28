@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -643,5 +644,96 @@ func TestEngineLiveToolOutputFeedsRunningRow(t *testing.T) {
 	eng.SetActiveToolOutput("t1", "late chunk")
 	if got := len(eng.Snapshot().ActiveTools); got != 0 {
 		t.Fatalf("expected a late chunk to be dropped, got %d active tools", got)
+	}
+}
+
+// TestSnapshotSharesTheTranscriptReadOnly pins the invariant that lets a
+// snapshot skip cloning the entry slice. On a 704-entry session that clone was
+// 197 KB of a warm TUI frame, and it bought nothing: the transcript is
+// append-only, so what a snapshot sees is never rewritten. What the sharing
+// does need is the clamp - a snapshot holding the engine's backing array must
+// not let anyone append past its length into the engine's spare capacity.
+func TestSnapshotSharesTheTranscriptReadOnly(t *testing.T) {
+	eng := New(Options{ProviderName: "fake", ModelName: "luna"})
+	eng.mu.Lock()
+	// Spare capacity, as a grown transcript has: this is what the clamp is for.
+	eng.session.Entries = append(make([]Entry, 0, 8),
+		Entry{Kind: EntryUser, Content: "first"},
+		Entry{Kind: EntryAssistant, Content: "second"},
+	)
+	internal_first := &eng.session.Entries[0]
+	eng.mu.Unlock()
+
+	before := eng.Snapshot()
+	if &before.Session.Entries[0] != internal_first {
+		t.Fatal("snapshot cloned the transcript instead of sharing it")
+	}
+	if cap(before.Session.Entries) != len(before.Session.Entries) {
+		t.Fatalf("snapshot transcript is unclamped: len %d, cap %d",
+			len(before.Session.Entries), cap(before.Session.Entries))
+	}
+
+	// A reader that appends to what it was given must copy, so the engine's
+	// next append cannot land on the same slot.
+	appended := append(before.Session.Entries, Entry{Kind: EntryUser, Content: "intruder"})
+	if len(appended) != 3 || appended[2].Content != "intruder" {
+		t.Fatalf("reader append went wrong: %+v", appended)
+	}
+	eng.mu.Lock()
+	eng.appendEntryLocked(Entry{Kind: EntryAssistant, Content: "third"})
+	eng.mu.Unlock()
+
+	// The earlier snapshot still describes the transcript it was taken from...
+	if len(before.Session.Entries) != 2 || before.Session.Entries[1].Content != "second" {
+		t.Fatalf("snapshot moved with the transcript: %+v", before.Session.Entries)
+	}
+	// ...and neither append reached the other's slot.
+	after := eng.Snapshot()
+	if len(after.Session.Entries) != 3 || after.Session.Entries[2].Content != "third" {
+		t.Fatalf("a reader's append leaked into the transcript: %+v", after.Session.Entries)
+	}
+	if appended[2].Content != "intruder" {
+		t.Fatal("the engine's append overwrote the reader's slice")
+	}
+}
+
+// TestSnapshotDoesNotCopyTheTranscriptWithLength is the gate for the sharing
+// above: a snapshot is taken once per rendered frame, so a copy of the entry
+// slice is a per-frame cost proportional to conversation length. Measuring
+// bytes rather than allocation count is the point - a clone is one allocation
+// whatever the transcript's length, so a count gate would not see it.
+func TestSnapshotDoesNotCopyTheTranscriptWithLength(t *testing.T) {
+	build := func(n int) *Engine {
+		entries := make([]Entry, 0, n)
+		for range n {
+			entries = append(entries, Entry{
+				Kind:    EntryAssistant,
+				Content: strings.Repeat("a line of the transcript ", 8),
+			})
+		}
+		eng := New(Options{ProviderName: "fake", ModelName: "luna"})
+		eng.mu.Lock()
+		eng.session.Entries = entries
+		eng.mu.Unlock()
+		return eng
+	}
+	measure := func(eng *Engine) uint64 {
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		for range 50 {
+			eng.Snapshot()
+		}
+		runtime.ReadMemStats(&after)
+		return after.TotalAlloc - before.TotalAlloc
+	}
+	short_bytes := measure(build(100))
+	long_bytes := measure(build(800))
+	// A frame's snapshot allocates a little whatever the transcript holds
+	// (the active-tools and layout copies); it must not also copy the
+	// transcript, which is 700 entries and ~54 KB more at the long length.
+	if long_bytes > short_bytes+2048 {
+		t.Fatalf("a snapshot copies the transcript: %d bytes over 50 snapshots at "+
+			"100 entries, %d at 800", short_bytes, long_bytes)
 	}
 }

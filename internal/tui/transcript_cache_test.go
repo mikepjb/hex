@@ -22,10 +22,13 @@ func cachedTranscriptLines(t *testing.T, app *App, entries []engine.Entry) []str
 
 // replayThroughApp appends n entries to the real session through the engine
 // path, so the cache sees the same slice growth an interactive turn produces.
+// It hands back a copy: a snapshot shares the engine's entry slice now, so a
+// test that rewrites an entry to simulate a streamed token would otherwise be
+// editing the engine's own transcript.
 func replayThroughApp(t *testing.T, n int) (*App, []engine.Entry) {
 	t.Helper()
 	app := benchApp(t, benchEntries(n))
-	entries := app.engine.Snapshot().Session.Entries
+	entries := slices.Clone(app.engine.Snapshot().Session.Entries)
 	cachedTranscriptLines(t, app, entries)
 	return app, entries
 }
