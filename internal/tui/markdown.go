@@ -34,7 +34,29 @@ type MarkdownRenderer struct {
 	live     liveBlock
 	live_set bool
 	style    *chroma.Style
+	// code_rows memoises one highlighted code-fence row, and code_lexers the
+	// lexer each fence language resolves to. Both are keyed on the fence
+	// language, which is what makes a streaming code block cheap: a token only
+	// changes the last line, so the rows above it are reused instead of being
+	// re-tokenised by chroma every frame.
+	code_rows   map[codeRowKey]string
+	code_lexers map[string]chroma.Lexer
 }
+
+// codeRowKey names one highlighted code-fence row: the fence language, the
+// code after tab expansion and truncation, and the block width the row is
+// padded to. Width is part of the key because the pad and the truncation both
+// come from it.
+type codeRowKey struct {
+	lang  string
+	code  string
+	width int
+}
+
+// code_rows_max bounds the per-line memo. A streamed code block grows one key
+// per token, so without a cap a long reply would keep every intermediate
+// spelling of its last line forever.
+const code_rows_max int = 256
 
 // liveBlock is the streaming slot's key and rows.
 type liveBlock struct {
@@ -48,9 +70,11 @@ func NewMarkdownRenderer(palette Palette) *MarkdownRenderer {
 		style = styles.Fallback
 	}
 	return &MarkdownRenderer{
-		palette: palette,
-		cache:   make(map[markdownCacheKey][]string),
-		style:   style,
+		palette:     palette,
+		cache:       make(map[markdownCacheKey][]string),
+		style:       style,
+		code_rows:   make(map[codeRowKey]string),
+		code_lexers: make(map[string]chroma.Lexer),
 	}
 }
 
@@ -104,6 +128,7 @@ func (renderer *MarkdownRenderer) renderUncached(text string, width int) []strin
 	raw_lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 	output := make([]string, 0, len(raw_lines))
 	in_fence := false
+	lang := ""
 	var fence_lexer chroma.Lexer
 
 	for index := 0; index < len(raw_lines); index++ {
@@ -111,32 +136,18 @@ func (renderer *MarkdownRenderer) renderUncached(text string, width int) []strin
 		trimmed := strings.TrimSpace(raw)
 		if strings.HasPrefix(trimmed, "```") {
 			if !in_fence {
-				lang := strings.TrimSpace(strings.TrimPrefix(trimmed, "```"))
-				fence_lexer = lexers.Get(lang)
-				if fence_lexer == nil {
-					fence_lexer = lexers.Fallback
-				}
-				fence_lexer = chroma.Coalesce(fence_lexer)
+				lang = strings.TrimSpace(strings.TrimPrefix(trimmed, "```"))
+				fence_lexer = renderer.fenceLexer(lang)
 				in_fence = true
 			} else {
 				in_fence = false
 				fence_lexer = nil
+				lang = ""
 			}
 			continue
 		}
 		if in_fence {
-			code := truncatePlain(strings.ReplaceAll(raw, "\t", "    "), max(1, width-2))
-			highlighted := highlightCode(
-				fence_lexer,
-				renderer.style,
-				code,
-				&renderer.palette.Surface,
-				renderer.palette.Text,
-			)
-			pad := max(0, width-2-visibleWidth(code))
-			line := " " + highlighted +
-				fgBgText(renderer.palette.Text, renderer.palette.Surface, strings.Repeat(" ", pad))
-			output = append(output, line)
+			output = append(output, renderer.codeRow(lang, fence_lexer, raw, width))
 			continue
 		}
 		// A pipe table is a block, not a line: the header, the delimiter and
@@ -149,6 +160,61 @@ func (renderer *MarkdownRenderer) renderUncached(text string, width int) []strin
 		output = append(output, renderer.renderProseLine(raw, width)...)
 	}
 	return output
+}
+
+// fenceLexer resolves a fence language to a coalesced lexer. lexers.Get falls
+// back to a full registry glob match when the name is not an exact alias, so
+// the result is cached: a streaming fence resolves the same language once per
+// token otherwise.
+func (renderer *MarkdownRenderer) fenceLexer(lang string) chroma.Lexer {
+	if cached, ok := renderer.code_lexers[lang]; ok {
+		return cached
+	}
+	lexer := lexers.Get(lang)
+	if lexer == nil {
+		lexer = lexers.Fallback
+	}
+	coalesced := chroma.Coalesce(lexer)
+	renderer.code_lexers[lang] = coalesced
+	return coalesced
+}
+
+// codeRow renders one row of a fenced code block, served from the per-line
+// memo when this language, code and width have been drawn before.
+//
+// This is what makes a streaming code block cheap. The live block's key is its
+// whole text, so every token misses the block cache and re-renders the fence;
+// but a token only ever appends to the last line, so every row above it is the
+// same code and reuses its highlighted line. Tokenising one line is what costs
+// - walking the iterator was ~214 us against ~13 us to start it, because each
+// token re-runs the lexer's regex state machine - so skipping the unchanged
+// rows is where the win is.
+func (renderer *MarkdownRenderer) codeRow(
+	lang string,
+	lexer chroma.Lexer,
+	raw string,
+	width int,
+) string {
+	code := truncatePlain(strings.ReplaceAll(raw, "\t", "    "), max(1, width-2))
+	key := codeRowKey{lang: lang, code: code, width: width}
+	if cached, ok := renderer.code_rows[key]; ok {
+		return cached
+	}
+	highlighted := highlightCode(
+		lexer,
+		renderer.style,
+		code,
+		&renderer.palette.Surface,
+		renderer.palette.Text,
+	)
+	pad := max(0, width-2-visibleWidth(code))
+	line := " " + highlighted +
+		fgBgText(renderer.palette.Text, renderer.palette.Surface, strings.Repeat(" ", pad))
+	if len(renderer.code_rows) >= code_rows_max {
+		clear(renderer.code_rows)
+	}
+	renderer.code_rows[key] = line
+	return line
 }
 
 func (renderer *MarkdownRenderer) renderProseLine(raw string, width int) []string {
