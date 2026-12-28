@@ -75,7 +75,7 @@ func TestMarkdownTableAlignsCells(t *testing.T) {
 			t.Fatalf("column %d alignment = %v, want %v", index, table.align[index], alignment)
 		}
 	}
-	widths := renderer.columnWidths(table, 80)
+	widths := renderer.columnWidths(renderer.resolveTable(table), 80)
 	rendered := plainRow(renderer.renderTableRow(table.rows[0], widths, table.align, false))
 	if !strings.Contains(rendered, "│ a") || !strings.Contains(rendered, "c │") {
 		t.Fatalf("unexpected alignment:\n%s", rendered)
@@ -252,5 +252,35 @@ func TestTableCellCountMatchesSplitTableRow(t *testing.T) {
 		if got := tableCellCount(raw); got != want {
 			t.Fatalf("tableCellCount(%q) = %d, splitTableRow gives %d", raw, got, want)
 		}
+	}
+}
+
+// A cell is styled once, then measured and drawn from that one resolution.
+// The width that decides the column has to be the width the drawn cell reports,
+// so a cropped cell is cropped against the columns it actually occupies.
+func TestMarkdownTableCropsStyledCellsOnce(t *testing.T) {
+	renderer := NewMarkdownRenderer(PaletteFor("#78a9ff"))
+	table, _, ok := parseTable([]string{
+		"| small | wide |",
+		"| --- | --- |",
+		"| " + strings.Repeat("b", 30) + " | " + strings.Repeat("z", 40) + " |",
+	}, 0)
+	if !ok {
+		t.Fatal("expected a table")
+	}
+	rendered := renderer.renderTable(table, 40)
+	if len(rendered) != 3 {
+		t.Fatalf("rendered %d rows for a header, a rule and one body row", len(rendered))
+	}
+	for _, line := range rendered {
+		if got := visibleWidth(line); got != 40 {
+			t.Fatalf("row is %d columns, want exactly 40:\n%s", got, plainRow(line))
+		}
+	}
+	// Both columns are over their share, so both body cells end in the
+	// ellipsis the crop puts on a truncated cell.
+	body := plainRow(rendered[len(rendered)-1])
+	if strings.Count(body, "…") != 2 {
+		t.Fatalf("expected both cropped cells marked, got:\n%s", body)
 	}
 }

@@ -44,6 +44,16 @@ func (cache *entryRowCache) invalidate() {
 	cache.slots = nil
 }
 
+// rowTotal is how many rows the cached blocks add up to, so the caller can
+// reserve the transcript row slice once instead of growing it per entry.
+func (cache *entryRowCache) rowTotal() int {
+	total := 0
+	for _, slot := range cache.slots {
+		total += len(slot.rows)
+	}
+	return total
+}
+
 // rowsFor returns the rendered rows of one transcript entry, re-rendering only
 // when the entry, the width or its expansion state has changed. The index is
 // the entry's position in the transcript, which is what makes a keystroke

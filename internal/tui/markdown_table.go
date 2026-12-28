@@ -170,17 +170,12 @@ func fitTableRow(cells []string, columns int) []string {
 // markup costs no columns once it is styled — then takes columns down a glyph
 // at a time while the row is wider than the terminal. The widest column gives
 // way first, which is what keeps a table's short columns intact.
-func (renderer *MarkdownRenderer) columnWidths(table tableBlock, width int) []int {
-	widths := make([]int, len(table.header))
-	measure := func(cells []string, header bool) {
-		for index, cell := range cells {
-			widths[index] = max(widths[index],
-				visibleWidth(renderer.tableCell(cell, header)))
+func (renderer *MarkdownRenderer) columnWidths(resolved [][]styledCell, width int) []int {
+	widths := make([]int, len(resolved[0]))
+	for _, row := range resolved {
+		for index, cell := range row {
+			widths[index] = max(widths[index], cell.width)
 		}
-	}
-	measure(table.header, true)
-	for _, row := range table.rows {
-		measure(row, false)
 	}
 	budget := width - tableFrameColumns(len(widths))
 	for tableColumns(widths) > budget {
@@ -223,12 +218,13 @@ func tableFrameColumns(columns int) int {
 }
 
 func (renderer *MarkdownRenderer) renderTable(table tableBlock, width int) []string {
-	widths := renderer.columnWidths(table, width)
+	resolved := renderer.resolveTable(table)
+	widths := renderer.columnWidths(resolved, width)
 	lines := make([]string, 0, len(table.rows)+2)
-	lines = append(lines, renderer.renderTableRow(table.header, widths, table.align, true))
+	lines = append(lines, renderer.renderResolvedRow(resolved[0], widths, table.align))
 	lines = append(lines, renderer.tableRule(widths))
-	for _, row := range table.rows {
-		lines = append(lines, renderer.renderTableRow(row, widths, table.align, false))
+	for _, row := range resolved[1:] {
+		lines = append(lines, renderer.renderResolvedRow(row, widths, table.align))
 	}
 	return lines
 }
@@ -242,6 +238,47 @@ func (renderer *MarkdownRenderer) tableCell(cell string, is_header bool) string 
 	return renderer.styleInline(cell)
 }
 
+// styledCell is a cell resolved once: the styled string that will be drawn and
+// the columns it occupies. Measuring and drawing used to style every cell
+// twice, and each visibleWidth walks the SGR escapes byte by byte, which was
+// most of what a table cost to render.
+//
+// raw is kept so a cell that overflows its column can be cropped on its plain
+// text. Cropping must never run on text as it will be *drawn*: stripInlineMarkup
+// only knows `**` and backticks, so it would leave the SGR escapes in place and
+// the crop would count them as columns, emptying the cell.
+type styledCell struct {
+	text  string
+	raw   string
+	width int
+}
+
+// resolveCell styles a cell and measures it in one pass, so draw does not
+// style it again.
+func (renderer *MarkdownRenderer) resolveCell(cell string, is_header bool) styledCell {
+	text := renderer.tableCell(cell, is_header)
+	return styledCell{text: text, raw: cell, width: visibleWidth(text)}
+}
+
+// resolveTable styles every cell of a parsed table once, header included.
+// resolveTable's result is indexed [row][column] with the header at row 0.
+func (renderer *MarkdownRenderer) resolveTable(table tableBlock) [][]styledCell {
+	resolved := make([][]styledCell, 0, len(table.rows)+1)
+	resolved = append(resolved, renderer.resolveRow(table.header, true))
+	for _, row := range table.rows {
+		resolved = append(resolved, renderer.resolveRow(row, false))
+	}
+	return resolved
+}
+
+func (renderer *MarkdownRenderer) resolveRow(cells []string, is_header bool) []styledCell {
+	row := make([]styledCell, len(cells))
+	for index, cell := range cells {
+		row[index] = renderer.resolveCell(cell, is_header)
+	}
+	return row
+}
+
 // renderTableRow draws one framed row. Cells are cropped to the column width
 // before they are styled so a long cell ends in an ellipsis instead of pushing
 // the row past the budget it was given.
@@ -251,43 +288,51 @@ func (renderer *MarkdownRenderer) renderTableRow(
 	align []tableAlign,
 	is_header bool,
 ) string {
+	resolved := make([]styledCell, len(cells))
+	for index, cell := range cells {
+		resolved[index] = renderer.resolveCell(cell, is_header)
+	}
+	return renderer.renderResolvedRow(resolved, widths, align)
+}
+
+// renderResolvedRow draws a row whose cells are already styled and measured.
+func (renderer *MarkdownRenderer) renderResolvedRow(
+	cells []styledCell,
+	widths []int,
+	align []tableAlign,
+) string {
 	var builder strings.Builder
 	builder.WriteString(fgText(renderer.palette.Dim, "│"))
 	for index, width := range widths {
-		cell := ""
+		cell := styledCell{}
 		if index < len(cells) {
-			cell = cropTableCell(cells[index], width)
+			cell = cropStyledCell(cells[index], width)
 		}
 		builder.WriteString(fgText(renderer.palette.Dim, " "))
-		builder.WriteString(renderer.alignTableCell(cell, width, align[index], is_header))
+		builder.WriteString(alignStyledCell(cell, width, align[index]))
 		builder.WriteString(fgText(renderer.palette.Dim, " │"))
 	}
 	return builder.String()
 }
 
-// cropTableCell trims a cell to the column width, which was measured on the
-// styled cell. A cell whose markers make the raw text look wide is cropped on
-// its plain text, so `**luna**` in a column sized for `luna` keeps its letters
-// instead of losing one to an ellipsis.
-func cropTableCell(cell string, width int) string {
-	if visibleWidth(cell) <= width {
+// cropStyledCell trims a resolved cell to the column width, cropping the raw
+// markdown rather than the styled text. A cell whose markers make the raw text
+// look wide is cropped on its plain text, so `**luna**` in a column sized for
+// `luna` keeps its letters instead of losing one to an ellipsis.
+func cropStyledCell(cell styledCell, width int) styledCell {
+	if cell.width <= width {
 		return cell
 	}
-	return truncatePlain(stripInlineMarkup(cell), width)
+	plain := truncatePlain(stripInlineMarkup(cell.raw), width)
+	return styledCell{text: plain, raw: plain, width: visibleWidth(plain)}
 }
 
 func stripInlineMarkup(cell string) string {
 	return strings.NewReplacer("**", "", "`", "").Replace(cell)
 }
 
-func (renderer *MarkdownRenderer) alignTableCell(
-	cell string,
-	width int,
-	alignment tableAlign,
-	is_header bool,
-) string {
-	styled := renderer.tableCell(cell, is_header)
-	gap := max(0, width-visibleWidth(styled))
+func alignStyledCell(cell styledCell, width int, alignment tableAlign) string {
+	gap := max(0, width-cell.width)
 	left := 0
 	switch alignment {
 	case table_center:
@@ -295,7 +340,7 @@ func (renderer *MarkdownRenderer) alignTableCell(
 	case table_right:
 		left = gap
 	}
-	return strings.Repeat(" ", left) + styled + strings.Repeat(" ", gap-left)
+	return strings.Repeat(" ", left) + cell.text + strings.Repeat(" ", gap-left)
 }
 
 // tableRule draws the rule under the header, with the same cross junctions

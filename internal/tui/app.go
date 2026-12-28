@@ -854,6 +854,11 @@ func (app *App) appendEntryLines(
 	var prev_kind engine.EntryKind
 	app.transcript_cache.truncate(len(entries))
 	app.transcript_cache.reserve(len(entries))
+	// One reservation for the whole transcript: growing these two slices entry
+	// by entry copied the row array several times per frame, and after the row
+	// cache landed that copy was most of the remaining transcript render.
+	lines = make([]string, 0, app.transcript_cache.rowTotal())
+	keys = make([]string, 0, app.transcript_cache.rowTotal()+len(entries))
 	for index, entry := range entries {
 		rendered := app.transcript_cache.rowsFor(app, index, entry, inner_width)
 		if len(rendered) == 0 {
