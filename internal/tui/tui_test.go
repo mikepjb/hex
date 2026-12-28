@@ -144,6 +144,66 @@ func TestAppThinkingMarginToolSummaryDiffAndStatusStats(t *testing.T) {
 	}
 }
 
+// TestDiffLexerFollowsTheFilePath: the language comes from the diff's own
+// `+++ b/<path>` row, so a preview rendered through the transcript path must
+// still be highlighted. The header row is consumed for that, not drawn.
+func TestDiffLexerFollowsTheFilePath(t *testing.T) {
+	app := NewApp(engine.New(engine.Options{}), "#78a9ff")
+	diff := "--- a/main.go\n+++ b/main.go\n@@ -1 +1 @@\n-old := 1\n+new := \"hello\""
+	plain := StripANSI(strings.Join(app.diffPreviewLines(diff, 70, 20), "\n"))
+	if strings.Contains(plain, "+++ b/main.go") || strings.Contains(plain, "--- a/main.go") {
+		t.Fatalf("file header rows must not be drawn: %q", plain)
+	}
+	// A Go string literal is painted in a colour of its own; flat fallback
+	// highlighting would leave the whole row in one colour.
+	joined := strings.Join(app.diffPreviewLines(diff, 70, 20), "\n")
+	tokens := strings.Split(joined, "\x1b[38;2;")
+	if len(tokens) < 4 {
+		t.Fatalf("expected per-token colours in the highlighted diff, got %q", joined)
+	}
+}
+
+// TestDiffBackgroundsAreTintsOfTheSurface: the add and remove backgrounds are
+// derived from the surface rather than pinned, so they carry the palette's hue
+// instead of sitting on it as muddy near-blacks.
+func TestDiffBackgroundsAreTintsOfTheSurface(t *testing.T) {
+	palette := PaletteFor("#78a9ff")
+	if palette.DiffAddBg == palette.Surface || palette.DiffRemoveBg == palette.Surface {
+		t.Fatal("diff backgrounds must differ from the surface")
+	}
+	if palette.DiffAddBg == palette.DiffRemoveBg {
+		t.Fatal("add and remove backgrounds must differ from each other")
+	}
+	// Green channel wins on an add, red channel on a remove.
+	if palette.DiffAddBg.g <= palette.DiffAddBg.r {
+		t.Fatalf("add background should lean green: %+v", palette.DiffAddBg)
+	}
+	if palette.DiffRemoveBg.r <= palette.DiffRemoveBg.g {
+		t.Fatalf("remove background should lean red: %+v", palette.DiffRemoveBg)
+	}
+}
+
+// TestDiffHunksAreSeparated: a second hunk is preceded by a blank row, so a
+// multi-hunk diff does not read as one block.
+func TestDiffHunksAreSeparated(t *testing.T) {
+	app := NewApp(engine.New(engine.Options{}), "#78a9ff")
+	diff := "--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n+a\n@@ -9 +9 @@\n+b"
+	rows := RenderDiffLines(diff, 60, app.palette)
+	blanks := 0
+	for _, row := range rows {
+		if strings.TrimSpace(StripANSI(row)) == "" {
+			blanks++
+		}
+	}
+	if blanks != 1 {
+		t.Fatalf("expected exactly one blank row between the two hunks, got %d in %q",
+			blanks, rows)
+	}
+	if len(rows) != 5 {
+		t.Fatalf("expected 5 rows (2 hunk headers, 1 blank, 2 code lines), got %d", len(rows))
+	}
+}
+
 func TestComposerKeybindingsAndSuspend(t *testing.T) {
 	eng := engine.New(engine.Options{ProviderName: "fake", ModelName: "luna"})
 	app := NewApp(eng, "#78a9ff")

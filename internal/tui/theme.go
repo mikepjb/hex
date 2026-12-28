@@ -12,6 +12,10 @@ const (
 	default_accent_hex     = "#78a9ff"
 	chat_margin_cols   int = 1
 	sidebar_pad_cols   int = 1
+	// diff_bg_blend is how far a diff row's background is pulled from the
+	// surface toward the add/remove colour: enough to tell green from red and
+	// from the surface, not so much that the token colours on top disappear.
+	diff_bg_blend float64 = 0.22
 )
 
 type rgbColor struct {
@@ -45,11 +49,19 @@ type Palette struct {
 	Warning rgbColor
 }
 
+// PaletteFor derives the diff backgrounds from the Surface and the add/remove
+// colours instead of pinning them: a hand-picked near-black pair sat too close
+// to the surface to read as green and red at all. Blend amounts are low
+// (diff_bg_blend) so the row still reads as a tint of the surface, and the
+// token colours chroma paints on top stay legible.
 func PaletteFor(accent string) Palette {
 	base, ok := parseHexRGB(accent)
 	if !ok {
 		base, _ = parseHexRGB(default_accent_hex)
 	}
+	diff_add := rgbColor{0x3f, 0xb9, 0x50}
+	diff_remove := rgbColor{0xf8, 0x51, 0x49}
+	surface := blendRGB(theme_grey, theme_dark, 0.78)
 	return Palette{
 		Accent:       base,
 		AccentBright: blendRGB(base, theme_white, 0.40),
@@ -57,13 +69,13 @@ func PaletteFor(accent string) Palette {
 		Text:         theme_white,
 		Muted:        blendRGB(theme_grey, theme_dark, 0.10),
 		Dim:          blendRGB(theme_grey, theme_dark, 0.50),
-		Surface:      blendRGB(theme_grey, theme_dark, 0.78),
-		DiffAdd:      rgbColor{0x3f, 0xb9, 0x50},
-		DiffRemove:   rgbColor{0xf8, 0x51, 0x49},
-		DiffAddBg:    rgbColor{0x30, 0x3a, 0x30},
-		DiffRemoveBg: rgbColor{0x3a, 0x30, 0x30},
-		Success:      rgbColor{0x3f, 0xb9, 0x50},
-		Failure:      rgbColor{0xf8, 0x51, 0x49},
+		Surface:      surface,
+		DiffAdd:      diff_add,
+		DiffRemove:   diff_remove,
+		DiffAddBg:    blendRGB(surface, diff_add, diff_bg_blend),
+		DiffRemoveBg: blendRGB(surface, diff_remove, diff_bg_blend),
+		Success:      diff_add,
+		Failure:      diff_remove,
 		Warning:      rgbColor{0xe5, 0xc3, 0x51},
 	}
 }

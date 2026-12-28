@@ -1096,15 +1096,12 @@ func (app *App) toggleDetails(keys []string) {
 	}
 }
 
+// diffPreviewLines renders a bounded diff preview. The header rows are left in
+// the input rather than stripped here: RenderDiffLines reads the path off
+// `+++ b/<path>` to pick the chroma lexer, and does not draw the header, so
+// stripping them at this layer silently turned every diff monochrome.
 func (app *App) diffPreviewLines(diff string, width int, max_rows int) []string {
-	var kept []string
-	for _, line := range strings.Split(diff, "\n") {
-		if strings.HasPrefix(line, "--- ") || strings.HasPrefix(line, "+++ ") {
-			continue
-		}
-		kept = append(kept, line)
-	}
-	diff_lines := RenderDiffLines(strings.Join(kept, "\n"), width, app.palette)
+	diff_lines := RenderDiffLines(diff, width, app.palette)
 	return diff_lines[:min(len(diff_lines), max_rows)]
 }
 

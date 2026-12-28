@@ -8,6 +8,11 @@ import (
 	"github.com/alecthomas/chroma/v2/styles"
 )
 
+// RenderDiffLines renders a unified diff for the transcript. The file header
+// rows (--- / +++) are consumed to pick the language but not drawn: the tool
+// summary already names the file, so the header was two lines of noise. Each
+// hunk after the first is preceded by a blank row so a multi-hunk diff does not
+// read as one undifferentiated block.
 func RenderDiffLines(diff_text string, width int, palette Palette) []string {
 	available := max(8, width)
 	code_width := max(1, available-1)
@@ -19,11 +24,16 @@ func RenderDiffLines(diff_text string, width int, palette Palette) []string {
 
 	raw_lines := strings.Split(strings.TrimRight(diff_text, "\n"), "\n")
 	output := make([]string, 0, len(raw_lines))
+	hunks := 0
 	for _, raw := range raw_lines {
 		switch {
 		case strings.HasPrefix(raw, "+++"), strings.HasPrefix(raw, "---"):
-			output = append(output, fgText(palette.Muted, truncatePlain(raw, available)))
+			continue
 		case strings.HasPrefix(raw, "@@"):
+			if hunks > 0 {
+				output = append(output, "")
+			}
+			hunks++
 			output = append(output, fgText(palette.AccentDim, truncatePlain(raw, available)))
 		case len(raw) > 0 && raw[0] == '+':
 			line := renderDiffCodeLine(
