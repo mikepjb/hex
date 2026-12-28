@@ -156,10 +156,6 @@ tool is absent).
 
 ## 4. Misc/Extras
 
-- [ ] **Diff/code display could be improved:** no syntax highlighting at the
-  moment and the background green/reds aren't the best colors (red actually
-  looks reddy/blue/brown kinda thing). Syntax highlighting does exist when the
-  LLM responds with a code block, so the chroma dep is being used somewhere.
 - [ ] **Consider making `AGENTS.md` loading configurable.** Hex already loads it
   from the configuration and working directories.
 - [ ] **Really long sessions lag when scrolling.**
@@ -177,3 +173,7 @@ tool is absent).
 - the 300 line limit actually works really well for stopping either before or
   ONLY a little bit after (fine) - wondering if we can reword this to be clearer
   about this slightly different but practically beneficial setup.
+- Ctrl + t (or similar) to cycle through available profiles i.e use case it to
+  switch between neon/hydrogen/luna/sol etc commonly used models (because the
+  full list of models is just too large LOL)
+- Also look at displaying markdown tables properly (coming from LLM responses)
