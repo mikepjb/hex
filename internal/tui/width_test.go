@@ -98,6 +98,15 @@ func TestTruncatePlainClipsByColumns(t *testing.T) {
 				t.Fatalf("truncatePlain(%q, %d) overflows: %d columns",
 					test_case.text, test_case.max_cols, visibleWidth(got))
 			}
+			// truncatePlainWidth is the same clip with the width carried out
+			// instead of measured again. The table crop path uses it to avoid a
+			// second walk of every overflowing cell, so the two must agree.
+			got_width, cols := truncatePlainWidth(test_case.text, test_case.max_cols)
+			if got_width != got || cols != visibleWidth(got) {
+				t.Fatalf("truncatePlainWidth(%q, %d) = (%q, %d), want (%q, %d)",
+					test_case.text, test_case.max_cols,
+					got_width, cols, got, visibleWidth(got))
+			}
 		})
 	}
 }

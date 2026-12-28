@@ -396,8 +396,8 @@ func cropStyledCell(cell styledCell, width int) styledCell {
 	if cell.width <= width {
 		return cell
 	}
-	plain := truncatePlain(stripInlineMarkup(cell.raw), width)
-	return styledCell{text: plain, raw: plain, width: visibleWidth(plain)}
+	plain, cols := truncatePlainWidth(stripInlineMarkup(cell.raw), width)
+	return styledCell{text: plain, raw: plain, width: cols}
 }
 
 // inline_markup_stripper removes the two inline markers stripInlineMarkup
@@ -406,7 +406,14 @@ func cropStyledCell(cell styledCell, width int) styledCell {
 // overflows its column on every table render.
 var inline_markup_stripper = strings.NewReplacer("**", "", "`", "")
 
+// stripInlineMarkup drops the inline markers a table cell may carry. A cell
+// with neither marker is returned untouched without walking it: the Replacer
+// scans every byte, and most overflowing cells in a real table (`a longer cell
+// that clips`) carry no markup at all.
 func stripInlineMarkup(cell string) string {
+	if !strings.ContainsAny(cell, "*`") {
+		return cell
+	}
 	return inline_markup_stripper.Replace(cell)
 }
 

@@ -137,6 +137,14 @@ func padColumns(text string, cols int) string {
 // Tabs become spaces up front for the same reason wrapPlain expands them: the
 // column budget is only meaningful if the terminal renders what was counted.
 func truncatePlain(text string, max_cols int) string {
+	clipped, _ := truncatePlainWidth(text, max_cols)
+	return clipped
+}
+
+// truncatePlainWidth is truncatePlain plus the columns the result occupies, so
+// a caller that needs both - cropStyledCell, for every table cell that overflows
+// its column on every render - measures once instead of twice.
+func truncatePlainWidth(text string, max_cols int) (string, int) {
 	return clipColumns(expandTabs(flattenPlain(text)), max_cols, ellipsis_columns)
 }
 
@@ -145,16 +153,19 @@ func flattenPlain(text string) string {
 }
 
 // clipColumns keeps the longest rune prefix whose column width plus reserve
-// fits in max_cols and, when truncating, appends an ellipsis.
-func clipColumns(text string, max_cols int, reserve int) string {
+// fits in max_cols and, when truncating, appends an ellipsis. It also returns
+// the width of what it produced, so a caller that has to know the result's
+// columns - cropStyledCell, per overflowing table cell per render - does not
+// walk the string a second time.
+func clipColumns(text string, max_cols int, reserve int) (string, int) {
 	if max_cols <= 0 {
-		return ""
+		return "", 0
 	}
-	if visibleWidth(text) <= max_cols {
-		return text
+	if width := visibleWidth(text); width <= max_cols {
+		return text, width
 	}
 	if max_cols <= reserve {
-		return "…"
+		return "…", ellipsis_columns
 	}
 	limit := max_cols - reserve
 	var builder strings.Builder
@@ -171,8 +182,9 @@ func clipColumns(text string, max_cols int, reserve int) string {
 	}
 	if reserve > 0 {
 		builder.WriteString("…")
+		width += ellipsis_columns
 	}
-	return builder.String()
+	return builder.String(), width
 }
 
 // expandTabs rewrites tab bytes as the spaces our tab-stop math already
