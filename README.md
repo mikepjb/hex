@@ -94,6 +94,40 @@ single directory (like a notes repo) and have a daemon to facilitate waiting to
 execute (i.e every 30 mins, scan for new contributions/issues raised on a
 project).
 
+## Development
+
+```sh
+make build      # build to bin/hex
+make test       # go test -race -count=1 ./...
+make lint       # golangci-lint
+make verify     # run hex's own verifier over the tree
+```
+
+### Benchmarks
+
+The TUI's frame path is benchmarked in `internal/tui/bench_test.go`. A frame is
+redrawn on every keystroke and every streamed token, so the numbers that matter
+are the frame cost against the 50 ms animation tick (`anim_frame_interval`).
+
+```sh
+# every frame/live-block benchmark
+go test ./internal/tui -run '^$' -bench Benchmark -benchtime 50x -benchmem
+
+# the reported case: replay a real session through the frame path
+HEX_BENCH_SESSION=~/.local/share/hex/sessions/<id>.json \
+  go test ./internal/tui -run '^$' -bench BenchmarkFrameRealSession -benchtime 50x
+```
+
+Use `-benchtime 50x` or more: at `20x` the run-to-run spread is wide enough to
+hide a 10% change. `-benchmem` matters more than the timing — the regression
+that survived two fixes was an allocation per transcript entry, which barely
+moves a microsecond reading. `internal/tui/frame_alloc_test.go` is the gate for
+that slope between 100 and 800 entries, and `internal/tui/bench_test.go`'s
+`BenchmarkSnapshot` covers the per-frame engine snapshot.
+
+If the default `GOCACHE` under `~/.cache/go-build` fails with `permission
+denied` when writing profile output, `GOCACHE=/tmp/gocache` works.
+
 ## Follow up tasks
 
 _No rush here, these can be done at a later date and are more quality of

@@ -343,9 +343,9 @@ func entryAnimates(entry engine.Entry) bool {
 
 // sameRenderedEntry compares exactly the fields renderEntry reads, so a cache
 // hit cannot serve rows that a stale field would have changed. Entries are
-// appended rather than mutated and a snapshot clones the entry slice by
-// header, so an unchanged entry's strings share their backing bytes and
-// compare in constant time.
+// appended rather than mutated and a snapshot shares the engine's entry slice
+// (see engine.publishEntries), so an unchanged entry's strings are the same
+// bytes and compare in constant time.
 func sameRenderedEntry(a engine.Entry, b engine.Entry) bool {
 	if a.Kind != b.Kind || a.Content != b.Content || a.Thinking != b.Thinking ||
 		a.Summary != b.Summary || a.Diff != b.Diff || a.ToolCallID != b.ToolCallID ||

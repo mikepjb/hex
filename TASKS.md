@@ -158,22 +158,6 @@ tool is absent).
 
 - [ ] **Consider making `AGENTS.md` loading configurable.** Hex already loads it
   from the configuration and working directories.
-- [ ] **Really long sessions lag when scrolling.**
-- [ ] **`git add`/`git commit` fail in the sandbox: `unable to migrate temporary
-  objects` / `Invalid cross-device link`.** Not a repo problem. This sandbox
-  rejects `renameat2` between two *different* directories with `EXDEV`
-  (reproduced with bare `os.rename` in `/tmp` and under `.git`), and git 2.98
-  stages loose objects in `.git/objects/incoming-*` then renames them into
-  `.git/objects/ab/…`. So `git add`, `git commit` and `git write-tree` all
-  abort with `error: unable to write file .git/objects/xx/…: Invalid
-  cross-device link`. `git hash-object -w`, `git commit-tree` and `git
-  update-ref` write directly and work, and the plumbing sequence that rebuilds
-  a tree from the index and commits it is the workaround (`git ls-files -s` →
-  `git hash-object -t tree -w --stdin` per directory, entries sorted by name
-  with directory names suffixed `/` → `git commit-tree -p HEAD` →
-  `git update-ref refs/heads/main`). Worth fixing at the sandbox level (allow
-  rename within the workspace) or pinning an older git that does not use the
-  incoming objdir; also worth a `Makefile` target so it is not retyped.
 - [ ] **Improve the UX generally** (and the first part of this is to work with
   the user):
   - switching between providers when we run out of credits, and tracking credit
