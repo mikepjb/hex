@@ -162,22 +162,60 @@ What changed:
 place, a resize, a running block, a reorder), that it is reused while nothing
 changes (`&first[0] == &second[0]`), and that a live block does not overwrite it.
 
+### Sixth pass: the snapshot and the compare
+
+Two blocks, the two remaining items from the fifth pass's list:
+
+| benchmark                          | before       | after        | allocs before | allocs after |
+| ---------------------------------- | ------------ | ------------ | ------------- | ------------ |
+| `BenchmarkSnapshot/entries=1600`   | 220 µs / 467 KB | 0.19 µs / 0 B | 1 | 0 |
+| `FrameTranscript/entries=800`      | 207 µs / 254 KB | 29 µs / 17 KB | 109 | 108 |
+| `FrameRealSession/warm`            | 223 KB / 117 | 18 KB / 116  | 117 | 116 |
+| `FrameRealSession/keystroke`       | 225 KB / 136 | 20 KB / 131  | 136 | 131 |
+| `RenderTranscriptLines/entries=400`| 32 µs        | 81 ns        | 0 | 0 |
+
+1. `5598131` **`publishEntries` replaces the snapshot's `slices.Clone` of the
+   entry slice** (197 KB of the 223 KB a warm frame allocated). The transcript is
+   append-only: `appendEntryLocked` is the only writer, a session switch/load
+   replaces the slice wholesale, nothing rewrites an element in place. So a
+   snapshot can share the array — clamped to its length (`entries[:len:len]`)
+   so a reader cannot append into the engine's spare capacity. `persistSession`
+   takes the same view. `TestSnapshotSharesTheTranscriptReadOnly` pins the
+   sharing and the clamp (it fails with `len 2, cap 8` if the clamp is dropped);
+   `TestSnapshotDoesNotCopyTheTranscriptWithLength` gates on *bytes*, because a
+   clone is one allocation at any length and a count gate would not see it.
+   TUI tests that rewrite an entry must clone the snapshot first: `replayThroughApp`
+   now does.
+2. `c82e1bf` **reuse the join by engine revision** instead of comparing 704
+   entries. `Engine.transcript_revision` is bumped by `appendEntryLocked` and by
+   a session switch/load, and travels on `StateSnapshot.TranscriptRev`
+   (`json:"-"`). `entryRowCache.revIsCurrent` is the O(1) half of `allHit`: equal
+   revision, equal expansion generation, equal join count, nothing animating.
+   Three things it must not be fooled by, each pinned in `TestTranscriptRevision*`:
+   - **expansion** is app state, so no engine revision sees a click. `App.expansion_rev`
+     counts writes and *all* writes go through `App.setExpanded` — a direct
+     `app.subagent_expanded[k] = v` would silently defeat the fast path.
+   - **a running block** draws the spinner and is never cached, so `joined_animates`
+     records that a join contained one and forces the comparing path until a
+     settle clears it.
+   - **a hand-built snapshot** has revision 0 and falls through to the comparing
+     path; tests that build `StateSnapshot` literals therefore still exercise it.
+   The join's entry count is tracked in `joined_count`, not read off
+   `len(cache.slots)`: `reserve` grows `slots` to the incoming length with empty
+   rows, so a transcript that merely grew compares equal to the old slot count.
+
 Remaining, in rough value order:
 
-1. **`Engine.Snapshot` is 197 KB of the 223 KB a warm frame allocates**, and 16%
-   of its time. `RenderRows` takes one snapshot per frame to render, and the
-   clone is of a 704-entry slice that is append-only in the engine
-   (`appendEntryLocked` is the only writer; compaction only moves `ReplayStart`).
-   A published immutable slice, or a revision counter the TUI can compare to
-   skip the clone, is the fix — and it must not break the invariant that a
-   snapshot is safe to read after the lock is dropped.
-2. **`allHit` is 100 µs of a 156 µs frame**: 704 calls to `sameRenderedEntry`,
-   which is 16 field compares per entry and a recursive `Children` walk. The
-   `Content` compares dominate (a 704-entry session has ~350 assistant bodies).
-   Reusing the fingerprint of the engine's revision is the cheaper signal, if
-   step 1 lands.
-3. **`visibleWidth` on an already-styled string** is still ~456 ns a table cell
+1. **`visibleWidth` on an already-styled string** is still ~456 ns a table cell
    on the crop path, if anyone wants to keep going on tables.
+2. **`sameRenderedEntry` on the comparing path** is still 16 field compares plus
+   a recursive `Children` walk per entry (57 µs at 800 entries). Only frames that
+   take it pay — a hand-built snapshot, a toggle, or the frame a running block
+   settled on — so this is now cold-path work, not frame work.
+3. **`FrameRealSession/live_block` is 150 KB / 55 allocs**: the live markdown
+   block is a fresh string per token and re-renders per frame. `RenderLiveBlock`
+   is already 1.4 µs for code and 7 µs for `prose_x8`, so what is left is the
+   row slice copies, not the rendering.
 
 ## Benchmark harness
 
