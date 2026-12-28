@@ -1,0 +1,153 @@
+package tui
+
+import (
+	"strings"
+	"testing"
+)
+
+const sample_table = "Here is the breakdown:\n\n" +
+	"| Provider | Model | Notes |\n" +
+	"|----------|:-----:|------:|\n" +
+	"| hyper | claude-sonnet-4 | fast |\n" +
+	"| openai | **luna** | cheapest `tier` |\n" +
+	"\nEnd."
+
+func TestMarkdownRendersTablesAsAGrid(t *testing.T) {
+	renderer := NewMarkdownRenderer(PaletteFor("#78a9ff"))
+	lines := renderer.Render(sample_table, 80)
+	joined := plainRows(lines)
+
+	if !strings.Contains(joined, "Provider") || !strings.Contains(joined, "cheapest tier") {
+		t.Fatalf("table cells missing from render:\n%s", joined)
+	}
+	rows := 0
+	for _, line := range lines {
+		text := plainRow(line)
+		if !strings.HasPrefix(text, "│") {
+			continue
+		}
+		rows++
+		if !strings.HasSuffix(strings.TrimRight(text, " "), "│") {
+			t.Fatalf("table row is not closed on the right: %q", text)
+		}
+	}
+	if !strings.Contains(joined, "├") || !strings.Contains(joined, "┼") {
+		t.Fatalf("header rule missing from the grid:\n%s", joined)
+	}
+	if rows != 3 {
+		t.Fatalf("expected a header and two body rows, got %d rows:\n%s", rows, joined)
+	}
+	// The delimiter row is structure, not content: it must not be printed.
+	if strings.Contains(joined, ":-----:") {
+		t.Fatalf("delimiter row leaked into the render:\n%s", joined)
+	}
+}
+
+func TestMarkdownTableRowsFitTheWidthTheyAreGiven(t *testing.T) {
+	renderer := NewMarkdownRenderer(PaletteFor("#78a9ff"))
+	for _, width := range []int{80, 40, 24} {
+		for _, line := range renderer.Render(sample_table, width) {
+			if got := visibleWidth(line); got > width {
+				t.Fatalf("width %d: row is %d columns: %q",
+					width, got, plainRow(line))
+			}
+		}
+	}
+}
+
+func TestMarkdownTableAlignsCells(t *testing.T) {
+	renderer := NewMarkdownRenderer(PaletteFor("#78a9ff"))
+	table, _, ok := parseTable([]string{
+		"| left | center | right |",
+		"|:-----|:------:|------:|",
+		"| a    | b      | c     |",
+	}, 0)
+	if !ok {
+		t.Fatal("expected a table")
+	}
+	want := []tableAlign{table_left, table_center, table_right}
+	for index, alignment := range want {
+		if table.align[index] != alignment {
+			t.Fatalf("column %d alignment = %v, want %v", index, table.align[index], alignment)
+		}
+	}
+	widths := renderer.columnWidths(table, 80)
+	rendered := plainRow(renderer.renderTableRow(table.rows[0], widths, table.align, false))
+	if !strings.Contains(rendered, "│ a") || !strings.Contains(rendered, "c │") {
+		t.Fatalf("unexpected alignment:\n%s", rendered)
+	}
+	// `a` is left, `c` is right and `b` sits in the middle of its column, so a
+	// centred `b` is the only one that is not flush against a rule.
+	if strings.Index(rendered, "b") == strings.Index(rendered, "a")+2 {
+		t.Fatalf("centre column did not centre: %q", rendered)
+	}
+}
+
+func TestMarkdownTableNeedsADelimiterRow(t *testing.T) {
+	renderer := NewMarkdownRenderer(PaletteFor("#78a9ff"))
+	prose := "we compare a | b in prose\n| not a table |\nstill prose"
+	lines := renderer.Render(prose, 80)
+	if strings.HasPrefix(plainRow(lines[0]), "│") {
+		t.Fatalf("prose was mistaken for a table:\n%s", plainRows(lines))
+	}
+}
+
+func TestMarkdownTableKeepsEscapedPipesInOneCell(t *testing.T) {
+	table, next, ok := parseTable([]string{
+		"| cmd | note |",
+		"|-----|------|",
+		"| `a \\| b` | piped |",
+		"after the table",
+	}, 0)
+	if !ok {
+		t.Fatal("expected a table")
+	}
+	if next != 3 {
+		t.Fatalf("table consumed %d lines, want 3", next)
+	}
+	if len(table.rows) != 1 || len(table.rows[0]) != 2 {
+		t.Fatalf("unexpected rows: %#v", table.rows)
+	}
+	if table.rows[0][0] != "`a | b`" {
+		t.Fatalf("escaped pipe was not kept in its cell: %q", table.rows[0][0])
+	}
+}
+
+func TestMarkdownTableDoesNotEatAFence(t *testing.T) {
+	text := "| a | b |\n|---|---|\n| 1 | 2 |\n```\n| code | fence |\n```"
+	renderer := NewMarkdownRenderer(PaletteFor("#78a9ff"))
+	lines := plainRows(renderer.Render(text, 80))
+	if !strings.Contains(lines, "| code | fence |") {
+		t.Fatalf("fenced block lost:\n%s", lines)
+	}
+}
+
+func plainRows(lines []string) string {
+	plain := make([]string, len(lines))
+	for index, line := range lines {
+		plain[index] = plainRow(line)
+	}
+	return strings.Join(plain, "\n")
+}
+
+// plainRow drops the SGR escapes so a test can assert on the glyphs a person
+// actually sees.
+func plainRow(text string) string {
+	var builder strings.Builder
+	in_escape := false
+	for index := 0; index < len(text); index++ {
+		if text[index] == '\x1b' {
+			in_escape = true
+			continue
+		}
+		if in_escape {
+			if (text[index] >= 'a' && text[index] <= 'z') ||
+				(text[index] >= 'A' && text[index] <= 'Z') {
+				in_escape = false
+			}
+			continue
+		}
+		builder.WriteByte(text[index])
+	}
+	return builder.String()
+}

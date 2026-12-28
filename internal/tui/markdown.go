@@ -56,7 +56,8 @@ func (renderer *MarkdownRenderer) renderUncached(text string, width int) []strin
 	in_fence := false
 	var fence_lexer chroma.Lexer
 
-	for _, raw := range raw_lines {
+	for index := 0; index < len(raw_lines); index++ {
+		raw := raw_lines[index]
 		trimmed := strings.TrimSpace(raw)
 		if strings.HasPrefix(trimmed, "```") {
 			if !in_fence {
@@ -86,6 +87,13 @@ func (renderer *MarkdownRenderer) renderUncached(text string, width int) []strin
 			line := " " + highlighted +
 				fgBgText(renderer.palette.Text, renderer.palette.Surface, strings.Repeat(" ", pad))
 			output = append(output, line)
+			continue
+		}
+		// A pipe table is a block, not a line: the header, the delimiter and
+		// the body rows have to be laid out against one another to be drawn.
+		if table, next, ok := parseTable(raw_lines, index); ok {
+			output = append(output, renderer.renderTable(table, width)...)
+			index = next - 1
 			continue
 		}
 		output = append(output, renderer.renderProseLine(raw, width)...)
