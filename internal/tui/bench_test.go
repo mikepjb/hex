@@ -104,7 +104,7 @@ func benchEntries(n int) []engine.Entry {
 // benchApp builds an app with the given transcript already in its session. It
 // saves then loads the session so the entries reach the engine through the
 // public path, without adding a test hook to the engine.
-func benchApp(b *testing.B, entries []engine.Entry) *App {
+func benchApp(b testing.TB, entries []engine.Entry) *App {
 	b.Helper()
 	if len(entries) > 0 {
 		store := engine.NewSessionStore(b.TempDir())

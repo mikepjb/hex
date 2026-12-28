@@ -107,6 +107,9 @@ type App struct {
 	redraw_ch         chan struct{}
 	frame_recording   bool
 	subagent_expanded map[string]bool
+	// transcript_cache holds rendered rows per transcript entry so a frame
+	// re-renders only the block that changed instead of the whole transcript.
+	transcript_cache entryRowCache
 	// subagent_spans maps rendered chat rows to subagent blocks so a click can
 	// expand them. todo_span is the status bar's clickable todo indicator.
 	subagent_spans []subagentRowSpan
@@ -849,8 +852,10 @@ func (app *App) appendEntryLines(
 	var lines []string
 	var keys []string
 	var prev_kind engine.EntryKind
-	for _, entry := range entries {
-		rendered := app.renderEntry(entry, inner_width)
+	app.transcript_cache.truncate(len(entries))
+	app.transcript_cache.reserve(len(entries))
+	for index, entry := range entries {
+		rendered := app.transcript_cache.rowsFor(app, index, entry, inner_width)
 		if len(rendered) == 0 {
 			continue
 		}
