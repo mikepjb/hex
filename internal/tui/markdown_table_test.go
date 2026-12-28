@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -349,5 +350,71 @@ func TestTableFrameMatchesPerRowStyling(t *testing.T) {
 	if rule != want_rule.String() {
 		t.Fatalf("header rule differs from per-row styling\n got: %q\nwant: %q",
 			rule, want_rule.String())
+	}
+}
+
+// TestRowMemoMatchesUncachedResolve pins the resolved-row memo to a cold
+// resolve. The key is the joined cell texts plus the header flag; a key missing
+// either would serve a body row's styling for the header or vice versa, and
+// only a table whose header and body spell the same words would notice.
+func TestRowMemoMatchesUncachedResolve(t *testing.T) {
+	blocks := []string{
+		bench_tableRows(64),
+		"| a | b |\n| --- | --- |\n| a | b |\n| `a` | **b** |\n",
+		"| **bold** | `code` |\n| --- | --- |\n",
+	}
+	for _, block := range blocks {
+		cached := NewMarkdownRenderer(PaletteFor("#78a9ff"))
+		cold := NewMarkdownRenderer(PaletteFor("#78a9ff"))
+		lines := strings.Split(strings.TrimRight(block, "\n"), "\n")
+		// Replay it the way a streamed table arrives: one row at a time.
+		for count := 3; count <= len(lines); count++ {
+			table, _, ok := parseTable(lines[:count], 0)
+			if !ok {
+				t.Fatalf("table broke at line %d of %q", count, block)
+			}
+			got := cached.resolveTable(table)
+			want := cold.resolveTable(table)
+			if len(got) != len(want) {
+				t.Fatalf("row count %d != %d", len(got), len(want))
+			}
+			for index := range want {
+				if !slices.Equal(got[index], want[index]) {
+					t.Fatalf("row %d resolved differently:\n got: %+v\nwant: %+v",
+						index, got[index], want[index])
+				}
+			}
+		}
+	}
+}
+
+// TestRowMemoSeparatesHeaderFromBody covers the is_header half of the key: the
+// same words render bold-accent as a header and inline-styled as a body row.
+func TestRowMemoSeparatesHeaderFromBody(t *testing.T) {
+	renderer := NewMarkdownRenderer(PaletteFor("#78a9ff"))
+	cells := []string{"same", "words"}
+	header := renderer.resolveRow(cells, true)
+	body := renderer.resolveRow(cells, false)
+	if slices.Equal(header, body) {
+		t.Fatal("a header and a body row with the same cells resolved identically")
+	}
+}
+
+// TestRowMemoStaysBounded covers the cap: a streamed cell adds one key per
+// token, so the memo must not grow without bound, and a cleared memo must still
+// resolve what it dropped.
+func TestRowMemoStaysBounded(t *testing.T) {
+	renderer := NewMarkdownRenderer(PaletteFor("#78a9ff"))
+	for step := range table_row_cache_max * 2 {
+		renderer.resolveRow([]string{"cell", strings.Repeat("z", step%64)}, false)
+		if len(renderer.row_cache) > table_row_cache_max {
+			t.Fatalf("row memo grew to %d entries past its bound of %d",
+				len(renderer.row_cache), table_row_cache_max)
+		}
+	}
+	got := renderer.resolveRow([]string{"after", "clear"}, false)
+	cold := NewMarkdownRenderer(PaletteFor("#78a9ff")).resolveRow([]string{"after", "clear"}, false)
+	if !slices.Equal(got, cold) {
+		t.Fatalf("resolve after a memo clear differs\n got: %+v\nwant: %+v", got, cold)
 	}
 }

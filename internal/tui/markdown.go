@@ -41,8 +41,10 @@ type MarkdownRenderer struct {
 	// re-tokenised by chroma every frame.
 	code_rows   map[codeRowKey]string
 	code_lexers map[string]chroma.Lexer
-	// table_frame is the table's styled punctuation, built once.
+	// table_frame is the table's styled punctuation, built once, and row_cache
+	// holds resolved table rows keyed on their cell texts.
 	table_frame tableFrame
+	row_cache   map[rowKey][]styledCell
 }
 
 // codeRowKey names one highlighted code-fence row: the fence language, the
@@ -78,6 +80,7 @@ func NewMarkdownRenderer(palette Palette) *MarkdownRenderer {
 		code_rows:   make(map[codeRowKey]string),
 		code_lexers: make(map[string]chroma.Lexer),
 		table_frame: newTableFrame(palette),
+		row_cache:   make(map[rowKey][]styledCell),
 	}
 }
 
