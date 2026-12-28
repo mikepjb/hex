@@ -2,17 +2,26 @@ package tui
 
 import (
 	"slices"
+	"strings"
 
 	"hex/internal/engine"
 )
 
 // entryRow is one cached transcript block: the entry it was rendered from, the
-// width and expansion state it was rendered for, and the rows that came out.
+// width and expansion state it was rendered for, the rows that came out, and the
+// expansion key a click on those rows resolves to.
+//
+// expand_key is cached because it is a pure function of the entry - a
+// concatenation of tool_expand_prefix with a call id or a summary - and
+// appendEntryLines asked for one per expandable entry per frame. On an 800-entry
+// transcript that was 266 allocations a frame, which is what made a warm frame's
+// allocation count grow with the transcript.
 type entryRow struct {
-	entry    engine.Entry
-	width    int
-	expanded bool
-	rows     []string
+	entry      engine.Entry
+	width      int
+	expanded   bool
+	expand_key string
+	rows       []string
 }
 
 // entryRowCache memoises rendered transcript rows per entry, so a frame only
@@ -80,20 +89,52 @@ func (cache *entryRowCache) rowsFor(
 	rows := app.renderEntry(entry, width)
 	if index < len(cache.slots) {
 		cache.slots[index] = entryRow{
-			entry:    entry,
-			width:    width,
-			expanded: expanded,
-			rows:     rows,
+			entry:      entry,
+			width:      width,
+			expanded:   expanded,
+			expand_key: expandKeyForEntry(entry),
+			rows:       rows,
 		}
 	}
 	return rows
 }
 
+// expandKeyAt returns the cached click target for the transcript entry at
+// index. A slot that is missing - a running block is never cached - falls back
+// to building the key, which is what an uncached row always cost.
+func (cache *entryRowCache) expandKeyAt(index int, entry engine.Entry) string {
+	if index < len(cache.slots) {
+		return cache.slots[index].expand_key
+	}
+	return expandKeyForEntry(entry)
+}
+
+// expandKeyForEntry is the click target for an entry, or "" for a block a click
+// cannot open. It is the same rule appendEntryLines used to apply inline, moved
+// here so the key is built once when the row is rendered instead of once per
+// frame.
+func expandKeyForEntry(entry engine.Entry) string {
+	if entry.Kind == engine.EntrySubagent ||
+		(entry.Kind == engine.EntryTool && strings.TrimSpace(entry.Content) != "") {
+		return entryExpandKey(entry)
+	}
+	return ""
+}
+
 // entryExpanded reports whether a clickable block is open. Only tool results
 // and subagent blocks carry an expansion key; every other kind renders the
 // same either way.
+//
+// The map is consulted before the key is built. entryExpandKey concatenates
+// tool_expand_prefix with the call id or the summary, so building it for every
+// tool entry on every frame allocated a string per entry - a third of the
+// allocations a warm 400-entry frame made - to look up a map that is empty
+// until the user clicks something.
 func (app *App) entryExpanded(entry engine.Entry) bool {
 	if entry.Kind != engine.EntryTool && entry.Kind != engine.EntrySubagent {
+		return false
+	}
+	if len(app.subagent_expanded) == 0 {
 		return false
 	}
 	return app.isExpanded(entryExpandKey(entry))

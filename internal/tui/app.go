@@ -865,11 +865,7 @@ func (app *App) appendEntryLines(
 			lines = append(lines, "")
 			keys = append(keys, "")
 		}
-		key := ""
-		if entry.Kind == engine.EntrySubagent ||
-			(entry.Kind == engine.EntryTool && strings.TrimSpace(entry.Content) != "") {
-			key = entryExpandKey(entry)
-		}
+		key := app.transcript_cache.expandKeyAt(index, entry)
 		lines = append(lines, rendered...)
 		for range rendered {
 			keys = append(keys, key)

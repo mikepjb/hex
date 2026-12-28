@@ -133,3 +133,32 @@ func TestTranscriptCacheSkipsRunningBlocks(t *testing.T) {
 		t.Fatal("a running entry's rows were cached; its spinner changes every frame")
 	}
 }
+
+// TestEntryExpandedShortCircuitsOnEmptyState pins the shortcut that keeps a warm
+// frame from allocating an expansion key per tool entry. isExpanded must agree
+// either way: the shortcut is only correct because an empty expansion map
+// reports false for every key.
+func TestEntryExpandedShortCircuitsOnEmptyState(t *testing.T) {
+	app := benchApp(t, benchEntries(5))
+	tool := engine.Entry{Kind: engine.EntryTool, ToolCallID: "call-1", Summary: "edit"}
+	subagent := engine.Entry{Kind: engine.EntrySubagent, ToolCallID: "call-2"}
+
+	for _, entry := range []engine.Entry{tool, subagent} {
+		if app.entryExpanded(entry) {
+			t.Fatal("a fresh app reported a block expanded")
+		}
+	}
+	key := entryExpandKey(tool)
+	app.subagent_expanded[key] = true
+	if !app.entryExpanded(tool) {
+		t.Fatal("an expanded tool entry did not report expanded")
+	}
+	if app.entryExpanded(subagent) {
+		t.Fatal("expanding a tool entry leaked to a subagent")
+	}
+	// And the shortcut must not change what a folded entry says.
+	app.subagent_expanded = map[string]bool{}
+	if app.entryExpanded(tool) {
+		t.Fatal("a folded entry reported expanded")
+	}
+}
