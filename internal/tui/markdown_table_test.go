@@ -304,3 +304,50 @@ func TestStripInlineMarkupLeavesOtherTextAlone(t *testing.T) {
 		}
 	}
 }
+
+// TestTableFrameMatchesPerRowStyling pins the pre-styled table punctuation to
+// what building it with fgText per row produced. It is the same escapes either
+// way, and a wrong pad or a missing reset would still read correctly in a
+// terminal until two rows shared a background.
+func TestTableFrameMatchesPerRowStyling(t *testing.T) {
+	renderer := NewMarkdownRenderer(PaletteFor("#78a9ff"))
+	table, _, ok := parseTable(strings.Split(bench_tableRows(4), "\n"), 0)
+	if !ok {
+		t.Fatal("expected the bench table to parse")
+	}
+	resolved := renderer.resolveTable(table)
+	widths := renderer.columnWidths(resolved, bench_chat_in)
+	dim := renderer.palette.Dim
+
+	got := renderer.renderResolvedRow(resolved[1], widths, table.align)
+	var want strings.Builder
+	want.WriteString(fgText(dim, "│"))
+	for index, width := range widths {
+		cell := styledCell{}
+		if index < len(resolved[1]) {
+			cell = cropStyledCell(resolved[1][index], width)
+		}
+		want.WriteString(fgText(dim, " "))
+		want.WriteString(alignStyledCell(cell, width, table.align[index]))
+		want.WriteString(fgText(dim, " │"))
+	}
+	if got != want.String() {
+		t.Fatalf("framed row differs from per-row styling\n got: %q\nwant: %q",
+			got, want.String())
+	}
+
+	rule := renderer.tableRule(widths)
+	var want_rule strings.Builder
+	want_rule.WriteString(fgText(dim, "├"))
+	for index, width := range widths {
+		want_rule.WriteString(fgText(dim, strings.Repeat("─", width+2)))
+		if index < len(widths)-1 {
+			want_rule.WriteString(fgText(dim, "┼"))
+		}
+	}
+	want_rule.WriteString(fgText(dim, "┤"))
+	if rule != want_rule.String() {
+		t.Fatalf("header rule differs from per-row styling\n got: %q\nwant: %q",
+			rule, want_rule.String())
+	}
+}
