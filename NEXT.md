@@ -1,7 +1,7 @@
 # NEXT
 
-Handoff notes for a fresh hex session. Last work: `8b5a38c tui: hoist the
-inline-markup replacer out of the table crop`.
+Handoff notes for a fresh hex session. Last work: `a36779c tui: split a
+non-escaped table row without a byte loop`.
 
 ## Where the UI slowdown stands
 
@@ -68,20 +68,38 @@ Four commits after the table above, all on the same frame path:
 4. `8b5a38c` hoist the inline-markup `Replacer` out of `stripInlineMarkup`
    (1.3 µs → 312 ns; called per overflowing table cell per render).
 
-Remaining after this pass, in rough value order:
+### Third pass: the table
 
-1. `RenderLiveBlock/table64` is still 298 µs. Breakdown: `renderResolvedRow`
-   x65 120 µs, `resolveTable` 87 µs, `parseTable` 64 µs. The likely shape is a
-   per-row memo like the code-fence one (a streamed table row only adds rows),
-   but `columnWidths` depends on every cell so a body-row append can still
-   change the layout — check whether the widths actually move before caching.
-2. `RenderDiffLines/lines=256` is 1.4 ms, still the most expensive single render
-   in the tree, though the transcript path only asks for `RenderDiffPreview`.
-   Confirm nothing still reaches the full render, then leave it.
-3. Wire the benchmarks into a regression gate.
-4. `visibleWidth` over an already-styled string is ~456 ns on a table cell; the
-   `cropStyledCell` path measures width on the styled text it just built. That
-   may be replaceable with the raw-text width plus a known markup cost.
+`RenderLiveBlock/table64` was the largest live-block number, so three more
+commits went at the table render:
+
+| benchmark                    | before | after | commit    |
+| ---------------------------- | ------ | ----- | --------- |
+| `RenderLiveBlock/table64`    | 515 µs | 75 µs | all three |
+| `RenderLiveBlock/table12`    | 106 µs | 21 µs | all three |
+| `BenchmarkParseTable/rows=64` | 34 µs | 15 µs | `a36779c` |
+
+1. `8f2ed9f` build the table's fixed punctuation once (`tableFrame`) instead of
+   nine `fgText` calls per row — 1.1 µs of a 1.5 µs row.
+2. `c5655c3` memoise resolved rows keyed on the joined cell texts plus
+   `is_header`. A table streamed one row at a time visits its 65 rows 2144
+   times, so 97% of the styling was recomputed. The returned slice is shared
+   and read-only.
+3. `a36779c` `splitTableRow` fast path: a row with no backslash splits with
+   `strings.Split`, 178 ns against 737 ns for the escape-aware byte loop.
+
+`renderResolvedRow` ×65 is now the whole remaining cost of a table (49 µs of a
+50 µs `renderTable`); parse 18 µs, resolve hits 7 µs, widths 0.5 µs.
+
+Remaining, in rough value order:
+
+1. **`RenderLiveBlock/prose_x8` is ~180 µs** and is now the largest live-block
+   number: eight paragraphs re-wrapped and re-styled on every token.
+2. **`RenderDiffLines/lines=256` is 1.4 ms**, still the most expensive single
+   render in the tree, though the transcript path only asks for
+   `RenderDiffPreview`. Confirm nothing still reaches the full render, then
+   leave it.
+3. **Wire the benchmarks into a regression gate.**
 
 ## Benchmark harness
 
@@ -143,6 +161,16 @@ machine is wide enough to hide a 10% change.
   sequence and `bgSeq` emits another.
 - `stripInlineMarkup` shares one package-scope `Replacer`; the table crop calls
   it per overflowing cell per render, so do not move it back inside.
+- `tableFrame` holds the table's pre-styled punctuation, built once in
+  `NewMarkdownRenderer`. `renderResolvedRow` and `tableRule` must take those
+  strings, not call `fgText` per row.
+- `MarkdownRenderer.row_cache` keys a resolved table row on the cells joined
+  with NUL plus `is_header`; both halves matter (a header and a body row with
+  the same words resolve differently). It returns a **shared** slice — read it,
+  never write to it. Cleared whole at 512 entries.
+- `splitTableRow` has two paths: a no-backslash `strings.Split` fast path and
+  the escape-aware byte loop. `tableCellCount` must agree with whichever runs,
+  and `\|` must only ever reach the byte loop.
 - `visibleWidth` fast-paths printable ASCII and skips escape runs whole; the
   escape terminator rule (first byte in `[a-zA-Z]`) is load-bearing for
   malformed input.
