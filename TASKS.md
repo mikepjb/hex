@@ -176,3 +176,8 @@ tool is absent).
 - Ctrl + t (or similar) to cycle through available profiles i.e use case it to
   switch between neon/hydrogen/luna/sol etc commonly used models (because the
   full list of models is just too large LOL)
+- Usage modal/UI for all subs i.e hyper credits, openai/gemini credits.
+  essentially want to know how much is remaining on the account. and token
+  usage.
+- swap monokai code for plain/based on my vim/ghostty settings AND also darker
+  red/green too
