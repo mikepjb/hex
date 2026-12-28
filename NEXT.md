@@ -1,7 +1,7 @@
 # NEXT
 
-Handoff notes for a fresh hex session. Last work: `baf293a tui: read the frame
-scalars without a snapshot, fast-path visibleWidth`.
+Handoff notes for a fresh hex session. Last work: `8b5a38c tui: hoist the
+inline-markup replacer out of the table crop`.
 
 ## Where the UI slowdown stands
 
@@ -22,6 +22,8 @@ Measured on the 704-entry session
 | `FrameKeystroke/entries=400`       | 12.4 ms  | 0.23 ms  |
 | `FitVisibleRows/rows=40`           | —        | 0.065 ms |
 
+Then four more blocks landed on top of those five (see "Second pass" below).
+
 What each of the five commits did:
 
 1. `4dc1478` cache rendered transcript rows per entry, keyed on the entry's
@@ -36,6 +38,50 @@ What each of the five commits did:
 4. `baf293a` read the frame scalars through `Engine.ActiveModal`/`Streaming`
    instead of taking a whole snapshot per key press and per tick; skip an SGR
    run whole and fast-path ASCII in `visibleWidth`.
+
+## Second pass
+
+Four commits after the table above, all on the same frame path:
+
+| benchmark                     | before  | after   | commit    |
+| ----------------------------- | ------- | ------- | --------- |
+| `FrameRealSession/warm`       | 302 µs  | 252 µs  | `cd95448` |
+| `FrameRealSession/keystroke`  | 339 µs  | 289 µs  | `cd95448` |
+| `FrameKeystroke/entries=400`  | 241 µs  | 175 µs  | `cd95448` |
+| `RenderLiveBlock/code`        | 520 µs  | 1.4 µs  | `01bbd5a` |
+| stream *inside* an open fence | 550 µs  | 46 µs   | `01bbd5a` |
+| `RenderLiveBlock/table64`     | 515 µs  | 298 µs  | `c475975` |
+| `RenderLiveBlock/table12`     | 106 µs  | 67 µs   | `c475975` |
+| `RenderLiveBlock/prose_x8`    | 205 µs  | 180 µs  | `c475975` |
+| `RenderTranscriptLines/100`   | 52 µs   | 22 µs   | `c475975` |
+
+1. `cd95448` memoise `StripANSI` over the screen rows (`plainRowCache`,
+   positional per row: a scroll re-strips, which is correct, just not cached).
+2. `01bbd5a` memoise highlighted code-fence rows per `(lang, code, width)` and
+   the fence lexer per language. The live block's key is its whole text, so a
+   token re-rendered the fence; now only the one changed line tokenises. Note the
+   bench as written appends its token *after* the closing fence and so returns
+   early — the 550→46 µs number is the real streaming shape, measured with a
+   throwaway probe against a clean `HEAD` checkout.
+3. `c475975` build the ANSI colour sequences without `fmt.Sprintf` (391 ns →
+   153 ns a call; these run ~94 times per frame).
+4. `8b5a38c` hoist the inline-markup `Replacer` out of `stripInlineMarkup`
+   (1.3 µs → 312 ns; called per overflowing table cell per render).
+
+Remaining after this pass, in rough value order:
+
+1. `RenderLiveBlock/table64` is still 298 µs. Breakdown: `renderResolvedRow`
+   x65 120 µs, `resolveTable` 87 µs, `parseTable` 64 µs. The likely shape is a
+   per-row memo like the code-fence one (a streamed table row only adds rows),
+   but `columnWidths` depends on every cell so a body-row append can still
+   change the layout — check whether the widths actually move before caching.
+2. `RenderDiffLines/lines=256` is 1.4 ms, still the most expensive single render
+   in the tree, though the transcript path only asks for `RenderDiffPreview`.
+   Confirm nothing still reaches the full render, then leave it.
+3. Wire the benchmarks into a regression gate.
+4. `visibleWidth` over an already-styled string is ~456 ns on a table cell; the
+   `cropStyledCell` path measures width on the styled text it just built. That
+   may be replaceable with the raw-text width plus a known markup cost.
 
 ## Benchmark harness
 
@@ -53,26 +99,18 @@ On this sandbox the default `GOCACHE` under `~/.cache/go-build` can fail with
 `permission denied` when writing profile output; `GOCACHE=/tmp/gocache` works.
 `go tool pprof` is not installed in this toolchain.
 
+**`git add` / `git commit` do not work in this sandbox.** `renameat2` between
+two different directories returns `EXDEV` here, and git 2.98 stages loose
+objects in `.git/objects/incoming-*` then renames them into `.git/objects/ab/…`,
+so both abort with `unable to migrate temporary objects`. `git hash-object -w`,
+`git commit-tree` and `git update-ref` write directly and work; the plumbing
+helper that rebuilds the tree from the index and commits it lives at
+`.git/plumb/commit.py` (untracked, inside `.git`). Full write-up in `TASKS.md`.
+`internal/verify`'s `TestVerifyDiffAdditionsMaxInGitRepo` fails here for the same
+reason, on clean `HEAD` too.
+
 Use `-benchtime 50x` or more for these: at `20x` the run-to-run spread on this
 machine is wide enough to hide a 10% change.
-
-## Next steps
-
-Nothing here is on the lag path any more. In rough value order:
-
-1. **`StripANSI` over the whole screen** runs on every row every frame, ~28 µs
-   of a 330 µs warm frame and it never changes on a redraw where nothing
-   changed. A memo of "source row -> plain row" would make it free.
-2. **`RenderLiveBlock/code` is 587 µs** — the largest single number left, and
-   it is per streamed token because the live block's key is its whole text. It
-   is chroma tokenising the fenced block again. Tokenise only the changed tail,
-   or cache per fence.
-3. **`RenderDiffLines/lines=256` is 1.1 ms**, still the most expensive single
-   render in the tree, though the transcript path only ever asks for a bounded
-   preview now (`RenderDiffPreview`).
-4. **Wire the benchmarks into a regression gate.** `internal/tui/tui_test.go` is
-   already the correctness net; nothing stops a future change from re-growing a
-   frame.
 
 ## Things worth knowing before editing `internal/tui`
 
@@ -83,12 +121,28 @@ Nothing here is on the lag path any more. In rough value order:
   `entryAnimates` walks `Running` down the child tree.
 - `MarkdownRenderer.Render` is the completed-block map and `RenderLive` is the
   streaming slot. Do not send streaming text through `Render`.
+- `codeRow` in `markdown.go` is the one place a fenced code line is turned into
+  a row; both `renderUncached` and the live path go through it, so it is also
+  the only place that memo can be bypassed.
 - A table cell is resolved once (`styledCell`: styled text, raw markdown,
   measured width). Crop on `raw`, never on `text`: `stripInlineMarkup` does not
   know about SGR, so cropping styled text counts escapes as columns and empties
   the cell.
 - `parseTable` rejects on the delimiter row before splitting the header;
   `tableCellCount` must agree with `splitTableRow`, including `\|`.
+- `plainRowCache` (`plain_cache.go`) is positional on the screen row, not keyed
+  by transcript entry: a scroll is a different row per position and must miss.
+  `TestPlainRowCache*` pins it, including across a scroll and a resize.
+- `MarkdownRenderer.code_rows` / `code_lexers` memoise per *line*, keyed on
+  `(lang, code, width)`; the key must keep all three or a language or width
+  change serves the wrong row. Cleared whole at 256 entries, never evicted
+  individually. `TestCodeRow*` pins equivalence against `renderUncached`.
+- The colour builders in `theme.go` emit the escapes by hand now; the exact
+  bytes are pinned by `TestColorBuilders*` and the fg/bg prefixes are split
+  (`ansi_fg_prefix` vs `ansi_bg_only_prefix`) because `fgBgText` emits one
+  sequence and `bgSeq` emits another.
+- `stripInlineMarkup` shares one package-scope `Replacer`; the table crop calls
+  it per overflowing cell per render, so do not move it back inside.
 - `visibleWidth` fast-paths printable ASCII and skips escape runs whole; the
   escape terminator rule (first byte in `[a-zA-Z]`) is load-bearing for
   malformed input.
