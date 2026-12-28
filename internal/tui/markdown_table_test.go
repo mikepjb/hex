@@ -284,3 +284,23 @@ func TestMarkdownTableCropsStyledCellsOnce(t *testing.T) {
 		t.Fatalf("expected both cropped cells marked, got:\n%s", body)
 	}
 }
+
+// TestStripInlineMarkupLeavesOtherTextAlone pins the package-scope replacer to
+// the two markers it knows. Table cells crop on the stripped text, so a marker
+// it silently started removing would change which characters a clipped cell
+// keeps.
+func TestStripInlineMarkupLeavesOtherTextAlone(t *testing.T) {
+	cases := []struct{ raw, want string }{
+		{"**luna**", "luna"},
+		{"`code`", "code"},
+		{"**a** and `b`", "a and b"},
+		{"a * b", "a * b"},
+		{"plain", "plain"},
+		{"**unclosed", "unclosed"},
+	}
+	for _, item := range cases {
+		if got := stripInlineMarkup(item.raw); got != item.want {
+			t.Fatalf("stripInlineMarkup(%q) = %q, want %q", item.raw, got, item.want)
+		}
+	}
+}
