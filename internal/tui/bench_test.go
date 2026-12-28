@@ -213,7 +213,7 @@ func BenchmarkRenderLiveBlock(b *testing.B) {
 		b.Run(item.name, func(b *testing.B) {
 			for iter := range b.N {
 				// Every iteration appends a token, exactly like streaming does.
-				app.markdown.Render(item.body+strings.Repeat(".", iter%64), bench_chat_in)
+				app.markdown.RenderLive(item.body+strings.Repeat(".", iter%64), bench_chat_in)
 			}
 		})
 	}

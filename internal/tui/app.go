@@ -822,7 +822,7 @@ func (app *App) renderTranscriptLinesWithMeta(
 			lines = append(lines, "")
 			keys = append(keys, "")
 		}
-		appendLines(app.markdown.Render(snap.LiveContent, inner_width), "")
+		appendLines(app.markdown.RenderLive(snap.LiveContent, inner_width), "")
 	}
 	for _, queued := range snap.QueuedPrompts {
 		if len(lines) > 0 {

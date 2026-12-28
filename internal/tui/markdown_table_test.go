@@ -214,3 +214,43 @@ func plainRow(text string) string {
 	}
 	return builder.String()
 }
+
+// A line of prose with a pipe in it is the common case parseTable has to
+// reject, because renderUncached calls it for every line that contains one.
+// The rejection has to happen before the header is split, or a streamed block
+// of piped prose allocates a cell slice per line per token.
+func TestParseTableRejectsPipedProseWithoutAllocating(t *testing.T) {
+	lines := []string{
+		"a line of prose with a | pipe in it",
+		"another line of prose with a | pipe in it",
+	}
+	allocs := testing.AllocsPerRun(200, func() {
+		if _, _, ok := parseTable(lines, 0); ok {
+			t.Fatal("piped prose parsed as a table")
+		}
+	})
+	if allocs > 0 {
+		t.Fatalf("rejecting piped prose allocated %v times, want no allocations", allocs)
+	}
+}
+
+// The delimiter row's cell count is taken from the header without building the
+// header's cells, so the count has to agree with what splitTableRow produces,
+// including the `\|` escape and a row that omits its outer pipes.
+func TestTableCellCountMatchesSplitTableRow(t *testing.T) {
+	rows := []string{
+		"| a | b | c |",
+		"| a | b | c",
+		"a | b | c",
+		"| a \\| b | c |",
+		"| `code | more` | b |",
+		"| a |",
+		"| a | b \\| |",
+	}
+	for _, raw := range rows {
+		want := len(splitTableRow(raw))
+		if got := tableCellCount(raw); got != want {
+			t.Fatalf("tableCellCount(%q) = %d, splitTableRow gives %d", raw, got, want)
+		}
+	}
+}

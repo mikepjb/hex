@@ -35,6 +35,12 @@ type tableBlock struct {
 // row of `---`/`:--:` cells, then the body rows up to the first line that is
 // not a table row. Both rows must agree on the column count, which is what
 // keeps ordinary prose containing a `|` from being mistaken for a table.
+//
+// The delimiter row is checked before the header is split. Splitting a header
+// builds cells and a delimiter check builds cells too, so testing the cheap
+// half first means prose that happens to contain a pipe is rejected without
+// allocating anything. That is the case this runs on for every line of a
+// streamed block, not the table itself.
 func parseTable(lines []string, start int) (tableBlock, int, bool) {
 	if start+1 >= len(lines) {
 		return tableBlock{}, start, false
@@ -42,9 +48,18 @@ func parseTable(lines []string, start int) (tableBlock, int, bool) {
 	if !strings.Contains(lines[start], "|") {
 		return tableBlock{}, start, false
 	}
-	header := splitTableRow(lines[start])
-	align, ok := parseTableAlignments(lines[start+1], len(header))
+	// A delimiter row is dashes and colons with a pipe, so a line without a
+	// dash cannot be one. This is the cheapest test that rejects almost every
+	// non-table line.
+	if !strings.Contains(lines[start+1], "-") {
+		return tableBlock{}, start, false
+	}
+	align, ok := parseTableAlignments(lines[start+1], tableCellCount(lines[start]))
 	if !ok {
+		return tableBlock{}, start, false
+	}
+	header := splitTableRow(lines[start])
+	if len(header) != len(align) {
 		return tableBlock{}, start, false
 	}
 	table := tableBlock{header: header, align: align}
@@ -59,6 +74,27 @@ func parseTable(lines []string, start int) (tableBlock, int, bool) {
 		table.rows = append(table.rows, fitTableRow(splitTableRow(lines[next]), len(header)))
 	}
 	return table, next, true
+}
+
+// tableCellCount counts the cells a row will split into without building them,
+// so the delimiter check can run before the header is split.
+func tableCellCount(raw string) int {
+	line := strings.TrimSpace(raw)
+	line = strings.TrimPrefix(line, "|")
+	if strings.HasSuffix(line, "|") && !strings.HasSuffix(line, "\\|") {
+		line = line[:len(line)-1]
+	}
+	count := 1
+	for index := 0; index < len(line); index++ {
+		switch line[index] {
+		case '\\':
+			// `\|` is one escaped pipe inside a cell, not a cell boundary.
+			index++
+		case '|':
+			count++
+		}
+	}
+	return count
 }
 
 // parseTableAlignments reads the delimiter row. It has to pin one cell per

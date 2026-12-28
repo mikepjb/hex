@@ -15,12 +15,31 @@ type markdownCacheKey struct {
 	width int
 }
 
-// MarkdownRenderer caches rendered lines per completed block and renders
-// streaming text incrementally by stable newline chunks to prevent TUI lag.
+// markdown_cache_max bounds the completed-block map. Streaming never lands in
+// it, so the eviction it triggers only touches finished blocks.
+const markdown_cache_max int = 512
+
+// MarkdownRenderer caches rendered lines per completed block and keeps the
+// block being streamed in a slot of its own.
+//
+// The split matters because the streaming block is a new string on every
+// token: keyed into the same map it could never hit, and once the map filled
+// its eviction dropped every completed block's render. Keeping the live block
+// out of the map means a long session keeps its completed renders and the live
+// block still gets the one render it actually repeats - the same text at the
+// same width, on a frame that redrew for some other reason.
 type MarkdownRenderer struct {
-	palette Palette
-	cache   map[markdownCacheKey][]string
-	style   *chroma.Style
+	palette  Palette
+	cache    map[markdownCacheKey][]string
+	live     liveBlock
+	live_set bool
+	style    *chroma.Style
+}
+
+// liveBlock is the streaming slot's key and rows.
+type liveBlock struct {
+	key  markdownCacheKey
+	rows []string
 }
 
 func NewMarkdownRenderer(palette Palette) *MarkdownRenderer {
@@ -35,6 +54,8 @@ func NewMarkdownRenderer(palette Palette) *MarkdownRenderer {
 	}
 }
 
+// Render draws a finished markdown block, served from the completed-block map
+// when it has been seen before at this width.
 func (renderer *MarkdownRenderer) Render(text string, width int) []string {
 	width = max(8, width)
 	key := markdownCacheKey{text: text, width: width}
@@ -42,12 +63,41 @@ func (renderer *MarkdownRenderer) Render(text string, width int) []string {
 		return slices.Clone(cached)
 	}
 	lines := renderer.renderUncached(text, width)
-	// Bound cache size so long sessions never accumulate unbounded memory.
-	if len(renderer.cache) >= 512 {
-		clear(renderer.cache)
-	}
+	renderer.evictIfFull()
 	renderer.cache[key] = lines
 	return slices.Clone(lines)
+}
+
+// RenderLive draws the block currently streaming. It keeps one slot of its own
+// so a token never evicts a completed block, and still hits when a frame
+// redraws without the text changing.
+func (renderer *MarkdownRenderer) RenderLive(text string, width int) []string {
+	width = max(8, width)
+	key := markdownCacheKey{text: text, width: width}
+	if renderer.live_set && renderer.live.key == key {
+		return slices.Clone(renderer.live.rows)
+	}
+	lines := renderer.renderUncached(text, width)
+	renderer.live = liveBlock{key: key, rows: lines}
+	renderer.live_set = true
+	return slices.Clone(lines)
+}
+
+// evictIfFull makes room for one more completed block. The whole map used to
+// be cleared, which threw away every block a long transcript was still
+// displaying; dropping a slice of it keeps the table while bounding memory.
+func (renderer *MarkdownRenderer) evictIfFull() {
+	if len(renderer.cache) < markdown_cache_max {
+		return
+	}
+	drop := markdown_cache_max / 4
+	for key := range renderer.cache {
+		delete(renderer.cache, key)
+		drop--
+		if drop == 0 {
+			return
+		}
+	}
 }
 
 func (renderer *MarkdownRenderer) renderUncached(text string, width int) []string {
