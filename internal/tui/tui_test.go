@@ -456,7 +456,7 @@ func TestSubagentTreeRenderCollapseExpandAndDiffStats(t *testing.T) {
 		t.Fatalf("expected subagent key sub1, got %q", key)
 	}
 
-	app.subagent_expanded[key] = true
+	app.setExpanded(key, true)
 	expanded, _ := app.renderSubagentBlock(
 		"sub1", "review", "write", "fix bugs", "", "all fixed", children, false, false, 100, 0,
 	)
@@ -470,7 +470,7 @@ func TestSubagentTreeRenderCollapseExpandAndDiffStats(t *testing.T) {
 	}
 
 	// Clicking a row inside a subagent span toggles its expanded state.
-	app.subagent_expanded[key] = false
+	app.setExpanded(key, false)
 	app.subagent_spans = []subagentRowSpan{{Key: key, StartRow: 2, EndRow: 5}}
 	app.HandleMouse(MouseEvent{Kind: "press", Col: 4, Row: 3})
 	app.HandleMouse(MouseEvent{Kind: "release", Col: 4, Row: 3})
@@ -1287,7 +1287,7 @@ func TestToolEntryOutputExpandsOnClick(t *testing.T) {
 func TestToolEntryOutputStaysHiddenWhenEmpty(t *testing.T) {
 	app := NewApp(engine.New(engine.Options{}), "#78a9ff")
 	entry := engine.Entry{Kind: engine.EntryTool, ToolCallID: "c1", Summary: "read a.go"}
-	app.subagent_expanded[entryExpandKey(entry)] = true
+	app.setExpanded(entryExpandKey(entry), true)
 	if rows := app.renderEntry(entry, 80); len(rows) != 1 {
 		t.Fatalf("expected no box for a blank result, got %q", rows)
 	}
@@ -1337,7 +1337,7 @@ func TestExpandedToolOutputNamesClippedRows(t *testing.T) {
 		Kind: engine.EntryTool, ToolCallID: "c1", Summary: "bash make test",
 		Content: content.String(), IsError: true,
 	}
-	app.subagent_expanded[entryExpandKey(entry)] = true
+	app.setExpanded(entryExpandKey(entry), true)
 	rows := app.renderEntry(entry, 80)
 	joined := StripANSI(strings.Join(rows, "\n"))
 	if !strings.Contains(joined, "line 60") {

@@ -107,6 +107,10 @@ type App struct {
 	redraw_ch         chan struct{}
 	frame_recording   bool
 	subagent_expanded map[string]bool
+	// expansion_rev counts writes to subagent_expanded. Expansion is app state
+	// rather than engine state, so the transcript revision cannot see a click;
+	// a bump here is what tells the row cache its memoised join is stale.
+	expansion_rev uint64
 	// transcript_cache holds rendered rows per transcript entry so a frame
 	// re-renders only the block that changed instead of the whole transcript.
 	transcript_cache entryRowCache
@@ -785,7 +789,9 @@ func (app *App) renderTranscriptLinesWithMeta(
 	snap engine.StateSnapshot,
 	inner_width int,
 ) ([]string, []string) {
-	lines, keys, prev_kind := app.appendEntryLines(snap.Session.Entries, inner_width)
+	lines, keys, prev_kind := app.appendEntryLines(
+		snap.Session.Entries, inner_width, snap.TranscriptRev,
+	)
 	appendLines := func(rendered []string, key string) {
 		lines = append(lines, rendered...)
 		for range rendered {
@@ -844,14 +850,17 @@ func (app *App) renderTranscriptLinesWithMeta(
 // after the transcript keep the same spacing rule.
 //
 // The join of the per-entry rows is memoised in the cache, so a frame where no
-// entry changed does not rebuild it: see entryRowCache.transcriptRows.
+// entry changed does not rebuild it: see entryRowCache.transcriptRows. rev is
+// the engine's transcript revision, which lets that check be a comparison of
+// scalars instead of one of every entry.
 func (app *App) appendEntryLines(
 	entries []engine.Entry,
 	inner_width int,
+	rev uint64,
 ) ([]string, []string, engine.EntryKind) {
 	app.transcript_cache.truncate(len(entries))
 	app.transcript_cache.reserve(len(entries))
-	return app.transcript_cache.transcriptRows(app, entries, inner_width)
+	return app.transcript_cache.transcriptRows(app, entries, inner_width, rev)
 }
 
 // renderToolEntry draws a finished tool call: one summary row, its diff
@@ -1028,10 +1037,18 @@ func (app *App) isExpanded(key string) bool {
 func (app *App) toggleAtRow(row int) {
 	for _, span := range app.subagent_spans {
 		if row >= span.StartRow && row <= span.EndRow {
-			app.subagent_expanded[span.Key] = !app.subagent_expanded[span.Key]
+			app.setExpanded(span.Key, !app.subagent_expanded[span.Key])
 			return
 		}
 	}
+}
+
+// setExpanded is the only writer of an expansion state. It bumps expansion_rev
+// so the row cache knows the memoised join no longer matches: expansion is app
+// state, so no engine revision can see it move.
+func (app *App) setExpanded(key string, expanded bool) {
+	app.subagent_expanded[key] = expanded
+	app.expansion_rev++
 }
 
 // toggleAllDetails expands or collapses every block that has details to show:
@@ -1074,7 +1091,7 @@ func (app *App) toggleDetails(keys []string) {
 		}
 	}
 	for _, key := range keys {
-		app.subagent_expanded[key] = expand_all
+		app.setExpanded(key, expand_all)
 	}
 }
 

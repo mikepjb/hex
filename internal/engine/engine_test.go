@@ -737,3 +737,40 @@ func TestSnapshotDoesNotCopyTheTranscriptWithLength(t *testing.T) {
 			"100 entries, %d at 800", short_bytes, long_bytes)
 	}
 }
+
+// TestTranscriptRevisionMovesOnEveryTranscriptWrite pins the contract the TUI's
+// warm-frame fast path rests on: the revision changes whenever the transcript
+// could render differently, and does not change for writes that cannot.
+func TestTranscriptRevisionMovesOnEveryTranscriptWrite(t *testing.T) {
+	eng := New(Options{ProviderName: "fake", ModelName: "luna"})
+	rev := func() uint64 { return eng.Snapshot().TranscriptRev }
+
+	at_start := rev()
+	eng.mu.Lock()
+	eng.appendEntryLocked(Entry{Kind: EntryUser, Content: "hello"})
+	eng.mu.Unlock()
+	if rev() <= at_start {
+		t.Fatalf("appending an entry did not move the revision: %d -> %d",
+			at_start, rev())
+	}
+
+	// A live-content delta is not transcript state: the streaming block is drawn
+	// from the snapshot's own field, so the revision must hold still or every
+	// token would invalidate the join the fast path exists to keep.
+	before_delta := rev()
+	eng.handleStreamEvent(provider.Event{Kind: provider.EventTextDelta, Text: "tok"})
+	if rev() != before_delta {
+		t.Fatalf("a streaming delta moved the transcript revision: %d -> %d",
+			before_delta, rev())
+	}
+
+	// A session switch replaces the transcript wholesale.
+	before_switch := rev()
+	if _, err := eng.cmdNewSession(); err != nil {
+		t.Fatalf("new session: %v", err)
+	}
+	if rev() <= before_switch {
+		t.Fatalf("a new session did not move the revision: %d -> %d",
+			before_switch, rev())
+	}
+}

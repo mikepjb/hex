@@ -152,7 +152,7 @@ func TestEntryExpandedShortCircuitsOnEmptyState(t *testing.T) {
 		}
 	}
 	key := entryExpandKey(tool)
-	app.subagent_expanded[key] = true
+	app.setExpanded(key, true)
 	if !app.entryExpanded(tool) {
 		t.Fatal("an expanded tool entry did not report expanded")
 	}
@@ -161,6 +161,7 @@ func TestEntryExpandedShortCircuitsOnEmptyState(t *testing.T) {
 	}
 	// And the shortcut must not change what a folded entry says.
 	app.subagent_expanded = map[string]bool{}
+	app.expansion_rev++
 	if app.entryExpanded(tool) {
 		t.Fatal("a folded entry reported expanded")
 	}
@@ -289,4 +290,131 @@ func reverseTranscript(t *testing.T, app *App, entries []engine.Entry) []string 
 		Session: engine.Session{Entries: entries},
 	}, bench_chat_in)
 	return rows
+}
+
+// The revision fast path is the difference between a frame that compares every
+// entry field by field (57 us on the 800-entry transcript) and one that compares
+// four scalars. What it can get wrong is trusting a revision that did not move
+// when the rows did, so these pin each way that can happen.
+func TestTranscriptRevisionReusesTheJoinWithoutComparing(t *testing.T) {
+	app, _ := replayThroughApp(t, 40)
+	snap := app.engine.Snapshot()
+	if snap.TranscriptRev == 0 {
+		t.Fatal("a snapshot from the engine carries no transcript revision")
+	}
+	first, _ := app.renderTranscriptLinesWithMeta(snap, bench_chat_in)
+	if got := app.transcript_cache.joined_rev; got != snap.TranscriptRev {
+		t.Fatalf("cache recorded revision %d, the snapshot was %d",
+			got, snap.TranscriptRev)
+	}
+	second, _ := app.renderTranscriptLinesWithMeta(snap, bench_chat_in)
+	if !slices.Equal(first, second) {
+		t.Fatal("a repeat frame on the same revision changed the transcript")
+	}
+	// Reused, not copied: a rebuilt join is the 160 KB this memo exists to skip.
+	if &first[0] != &second[0] {
+		t.Fatal("a repeat frame rebuilt the join instead of reusing it")
+	}
+}
+
+// TestTranscriptRevisionSeesAToggle: expansion is app state, so no engine
+// revision can see a click. The expansion generation is what has to.
+func TestTranscriptRevisionSeesAToggle(t *testing.T) {
+	app, entries := replayThroughApp(t, 40)
+	snap := app.engine.Snapshot()
+	collapsed, _ := app.renderTranscriptLinesWithMeta(snap, bench_chat_in)
+	if app.transcript_cache.joined_rev != snap.TranscriptRev {
+		t.Fatal("cache did not record the snapshot's revision")
+	}
+	app.toggleAllDetails()
+	expanded, _ := app.renderTranscriptLinesWithMeta(snap, bench_chat_in)
+	if len(expanded) <= len(collapsed) {
+		t.Fatalf("expanded transcript has %d rows, collapsed has %d: the revision "+
+			"fast path served the pre-toggle join", len(expanded), len(collapsed))
+	}
+	if got := len(app.transcript_cache.slots); got != len(entries) {
+		t.Fatalf("cache holds %d slots for %d entries", got, len(entries))
+	}
+}
+
+// TestTranscriptRevisionDeclinesWithoutOne: a snapshot built by hand carries no
+// revision, so the cache has nothing to trust and has to compare entries rather
+// than assume its join is current.
+func TestTranscriptRevisionDeclinesWithoutOne(t *testing.T) {
+	app, entries := replayThroughApp(t, 40)
+	snap := engine.StateSnapshot{Session: engine.Session{Entries: entries}}
+	if snap.TranscriptRev != 0 {
+		t.Fatal("a hand-built snapshot unexpectedly carries a revision")
+	}
+	app.renderTranscriptLinesWithMeta(snap, bench_chat_in)
+	if got := app.transcript_cache.joined_rev; got != 0 {
+		t.Fatalf("cache recorded revision %d from a snapshot with none", got)
+	}
+	// And it still re-renders: the comparing path is doing the work.
+	rewritten := slices.Clone(entries)
+	rewritten[1].Content += "\n\nan appended paragraph"
+	after, _ := app.renderTranscriptLinesWithMeta(engine.StateSnapshot{
+		Session: engine.Session{Entries: rewritten},
+	}, bench_chat_in)
+	if !strings.Contains(strings.Join(after, "\n"), "an appended paragraph") {
+		t.Fatal("the comparing path served stale rows for a changed entry")
+	}
+}
+
+// TestTranscriptRevisionRebuildsAroundARunningBlock: a running block's rows come
+// off the animation clock and are never cached, so a still revision must not
+// make the join reusable while one is in the transcript.
+func TestTranscriptRevisionRebuildsAroundARunningBlock(t *testing.T) {
+	app, entries := replayThroughApp(t, 40)
+	running := engine.Entry{
+		Kind:    engine.EntrySubagent,
+		Summary: "delegate_subagent",
+		Running: true,
+	}
+	rev := uint64(app.engine.Snapshot().TranscriptRev)
+	with_running := append(slices.Clone(entries), running)
+	snap := engine.StateSnapshot{
+		Session:       engine.Session{Entries: with_running},
+		TranscriptRev: rev,
+	}
+	app.renderTranscriptLinesWithMeta(snap, bench_chat_in)
+	if !app.transcript_cache.joined_animates {
+		t.Fatal("cache did not notice the running block in the join")
+	}
+	// Same revision, but the spinner moved: the join cannot be the same slice.
+	first, _ := app.renderTranscriptLinesWithMeta(snap, bench_chat_in)
+	second, _ := app.renderTranscriptLinesWithMeta(snap, bench_chat_in)
+	if &first[0] == &second[0] {
+		t.Fatal("the revision fast path reused a join containing a running block")
+	}
+}
+
+// TestTranscriptRevisionClearsTheAnimatingFlag: a join built around a running
+// block is not reusable from its revision. Once the comparing path - the one a
+// hand-built snapshot takes - proves every slot current with nothing animating,
+// the flag must clear, or the transcript would pay the per-entry compare
+// forever.
+func TestTranscriptRevisionClearsTheAnimatingFlag(t *testing.T) {
+	app, entries := replayThroughApp(t, 40)
+	quiet := engine.StateSnapshot{Session: engine.Session{Entries: entries}}
+	app.renderTranscriptLinesWithMeta(quiet, bench_chat_in)
+	if app.transcript_cache.joined_animates {
+		t.Fatal("a transcript with nothing running set the animating flag")
+	}
+	// A running block is never cached, so this join is not reusable.
+	running := append(slices.Clone(entries), engine.Entry{
+		Kind: engine.EntrySubagent, Summary: "sub", Running: true,
+	})
+	app.renderTranscriptLinesWithMeta(engine.StateSnapshot{
+		Session: engine.Session{Entries: running},
+	}, bench_chat_in)
+	if !app.transcript_cache.joined_animates {
+		t.Fatal("cache did not notice the running block it joined")
+	}
+	// Back to a transcript the comparing path can prove current: the flag has
+	// to clear, or the revision fast path never resumes.
+	app.renderTranscriptLinesWithMeta(quiet, bench_chat_in)
+	if app.transcript_cache.joined_animates {
+		t.Fatal("the animating flag outlived the running block")
+	}
 }

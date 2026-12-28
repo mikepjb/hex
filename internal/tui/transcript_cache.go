@@ -46,6 +46,25 @@ type entryRowCache struct {
 	joined_prev_kind engine.EntryKind
 	joined_width     int
 	joined_valid     bool
+	// joined_rev is the engine transcript revision the slots were filled from.
+	// A frame whose revision still matches can skip comparing every entry: the
+	// engine bumps it on the transcript's only writer (appendEntryLocked) and on
+	// a session switch, so an equal revision means an equal transcript. Zero
+	// means "no revision" - a snapshot built by hand or by a test - and always
+	// takes the comparing path.
+	joined_rev uint64
+	// joined_expansion_rev is the app's expansion generation when the join was
+	// (re)filled. Expansion is app state, not engine state, so the revision
+	// alone cannot see a click; the two are checked together.
+	joined_expansion_rev uint64
+	// joined_animates records that a block in the join draws from the animation
+	// clock. Those rows are never cached, so the join has to be rebuilt on
+	// every frame however still the engine's revision is.
+	joined_animates bool
+	// joined_count is how many entries the join was built from. The slot count
+	// will not do: reserve grows slots to the incoming length with empty rows,
+	// so a transcript that grew would compare equal to a join it is not in.
+	joined_count int
 }
 
 // reserve makes room for n entries so a session load does not regrow the slot
@@ -154,19 +173,58 @@ func (cache *entryRowCache) transcriptRows(
 	app *App,
 	entries []engine.Entry,
 	width int,
+	rev uint64,
 ) ([]string, []string, engine.EntryKind) {
 	if cache.joined_valid && cache.joined_width == width &&
-		cache.allHit(app, entries, width) {
+		cache.revIsCurrent(app, entries, rev) {
 		return capToLen(cache.joined_lines), capToLen(cache.joined_keys),
 			cache.joined_prev_kind
 	}
-	lines, keys, prev_kind := cache.joinEntries(app, entries, width)
+	if cache.joined_valid && cache.joined_width == width &&
+		cache.allHit(app, entries, width) {
+		cache.joined_rev = rev
+		cache.joined_expansion_rev = app.expansion_rev
+		// allHit only succeeds when no block animates, so this join is
+		// reusable from its revision now.
+		cache.joined_animates = false
+		cache.joined_count = len(entries)
+		return capToLen(cache.joined_lines), capToLen(cache.joined_keys),
+			cache.joined_prev_kind
+	}
+	lines, keys, prev_kind, animates := cache.joinEntries(app, entries, width)
 	cache.joined_lines = lines
 	cache.joined_keys = keys
 	cache.joined_prev_kind = prev_kind
 	cache.joined_width = width
 	cache.joined_valid = true
+	cache.joined_rev = rev
+	cache.joined_expansion_rev = app.expansion_rev
+	cache.joined_animates = animates
+	cache.joined_count = len(entries)
 	return capToLen(lines), capToLen(keys), prev_kind
+}
+
+// revIsCurrent is the O(1) form of allHit: nothing to compare, because the
+// engine says the transcript it handed over is the one the slots were filled
+// from and the renderer says the expansion state has not moved.
+//
+// It is what a frame costs while a reply streams. The live block is not part of
+// the transcript, so the revision holds still while a token lands and the whole
+// 704-entry compare is skipped for a comparison of four scalars.
+//
+// A zero revision means the snapshot was built by hand rather than taken from
+// the engine, so there is no counter to trust and this declines: those frames
+// take the comparing path.
+func (cache *entryRowCache) revIsCurrent(
+	app *App,
+	entries []engine.Entry,
+	rev uint64,
+) bool {
+	if rev == 0 || cache.joined_rev != rev || cache.joined_animates {
+		return false
+	}
+	return cache.joined_expansion_rev == app.expansion_rev &&
+		len(entries) == cache.joined_count
 }
 
 // capToLen clamps a shared slice's capacity to its length, so a caller that
@@ -203,18 +261,22 @@ func (cache *entryRowCache) allHit(
 // joinEntries walks the transcript and concatenates the per-entry rows. This is
 // the frame work the join memo skips: one pass that renders what changed and
 // copies every row into the transcript, spacer rows between blocks included.
+// It also reports whether any block it joined draws from the animation clock,
+// which is what stops the revision fast path reusing that join next frame.
 func (cache *entryRowCache) joinEntries(
 	app *App,
 	entries []engine.Entry,
 	width int,
-) ([]string, []string, engine.EntryKind) {
+) ([]string, []string, engine.EntryKind, bool) {
 	// One reservation for the whole transcript: growing these two slices entry
 	// by entry copied the row array several times per frame, and after the row
 	// cache landed that copy was most of the remaining transcript render.
 	lines := make([]string, 0, cache.rowTotal())
 	keys := make([]string, 0, cache.rowTotal()+len(entries))
 	var prev_kind engine.EntryKind
+	animates := false
 	for index, entry := range entries {
+		animates = animates || entryAnimates(entry)
 		rendered := cache.rowsFor(app, index, entry, width)
 		if len(rendered) == 0 {
 			continue
@@ -230,7 +292,7 @@ func (cache *entryRowCache) joinEntries(
 		}
 		prev_kind = entry.Kind
 	}
-	return lines, keys, prev_kind
+	return lines, keys, prev_kind, animates
 }
 
 // expandKeyForEntry is the click target for an entry, or "" for a block a click

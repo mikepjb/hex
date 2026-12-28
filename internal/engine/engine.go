@@ -64,6 +64,13 @@ type Engine struct {
 	next_event_seq  uint64
 	frames          frameRing
 	input_queue     []InputEvent
+	// transcript_revision is bumped whenever the transcript could render
+	// differently, so a renderer that already has the rows for
+	// transcript_revision can skip comparing entries one by one. It is a
+	// counter rather than a hash: the only thing a reader needs is "has
+	// anything changed since I last looked", and a compare of 704 entries'
+	// 16 fields each was 57 us of a 156 us warm frame.
+	transcript_revision uint64
 }
 
 func New(options Options) *Engine {
@@ -196,6 +203,7 @@ func (eng *Engine) snapshotLocked() StateSnapshot {
 	}
 	return StateSnapshot{
 		Session:       session_copy,
+		TranscriptRev: eng.transcript_revision,
 		Streaming:     eng.streaming,
 		QueuedPrompts: queued_copy,
 		LiveThinking:  eng.live_thinking,
@@ -429,6 +437,7 @@ func (eng *Engine) cmdNewSession() (CommandResult, error) {
 		UpdatedAt: now,
 		Usage:     SessionUsage{ContextWindow: eng.context_max},
 	}
+	eng.transcript_revision++
 	eng.last_error = ""
 	eng.notifyLocked("session")
 	snap := eng.snapshotLocked()
@@ -453,6 +462,7 @@ func (eng *Engine) cmdLoadSession(session_id string) (CommandResult, error) {
 	}
 	loaded.Usage.ContextWindow = eng.context_max
 	eng.session = loaded
+	eng.transcript_revision++
 	eng.last_error = ""
 	eng.notifyLocked("session")
 	snap := eng.snapshotLocked()
@@ -970,9 +980,13 @@ func (eng *Engine) runPostTurnVerify(
 	return strings.Join(lines, "\n"), report.HasDiagnostics(), false, &report
 }
 
+// appendEntryLocked is the transcript's only in-place writer: everything else
+// replaces eng.session wholesale. A bump here is what lets a renderer trust
+// that "same revision" means "same rows".
 func (eng *Engine) appendEntryLocked(entry Entry) {
 	eng.session.Entries = append(eng.session.Entries, entry)
 	eng.session.UpdatedAt = entry.Timestamp
+	eng.transcript_revision++
 }
 
 func (eng *Engine) recordUsageLocked(usage provider.Usage) {

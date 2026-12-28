@@ -203,7 +203,11 @@ type FrameRecord struct {
 }
 
 type StateSnapshot struct {
-	Session       Session        `json:"session"`
+	Session Session `json:"session"`
+	// TranscriptRev identifies the transcript this snapshot carries: it moves
+	// whenever the entries could render differently, so a renderer holding the
+	// rows for the revision it last saw can skip comparing entries one by one.
+	TranscriptRev uint64         `json:"-"`
 	Streaming     bool           `json:"streaming"`
 	QueuedPrompts []string       `json:"queued_prompts,omitempty"`
 	LiveThinking  string         `json:"live_thinking,omitempty"`
