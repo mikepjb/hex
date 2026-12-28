@@ -176,4 +176,3 @@ tool is absent).
 - Ctrl + t (or similar) to cycle through available profiles i.e use case it to
   switch between neon/hydrogen/luna/sol etc commonly used models (because the
   full list of models is just too large LOL)
-- Also look at displaying markdown tables properly (coming from LLM responses)

@@ -1,8 +1,12 @@
 package tui
 
 import (
+	"context"
 	"strings"
 	"testing"
+
+	"hex/internal/engine"
+	"hex/internal/provider"
 )
 
 const sample_table = "Here is the breakdown:\n\n" +
@@ -128,6 +132,65 @@ func plainRows(lines []string) string {
 		plain[index] = plainRow(line)
 	}
 	return strings.Join(plain, "\n")
+}
+
+// TestMarkdownTableThroughChatTranscript renders a table the way a person sees
+// it: an assistant entry in the chat viewport, after the viewport's own
+// margins and the row clipping every rendered row goes through. The renderer
+// tests call Render directly, so this is the one that would catch a table
+// being laid out against a width the chat view never gave it.
+func TestMarkdownTableThroughChatTranscript(t *testing.T) {
+	fake := &provider.FakeClient{
+		Turns: []provider.FakeTurn{{
+			Events: []provider.Event{{
+				Kind: provider.EventTextDelta,
+				Text: "Before the table.\n\n" +
+					"| Adapter | Tool | Gate |\n" +
+					"|---------|:----:|-----:|\n" +
+					"| gofmt | gofmt | lint |\n" +
+					"| py_compile | in-process | lint |\n" +
+					"\nAfter the table.",
+			}},
+		}},
+	}
+	eng := engine.New(engine.Options{
+		ProviderName: "fake",
+		ModelName:    "luna",
+		Client:       fake,
+	})
+	if err := eng.SendPrompt(context.Background(), "list the adapters"); err != nil {
+		t.Fatal(err)
+	}
+	app := NewApp(eng, "#78a9ff")
+	app.SetSize(80, 30)
+	rows, _ := app.RenderRows()
+	joined := strings.Join(app.last_plain, "\n")
+
+	if !strings.Contains(joined, "Adapter") || !strings.Contains(joined, "in-process") {
+		t.Fatalf("table cells missing from the transcript:\n%s", joined)
+	}
+	if strings.Contains(joined, ":----:") {
+		t.Fatalf("delimiter row leaked into the transcript:\n%s", joined)
+	}
+	table_rows := 0
+	for _, row := range app.last_plain {
+		if !strings.Contains(row, "│") {
+			continue
+		}
+		table_rows++
+	}
+	if table_rows < 3 {
+		t.Fatalf("expected a framed header and body rows, got %d:\n%s", table_rows, joined)
+	}
+	// Every screen row is padded or clipped to the chat width, so the frame
+	// is what enforces it: a table row wider than the viewport would push the
+	// margin off and leave a ragged right edge.
+	for index, row := range rows {
+		if got := terminalColumns(row); got != 80 {
+			t.Fatalf("screen row %d is %d columns, want 80: %q",
+				index, got, app.last_plain[index])
+		}
+	}
 }
 
 // plainRow drops the SGR escapes so a test can assert on the glyphs a person

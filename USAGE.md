@@ -213,6 +213,14 @@ hex auth status          # show provider auth & endpoint status
   too), `/verify` in the TUI, `hex verify` from the shell, or
   `POST /command {"action":"verify"}` on the daemon API. Concurrent runs are
   serialised so two subagents cannot verify one working tree at once.
+- **Transcript rendering:** replies are drawn as markdown — headings, bullet
+  lists, inline `code`/`**bold**`, fenced code blocks with a monokai highlight
+  on the surface colour, and pipe tables. A GitHub-style pipe table (a header
+  row plus a `|---|:--:|` delimiter row) is laid out as a grid: columns are
+  sized to their widest cell, `:--`/`--:`/`:--:` set left/centre/right
+  alignment, and the widest column gives way a glyph at a time until the row
+  fits the chat width, cropping a long cell with an ellipsis. Prose containing
+  a `|` is not a table, and a table inside a fenced block stays code.
 
 ## 6. Background Daemon & Scheduled Jobs
 
