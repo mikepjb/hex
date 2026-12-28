@@ -66,21 +66,27 @@ func inWideColumns(r rune) bool {
 // visibleWidth returns the number of terminal columns a rendered string
 // occupies. SGR escapes are skipped, tabs expand to tab stops, wide glyphs
 // count as two columns, and combining marks as zero.
+//
+// An escape run is skipped whole rather than byte by byte: a rendered row is
+// mostly escape bytes, and this runs on every row of every frame, so walking
+// each parameter byte of `\x1b[38;2;120;180;255m` was the single largest cost
+// in fitting a screenful of rows. The scan still uses the same terminator rule
+// - the first byte in [a-zA-Z] ends the sequence - so a malformed escape
+// behaves exactly as it did.
 func visibleWidth(text string) int {
 	width := 0
-	in_escape := false
 	for index := 0; index < len(text); {
-		if text[index] == '\x1b' {
-			in_escape = true
-			index++
+		char := text[index]
+		if char == '\x1b' {
+			index = skipEscape(text, index)
 			continue
 		}
-		if in_escape {
-			if (text[index] >= 'a' && text[index] <= 'z') ||
-				(text[index] >= 'A' && text[index] <= 'Z') {
-				in_escape = false
-			}
+		// Printable ASCII is one column and one byte, which is what most of a
+		// rendered row is; decoding it as a rune and looking the rune up in the
+		// zero-column and wide tables is the cost this avoids.
+		if char >= ' ' && char < 0x7F {
 			index++
+			width++
 			continue
 		}
 		r, size := utf8.DecodeRuneInString(text[index:])
@@ -88,6 +94,21 @@ func visibleWidth(text string) int {
 		width += nextColumns(r, width)
 	}
 	return width
+}
+
+// skipEscape returns the index just past the escape sequence starting at index,
+// which must be an ESC byte. An unterminated sequence runs to the end of the
+// string, matching the byte-at-a-time loop it replaces.
+func skipEscape(text string, index int) int {
+	index++
+	for index < len(text) {
+		char := text[index]
+		index++
+		if (char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z') {
+			return index
+		}
+	}
+	return index
 }
 
 // nextColumns is the column advance of one rune at the given current column,

@@ -196,8 +196,7 @@ func (app *App) SetFocused(focused bool) {
 // CursorPosition returns the 1-based terminal (row, col) for the active
 // composer cursor and reports whether the cursor should be visible.
 func (app *App) CursorPosition() (int, int, bool) {
-	snap := app.engine.Snapshot()
-	visible := app.focused && snap.ActiveModal == ""
+	visible := app.focused && app.engine.ActiveModal() == ""
 	return max(1, app.cursor_row), max(1, app.cursor_col), visible
 }
 
@@ -219,7 +218,7 @@ func (app *App) Tick() {
 	// The picker stays open across a catalog refresh, so it re-reads the
 	// model list on tick rather than only on open. SetModalModels is a no-op
 	// when nothing changed, which is the common case.
-	if app.engine.Snapshot().ActiveModal == ModalModels {
+	if app.engine.ActiveModal() == ModalModels {
 		app.refreshModalModels()
 	}
 }
@@ -288,7 +287,7 @@ func (app *App) HandleKey(key KeyEvent) KeyAction {
 	// Pressing any key means the user is back at the keyboard, so retire the
 	// Ctrl+C hint before the key is dispatched.
 	app.ctrl_c_warn = ""
-	if active := app.engine.Snapshot().ActiveModal; active != "" {
+	if active := app.engine.ActiveModal(); active != "" {
 		app.handleModalKey(active, key)
 		return ActionNone
 	}
@@ -299,9 +298,8 @@ func (app *App) HandleKey(key KeyEvent) KeyAction {
 // thing the user can see, and only falls back to a quit hint when there is
 // nothing left to dismiss.
 func (app *App) handleInterrupt() KeyAction {
-	snap := app.engine.Snapshot()
-	if snap.ActiveModal != "" {
-		if snap.ActiveModal == ModalProfiles && app.profileWizardBack() {
+	if active := app.engine.ActiveModal(); active != "" {
+		if active == ModalProfiles && app.profileWizardBack() {
 			app.ctrl_c_warn = ""
 			return ActionNone
 		}
@@ -309,7 +307,7 @@ func (app *App) handleInterrupt() KeyAction {
 		app.ctrl_c_warn = ""
 		return ActionNone
 	}
-	if snap.Streaming {
+	if app.engine.Streaming() {
 		app.notice = ""
 		app.engine.Cancel()
 		app.ctrl_c_warn = ""

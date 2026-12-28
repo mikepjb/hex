@@ -31,7 +31,6 @@ func (app *App) recordFrame(
 		widths[index] = uint32(visibleWidth(row))
 	}
 
-	snap := app.engine.Snapshot()
 	app.engine.RecordFrame(engine.FrameRecord{
 		Sequence:         frame.Sequence,
 		Width:            frame.Width,
@@ -42,7 +41,7 @@ func (app *App) recordFrame(
 		CursorRow:        uint32(max(0, cursor_row)),
 		CursorCol:        uint32(max(0, cursor_col)),
 		CursorVisible:    cursor_visible,
-		Streaming:        snap.Streaming,
-		ActiveModal:      snap.ActiveModal,
+		Streaming:        app.engine.Streaming(),
+		ActiveModal:      app.engine.ActiveModal(),
 	})
 }

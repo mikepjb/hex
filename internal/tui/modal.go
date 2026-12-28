@@ -165,7 +165,7 @@ func (app *App) closeModal() {
 // toggleTasksModal shows the todo list modal, or hides it when it is the modal
 // already on screen, so one key both opens and dismisses the list.
 func (app *App) toggleTasksModal() {
-	if app.engine.Snapshot().ActiveModal == ModalTasks {
+	if app.engine.ActiveModal() == ModalTasks {
 		app.closeModal()
 		return
 	}

@@ -126,6 +126,25 @@ func (eng *Engine) Snapshot() StateSnapshot {
 	return eng.snapshotLocked()
 }
 
+// ActiveModal reports the modal currently on screen, or "" when none is. It
+// exists so a caller that only needs to know which modal is up does not have
+// to take a whole snapshot, which clones the entry slice: the TUI asks this on
+// every key press and every animation tick.
+func (eng *Engine) ActiveModal() string {
+	eng.mu.RLock()
+	defer eng.mu.RUnlock()
+	return eng.active_modal
+}
+
+// Streaming reports whether a turn is streaming. Like ActiveModal it is a
+// scalar read that would otherwise cost a snapshot clone, and it is read once
+// per animation tick.
+func (eng *Engine) Streaming() bool {
+	eng.mu.RLock()
+	defer eng.mu.RUnlock()
+	return eng.streaming
+}
+
 // Limits reports the budgets this engine runs under. A delegated subagent
 // inherits them so every agent shares one limit set instead of a hardcoded one.
 func (eng *Engine) Limits() Limits {

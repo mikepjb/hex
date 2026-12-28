@@ -112,7 +112,7 @@ func syncSyntheticInput(app *App, differ *screenDiffer, dirty *bool) bool {
 // tickDraw advances the animation while a turn streams and repaints when
 // anything marked the frame dirty since the last draw.
 func tickDraw(app *App, differ *screenDiffer, dirty *bool) {
-	if app.engine.Snapshot().Streaming {
+	if app.engine.Streaming() {
 		app.Tick()
 		*dirty = true
 	}
