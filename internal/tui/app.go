@@ -887,7 +887,7 @@ func (app *App) renderToolEntry(entry engine.Entry, inner_width int) []string {
 	out := []string{icon + " " + fgText(app.palette.Muted, summary) + stats}
 	if entry.Diff != "" {
 		diff_lines := app.diffPreviewLines(
-			entry.Diff, max(8, inner_width-2), tool_preview_rows_max,
+			entry.Diff, max(8, inner_width-2), tool_preview_rows_max, false,
 		)
 		for _, dl := range diff_lines {
 			out = append(out, " "+dl)
@@ -1009,10 +1009,10 @@ func (app *App) renderActiveTool(tool engine.ToolActivity, inner_width int) []st
 	lines := []string{icon + " " + fgText(app.palette.Text, summary)}
 	if tool.Status == engine.ToolRunning {
 		if tool.Diff != "" {
-			diff_lines := RenderDiffLines(tool.Diff, max(8, inner_width-2), app.palette)
-			if len(diff_lines) > tool_preview_rows_max {
-				diff_lines = diff_lines[len(diff_lines)-tool_preview_rows_max:]
-			}
+			// A running tool previews the tail: the rows it just wrote.
+			diff_lines := app.diffPreviewLines(
+				tool.Diff, max(8, inner_width-2), tool_preview_rows_max, true,
+			)
 			for _, dl := range diff_lines {
 				lines = append(lines, " "+dl)
 			}
@@ -1100,9 +1100,19 @@ func (app *App) toggleDetails(keys []string) {
 // the input rather than stripped here: RenderDiffLines reads the path off
 // `+++ b/<path>` to pick the chroma lexer, and does not draw the header, so
 // stripping them at this layer silently turned every diff monochrome.
-func (app *App) diffPreviewLines(diff string, width int, max_rows int) []string {
-	diff_lines := RenderDiffLines(diff, width, app.palette)
-	return diff_lines[:min(len(diff_lines), max_rows)]
+//
+// The bound is applied inside the renderer rather than by slicing its output.
+// A collapsed row shows a handful of rows of a diff that is routinely hundreds
+// long, so slicing rendered the rest for nothing: that was 87% of the time a
+// frame took on a long session. keep_tail selects the most recently written
+// rows instead of the diff's opening ones.
+func (app *App) diffPreviewLines(
+	diff string,
+	width int,
+	max_rows int,
+	keep_tail bool,
+) []string {
+	return RenderDiffPreview(diff, width, app.palette, max_rows, keep_tail)
 }
 
 func (app *App) renderDiffStats(diff string) string {
@@ -1253,6 +1263,7 @@ func (app *App) renderSubagentChildren(
 				child.Diff,
 				max(8, inner_width-5),
 				nested_diff_preview_rows_max,
+				false,
 			)
 			for _, dl := range diff_lines {
 				lines = append(lines, fgText(app.palette.Dim, cont)+dl)

@@ -150,13 +150,13 @@ func TestAppThinkingMarginToolSummaryDiffAndStatusStats(t *testing.T) {
 func TestDiffLexerFollowsTheFilePath(t *testing.T) {
 	app := NewApp(engine.New(engine.Options{}), "#78a9ff")
 	diff := "--- a/main.go\n+++ b/main.go\n@@ -1 +1 @@\n-old := 1\n+new := \"hello\""
-	plain := StripANSI(strings.Join(app.diffPreviewLines(diff, 70, 20), "\n"))
+	plain := StripANSI(strings.Join(app.diffPreviewLines(diff, 70, 20, false), "\n"))
 	if strings.Contains(plain, "+++ b/main.go") || strings.Contains(plain, "--- a/main.go") {
 		t.Fatalf("file header rows must not be drawn: %q", plain)
 	}
 	// A Go string literal is painted in a colour of its own; flat fallback
 	// highlighting would leave the whole row in one colour.
-	joined := strings.Join(app.diffPreviewLines(diff, 70, 20), "\n")
+	joined := strings.Join(app.diffPreviewLines(diff, 70, 20, false), "\n")
 	tokens := strings.Split(joined, "\x1b[38;2;")
 	if len(tokens) < 4 {
 		t.Fatalf("expected per-token colours in the highlighted diff, got %q", joined)
