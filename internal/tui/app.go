@@ -110,6 +110,8 @@ type App struct {
 	// transcript_cache holds rendered rows per transcript entry so a frame
 	// re-renders only the block that changed instead of the whole transcript.
 	transcript_cache entryRowCache
+	// plain_cache memoises the unstyled copy of the screen rows.
+	plain_cache plainRowCache
 	// subagent_spans maps rendered chat rows to subagent blocks so a click can
 	// expand them. todo_span is the status bar's clickable todo indicator.
 	subagent_spans []subagentRowSpan
@@ -693,10 +695,7 @@ func (app *App) RenderRows() ([]string, engine.LayoutFrame) {
 	}
 	app.engine.SetLayoutFrame(geom.frame)
 
-	plain := make([]string, len(screen))
-	for idx, row := range screen {
-		plain[idx] = StripANSI(row)
-	}
+	plain := app.plain_cache.plainFor(screen)
 	app.last_plain = plain
 	return screen, geom.frame
 }
