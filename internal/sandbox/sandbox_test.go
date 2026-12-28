@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -111,4 +112,41 @@ func TestLandlockAvailableOnLinux(t *testing.T) {
 	if len(cmd.Args) < 5 || cmd.Args[1] != "__sandbox" {
 		t.Fatalf("expected __sandbox wrapper args, got %v", cmd.Args)
 	}
+}
+
+// TestLandlockRulesetGrantsRefer pins the right that made `git commit` fail
+// inside the sandbox. Landlock denies a cross-directory link or rename by
+// default in any ruleset that handles filesystem access, and only an explicit
+// directory rule can grant it. Without LANDLOCK_ACCESS_FS_REFER a command that
+// renames a file between directories - git's object transaction moves a staged
+// loose object out of .git/objects/incoming-* into .git/objects/ab/... - fails
+// with EXDEV, which looks like a filesystem fault rather than a sandbox denial.
+func TestLandlockRulesetGrantsRefer(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("linux-only")
+	}
+	if landlock_access_fs_refer != 1<<13 {
+		t.Fatalf("REFER is %#x, want the bit 13 the kernel header defines",
+			landlock_access_fs_refer)
+	}
+	// The read-only grant must not include REFER: a read-only rule that could
+	// reparent files would let a read grant move a file it cannot write.
+	if landlock_write_dir_rights&landlock_access_fs_refer != 0 {
+		t.Fatal("the base write rights include REFER; only the rw dir rules grant it")
+	}
+	abi, err := landlockABI()
+	if err != nil {
+		t.Skipf("landlock unavailable: %v", err)
+	}
+	if abi < landlock_refer_min_abi {
+		t.Skipf("Landlock ABI %d predates REFER, which needs ABI %d",
+			abi, landlock_refer_min_abi)
+	}
+	// A ruleset that names REFER as handled must be accepted by this kernel.
+	handled := landlock_write_dir_rights | landlock_access_fs_refer
+	fd, err := createLandlockRuleset(handled)
+	if err != nil {
+		t.Fatalf("create ruleset with REFER handled: %v", err)
+	}
+	_ = syscall.Close(fd)
 }

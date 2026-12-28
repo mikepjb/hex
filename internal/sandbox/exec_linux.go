@@ -29,8 +29,23 @@ const (
 	landlock_access_fs_make_fifo   uint64 = 1 << 10
 	landlock_access_fs_make_block  uint64 = 1 << 11
 	landlock_access_fs_make_sym    uint64 = 1 << 12
+	// landlock_access_fs_refer guards a link or rename between two different
+	// directories. It is the one right Landlock denies by default in any
+	// ruleset that handles filesystem rights, even when it is not named as
+	// handled: only an explicit directory rule can grant it. Without it a
+	// cross-directory rename fails with EXDEV, which is what broke git - its
+	// object transaction stages loose objects in .git/objects/incoming-* and
+	// renames them into .git/objects/ab/... . Available since ABI 2.
+	landlock_access_fs_refer uint64 = 1 << 13
 
 	landlock_rule_path_beneath uint32 = 1
+	// landlock_create_ruleset_version flags the ABI query in
+	// landlock_create_ruleset, which then returns the highest supported
+	// version instead of creating a ruleset.
+	landlock_create_ruleset_version uint32 = 1 << 0
+	// landlock_refer_min_abi is the first ABI that knows REFER; naming that
+	// right to an older kernel's create_ruleset is an EINVAL.
+	landlock_refer_min_abi int = 2
 
 	landlock_read_file_rights = landlock_access_fs_execute | landlock_access_fs_read_file
 	landlock_read_dir_rights  = landlock_read_file_rights | landlock_access_fs_read_dir
@@ -99,36 +114,73 @@ func ApplyLandlock(policy Policy) error {
 	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
 		return fmt.Errorf("prctl NO_NEW_PRIVS: %w", err)
 	}
-	attr := landlockRulesetAttr{HandledAccessFS: landlock_write_dir_rights}
-	ruleset_fd, _, errno := unix.Syscall(
+	handled := landlock_write_dir_rights
+	if abi, err := landlockABI(); err == nil && abi >= landlock_refer_min_abi {
+		// A cross-directory rename or link needs REFER granted as well as
+		// handled. Leaving it out of the ruleset is what denied `git commit`
+		// an EXDEV when its object transaction moved a staged loose object
+		// out of .git/objects/incoming-* - the write looked ordinary to the
+		// command and failed inside the kernel instead.
+		handled |= landlock_access_fs_refer
+	}
+	ruleset_fd, err := createLandlockRuleset(handled)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = unix.Close(ruleset_fd) }()
+
+	if err := allowReadableRoots(ruleset_fd, policy); err != nil {
+		return err
+	}
+	rw_dirs := []string{policy.WorkDir, os.TempDir(), "/tmp"}
+	for _, dir := range rw_dirs {
+		_ = addPathRule(ruleset_fd, dir, handled)
+	}
+	_ = addPathRule(
+		ruleset_fd,
+		"/dev/null",
+		landlock_access_fs_read_file|landlock_access_fs_write_file,
+	)
+
+	_, _, errno := unix.Syscall(unix.SYS_LANDLOCK_RESTRICT_SELF, uintptr(ruleset_fd), 0, 0)
+	if errno != 0 {
+		return errno
+	}
+	return nil
+}
+
+// createLandlockRuleset builds a ruleset that handles the given filesystem
+// rights and returns its descriptor, without restricting anything yet. It is
+// split out so a test can name REFER as handled and confirm the kernel accepts
+// it, without applying a domain it cannot undo.
+func createLandlockRuleset(handled uint64) (int, error) {
+	attr := landlockRulesetAttr{HandledAccessFS: handled}
+	fd, _, errno := unix.Syscall(
 		unix.SYS_LANDLOCK_CREATE_RULESET,
 		uintptr(unsafe.Pointer(&attr)),
 		unsafe.Sizeof(attr),
 		0,
 	)
 	if errno != 0 {
-		return errno
+		return 0, errno
 	}
-	defer func() { _ = unix.Close(int(ruleset_fd)) }()
+	return int(fd), nil
+}
 
-	if err := allowReadableRoots(int(ruleset_fd), policy); err != nil {
-		return err
-	}
-	rw_dirs := []string{policy.WorkDir, os.TempDir(), "/tmp"}
-	for _, dir := range rw_dirs {
-		_ = addPathRule(int(ruleset_fd), dir, landlock_write_dir_rights)
-	}
-	_ = addPathRule(
-		int(ruleset_fd),
-		"/dev/null",
-		landlock_access_fs_read_file|landlock_access_fs_write_file,
+// landlockABI reports the highest Landlock ABI the running kernel supports.
+// create_ruleset with the version flag returns it as the syscall result
+// instead of a file descriptor, and does not restrict anything.
+func landlockABI() (int, error) {
+	version, _, errno := unix.Syscall(
+		unix.SYS_LANDLOCK_CREATE_RULESET,
+		0,
+		0,
+		uintptr(landlock_create_ruleset_version),
 	)
-
-	_, _, errno = unix.Syscall(unix.SYS_LANDLOCK_RESTRICT_SELF, ruleset_fd, 0, 0)
 	if errno != 0 {
-		return errno
+		return 0, errno
 	}
-	return nil
+	return int(version), nil
 }
 
 func allowReadableRoots(ruleset_fd int, policy Policy) error {
