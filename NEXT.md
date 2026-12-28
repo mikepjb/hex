@@ -1,7 +1,7 @@
 # NEXT
 
-Handoff notes for a fresh hex session. Last work: `a36779c tui: split a
-non-escaped table row without a byte loop`.
+Handoff notes for a fresh hex session. Last work: `ac2d306 tui: keep a
+frame's allocations flat in transcript length`.
 
 ## Where the UI slowdown stands
 
@@ -91,15 +91,44 @@ commits went at the table render:
 `renderResolvedRow` ×65 is now the whole remaining cost of a table (49 µs of a
 50 µs `renderTable`); parse 18 µs, resolve hits 7 µs, widths 0.5 µs.
 
+### Fourth pass: prose and the allocation gate
+
+| benchmark                    | before | after | commit    |
+| ---------------------------- | ------ | ----- | --------- |
+| `RenderLiveBlock/prose_x8`   | 180 µs | 7 µs  | `4b2c29e` |
+| `RenderLiveBlock/prose`      | 16 µs  | 1.5 µs| `4b2c29e` |
+| `FrameRealSession/warm`      | 252 µs | 205 µs| `ac2d306` |
+| `FrameRealSession/keystroke` | 289 µs | 205 µs| `ac2d306` |
+| `FrameTranscript/entries=800`| 293 µs | 246 µs| `ac2d306` |
+
+1. `4b2c29e` memoise rendered prose lines keyed on `(raw line, width)`. The
+   prose counterpart of `codeRow`: a streamed 8-block reply visits 3648 lines
+   against 68 distinct ones, and `wrapPlain` is 5.8 µs a long line.
+2. `ac2d306` stop allocating per transcript entry on a warm frame. Two string
+   builds to look something up in an *empty* map: `entryExpanded` built an
+   expansion key per tool entry, and `appendEntryLines` built the click target
+   per expandable entry (266 of them on an 800-entry transcript). The click
+   target is a pure function of the entry, so it is now cached in the row slot.
+   A warm frame went from 644 allocations at 800 entries to 112, flat.
+
+**The allocation gate exists now.** `frame_alloc_test.go` compares allocations
+at 100 and 800 entries and fails if a frame allocates per entry
+(`per_entry_budget` 0.25). Allocations were the only signal that caught these
+two: neither moved a correctness test, and timings sat in a noise band.
+
+`RenderDiffLines/lines=256` (1.4 ms) was inspected and left alone: nothing on
+the frame path calls it any more. All three transcript call sites go through
+`App.diffPreviewLines` -> `RenderDiffPreview`, which is 40-61 µs at
+`max_rows=6`. Of that, classification of 255 lines is 5 µs, so the preview is
+already dominated by the rows it actually highlights.
+
 Remaining, in rough value order:
 
-1. **`RenderLiveBlock/prose_x8` is ~180 µs** and is now the largest live-block
-   number: eight paragraphs re-wrapped and re-styled on every token.
-2. **`RenderDiffLines/lines=256` is 1.4 ms**, still the most expensive single
-   render in the tree, though the transcript path only asks for
-   `RenderDiffPreview`. Confirm nothing still reaches the full render, then
-   leave it.
-3. **Wire the benchmarks into a regression gate.**
+1. **`FrameRealSession/warm` is 205 µs** — profile it before picking anything
+   else. `appendEntryLines` re-concatenates 3167 cached rows per frame (58 µs of
+   it, inherent to the slice copy) and compares 704 entries (100 µs).
+2. **`visibleWidth` on an already-styled string** is still ~456 ns a table cell
+   on the crop path, if anyone wants to keep going on tables.
 
 ## Benchmark harness
 
@@ -135,6 +164,17 @@ machine is wide enough to hide a 10% change.
 - `entryRowCache` (`transcript_cache.go`) keys on the fields `renderEntry`
   reads; if you add a field that render reads, add it to `sameRenderedEntry` or
   the cache will serve stale rows. `TestTranscriptCache*` pins the behaviour.
+- `entryRow.expand_key` is cached beside the rows because it is a pure function
+  of the entry. Rebuilding it per frame was 266 allocations on an 800-entry
+  transcript. Do not move it back into `appendEntryLines`; the keys also become
+  `app.subagent_spans`, so a blank key is not a harmless cache miss - it is a
+  click that expands nothing (this was tried and reverted).
+- `entryExpanded` short-circuits on an empty expansion map before building a
+  key. `isExpanded` returns false for every key when the map is empty, so the
+  shortcut cannot change an answer - `TestEntryExpandedShortCircuitsOnEmptyState`
+  pins that.
+- A warm frame must not allocate per transcript entry. `frame_alloc_test.go` is
+  the gate: allocations at 100 and 800 entries, fail if they grow with length.
 - A block whose rendering depends on the animation clock must not be cached:
   `entryAnimates` walks `Running` down the child tree.
 - `MarkdownRenderer.Render` is the completed-block map and `RenderLive` is the
