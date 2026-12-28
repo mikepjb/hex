@@ -45,6 +45,8 @@ type MarkdownRenderer struct {
 	// holds resolved table rows keyed on their cell texts.
 	table_frame tableFrame
 	row_cache   map[rowKey][]styledCell
+	// prose_cache holds rendered prose lines keyed on their raw text and width.
+	prose_cache map[proseKey][]string
 }
 
 // codeRowKey names one highlighted code-fence row: the fence language, the
@@ -81,6 +83,7 @@ func NewMarkdownRenderer(palette Palette) *MarkdownRenderer {
 		code_lexers: make(map[string]chroma.Lexer),
 		table_frame: newTableFrame(palette),
 		row_cache:   make(map[rowKey][]styledCell),
+		prose_cache: make(map[proseKey][]string),
 	}
 }
 
@@ -163,9 +166,46 @@ func (renderer *MarkdownRenderer) renderUncached(text string, width int) []strin
 			index = next - 1
 			continue
 		}
-		output = append(output, renderer.renderProseLine(raw, width)...)
+		output = append(output, renderer.proseRow(raw, width)...)
 	}
 	return output
+}
+
+// proseKey names one rendered prose line: its raw text and the width it wraps
+// to. Paragraphs are wrapped and inline-styled per line, so a streamed reply
+// re-does all of its prose on every token even though only the last line
+// changed - 3648 line visits against 68 distinct lines over a streamed 8-block
+// reply.
+type proseKey struct {
+	raw   string
+	width int
+}
+
+// prose_cache_max bounds the prose-line memo. A streamed paragraph adds one key
+// per token while its last line is still arriving.
+const prose_cache_max int = 512
+
+// proseRow renders one prose line, served from the prose memo when this text
+// has been drawn at this width before.
+//
+// This is the prose counterpart of codeRow: the block cache is keyed on the
+// whole text, so a streamed token re-rendered every paragraph of the reply.
+// wrapPlain is the cost - 5.8 us for a long line, most of it hardWrapWord
+// measuring each word's width twice.
+//
+// The returned slice is shared with the memo and must be treated as read-only;
+// renderUncached appends it into its own slice without writing to it.
+func (renderer *MarkdownRenderer) proseRow(raw string, width int) []string {
+	key := proseKey{raw: raw, width: width}
+	if cached, ok := renderer.prose_cache[key]; ok {
+		return cached
+	}
+	lines := renderer.renderProseLine(raw, width)
+	if len(renderer.prose_cache) >= prose_cache_max {
+		clear(renderer.prose_cache)
+	}
+	renderer.prose_cache[key] = lines
+	return lines
 }
 
 // fenceLexer resolves a fence language to a coalesced lexer. lexers.Get falls
