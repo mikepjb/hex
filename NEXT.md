@@ -206,16 +206,22 @@ Two blocks, the two remaining items from the fifth pass's list:
 
 Remaining, in rough value order:
 
-1. **`visibleWidth` on an already-styled string** is still ~456 ns a table cell
-   on the crop path, if anyone wants to keep going on tables.
-2. **`sameRenderedEntry` on the comparing path** is still 16 field compares plus
+1. **`sameRenderedEntry` on the comparing path** is still 16 field compares plus
    a recursive `Children` walk per entry (57 µs at 800 entries). Only frames that
    take it pay — a hand-built snapshot, a toggle, or the frame a running block
    settled on — so this is now cold-path work, not frame work.
-3. **`FrameRealSession/live_block` is 150 KB / 55 allocs**: the live markdown
+2. **`FrameRealSession/live_block` is 150 KB / 55 allocs**: the live markdown
    block is a fresh string per token and re-renders per frame. `RenderLiveBlock`
    is already 1.4 µs for code and 7 µs for `prose_x8`, so what is left is the
    row slice copies, not the rendering.
+3. **`visibleWidth` on an already-styled string** is ~147 ns for a styled 40-char
+   cell against 37 ns plain (every byte of an SGR run is walked by `skipEscape`).
+   `229238b` took the redundant measurement out of the table crop path
+   (`truncatePlainWidth` carries the width `clipColumns` already computed) and
+   added a markerless fast path to `stripInlineMarkup`: a plain overflowing cell
+   crops in 255 ns, down from 420. A cell with `` `code` `` in it is still ~500 ns,
+   and the cost is the `strings.Replacer`, not the measuring — replacing it by
+   hand needs care because the existing one matches `**` before `` ` ``.
 
 ## Benchmark harness
 
