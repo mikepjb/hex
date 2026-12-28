@@ -196,3 +196,10 @@ tool is absent).
   usage.
 - swap monokai code for plain/based on my vim/ghostty settings AND also darker
   red/green too
+
+## 5. Workflow
+
+- (adversarial) review skill (vs. human review)
+- checking for repo / new PR changes
+- daily summary of errors in the systems I watch
+- workshop some more useful dev workflows.
