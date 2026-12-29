@@ -163,16 +163,9 @@ tool is absent).
   - moving between sessions
   - opening a modal and being able to change "stuff" (I don't feel like I can
     yet do much in hex besides the core workflow)
-- change how handoff looks, make it look a little nicer it's currently all green
-  on gray background with no clear separation of the 'handoff' header
-- the 300 line limit actually works really well for stopping either before or
-  ONLY a little bit after (fine) - wondering if we can reword this to be clearer
-  about this slightly different but practically beneficial setup.
 - Usage modal/UI for all subs i.e hyper credits, openai/gemini credits.
   essentially want to know how much is remaining on the account. and token
   usage.
-- Allow hex to list/restore sessions (fuzzy find modal + also alternatively via
-  the cli)
 
 ## 5. Workflow
 
