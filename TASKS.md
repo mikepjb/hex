@@ -155,25 +155,48 @@ Notes (2026-12-29):
   OAuth), and `internal/tools/mcp_tools.go` exposes each allowed tool as
   `mcp__<server>__<tool>` with the `enabled_tools` allowlist as the read-only
   guarantee and a 32 KiB output cap. `mcp:<name>` config is `url`, `token_env`,
-  `header_name`+`header_env`, `enabled_tools`, `timeout_ms`, `disabled`.
+  `header_name`+`header_env`, `enabled_tools`, `timeout_ms`, `disabled`, and an
+  `oauth:` block (`issuer`, or `token_url`+`authorization_endpoint`,
+  `client_id_env`, `client_secret_env`, `scopes`, `redirect_uri`,
+  `token_cache_path`) built into one `mcp.OAuthSpec` by
+  `config.MCPOAuthSpec` so the runtime and the sign-in verb cannot drift.
+  `token_env` and `oauth` on one server is a load error.
   OAuth (`internal/mcp/oauth.go`, `oauth_login.go`): client-credentials and
   refresh grants, on-disk token cache (0600), 401 invalidation, discovery from
   the issuer's `/.well-known/oauth-authorization-server`, and the interactive
   authorization-code + PKCE flow (`SignIn`, loopback callback). Not wired yet:
-  - `mcp.<name>.oauth.*` in `config` (the OAuth spec is built in Go only).
   - `buildToolRegistry` in `cmd/hex/main.go` never calls `registry.SetMCP`,
     so no server is reachable from a session yet; it must resolve `token_env`
     through `auth.Store.Resolve` and filename the token cache under
     `data_dir`.
-  - `hex auth login <server>` has no branch for an MCP server.
+  - `hex auth login <server>` has no branch for an MCP server; the setup
+    surface below is where it belongs.
   - No tests for the client or the OAuth paths (the existing tests cover only
     response decoding).
   - The server's own read-only story is worth asking about: if the internal
     server is grafana's `mcp-grafana`, `--disable-write` is a stronger
     guarantee than our allowlist.
+- [ ] **MCP setup inside the app/CLI, remembered between sessions:** connect
+  once and Hex remembers which servers are connected, rather than editing
+  `mcp:` by hand. Two stores, deliberately separate: *which* servers and how is
+  config/state, and the *tokens* are one cache file per server under
+  `data_dir/mcp/<server>.json` (0600), so a sign-in or refresh outlives the
+  process. Verbs, mirroring `hex auth`: `hex mcp list` (server, url, auth
+  state, tool count), `hex mcp add <name> --url ... [--token-env ...]
+  [--oauth-issuer ...]`, `hex mcp login <name>` (drives `mcp.SignIn`),
+  `hex mcp logout <name>` (deletes the cache file), `hex mcp tools <name>`
+  (`tools/list`, allowlist marked).
+- [ ] **`/mcp` modal — what am I connected to:** the `ModalUsage` shape
+  (`internal/tui/modal.go` name + render branch + key branch, a `refreshMCP()`
+  on open, a `/mcp` slash command beside `/usage`). Local state only, so it
+  never blocks on the network: name, url, enabled/disabled and auth state
+  (none / token env / oauth signed-in with expiry, read from the token cache)
+  come from config and disk; the tool count is the cached `tools/list`
+  snapshot, refreshed on an explicit keypress.
 - [ ] **GitHub (read-only):** nothing to build — `bash` + `gh` already covers
   reading PRs/issues, and `~/.config/gh` is readable from the sandbox. Add
-  `GITHUB_TOKEN` to the scrub list alongside the other provider keys.
+  `GITHUB_TOKEN`/`GH_TOKEN` to the scrub list alongside the other provider
+  keys (`internal/sandbox/policy.go`).
 - [ ] **Slack (read-only):** an own app token: bot token with
   `channels:history`/`groups:history` and no `chat:` scope (a user token only
   if `search.messages` is required). Reachable natively or through the MCP

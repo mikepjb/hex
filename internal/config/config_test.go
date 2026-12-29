@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -999,5 +1000,113 @@ func TestPathResolutionOrder(t *testing.T) {
 	got, err = Path(env(map[string]string{"HOME": "/Users/mike"}))
 	if err != nil || got != filepath.Join("/Users/mike", ".config", "hex", "config.yaml") {
 		t.Fatalf("~/.config fallback: got %q, err=%v", got, err)
+	}
+}
+
+// An mcp entry is a URL and, at most, an allowlist. A server on an internal
+// network needs no credential at all, and a typo in the url or an empty tool
+// name fails at load rather than as a tool that silently never appears.
+func TestLoadMCPEntries(t *testing.T) {
+	base := "providers:\n  llamacpp:\n    base_url: http://127.0.0.1:7777/v1\n"
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	body := base + "mcp:\n  grafana:\n    url: https://grafana-mcp.internal/mcp\n" +
+		"    enabled_tools: [query_datasource, list_datasources]\n" +
+		"    timeout_ms: 30000\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("valid mcp entry rejected: %v", err)
+	}
+	server, ok := cfg.MCP["grafana"]
+	if !ok || server.URL != "https://grafana-mcp.internal/mcp" {
+		t.Fatalf("unexpected server %+v", cfg.MCP)
+	}
+	if len(server.EnabledTools) != 2 || server.TimeoutMs != 30_000 {
+		t.Fatalf("unexpected allowlist or timeout: %+v", server)
+	}
+}
+
+func TestLoadRejectsBadMCPEntries(t *testing.T) {
+	base := "providers:\n  llamacpp:\n    base_url: http://127.0.0.1:7777/v1\n"
+	cases := map[string]string{
+		"empty server name": "mcp:\n  \"\":\n    url: https://mcp.internal/mcp\n",
+		"missing url":       "mcp:\n  grafana:\n    timeout_ms: 10\n",
+		"empty tool name": "mcp:\n  grafana:\n    url: https://mcp.internal/mcp\n" +
+			"    enabled_tools: [\"\"]\n",
+		"header without env": "mcp:\n  grafana:\n    url: https://mcp.internal/mcp\n" +
+			"    header_name: X-WEBAUTH-USER\n",
+		"token and oauth": "mcp:\n  grafana:\n    url: https://mcp.internal/mcp\n" +
+			"    token_env: TOKEN\n    oauth:\n      issuer: https://grafana.internal\n" +
+			"      client_id_env: CLIENT_ID\n",
+		"oauth with no endpoints": "mcp:\n  grafana:\n    url: https://mcp.internal/mcp\n" +
+			"    oauth:\n      client_id_env: CLIENT_ID\n",
+		"oauth with no client id": "mcp:\n  grafana:\n    url: https://mcp.internal/mcp\n" +
+			"    oauth:\n      issuer: https://grafana.internal\n",
+		"oauth public redirect": "mcp:\n  grafana:\n    url: https://mcp.internal/mcp\n" +
+			"    oauth:\n      issuer: https://grafana.internal\n" +
+			"      client_id_env: CLIENT_ID\n" +
+			"      redirect_uri: https://grafana.internal/callback\n",
+		"oauth scope with a space": "mcp:\n  grafana:\n    url: https://mcp.internal/mcp\n" +
+			"    oauth:\n      issuer: https://grafana.internal\n      client_id_env: CLIENT_ID\n" +
+			"      scopes: [\"a b\"]\n",
+	}
+	for name, mcp := range cases {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte(base+mcp), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(path); err == nil {
+			t.Fatalf("expected %q to be rejected", name)
+		}
+	}
+}
+
+// The oauth spec is built in one place, so the sign-in verb and the runtime
+// resolve the same env vars and the same token cache.
+func TestMCPOAuthSpecResolvesEnvAndCachePath(t *testing.T) {
+	server := MCPServer{
+		URL: "https://mcp.internal/mcp",
+		OAuth: &MCPOAuth{
+			Issuer:          "https://grafana.internal",
+			ClientIDEnv:     "GRAFANA_MCP_CLIENT_ID",
+			ClientSecretEnv: "GRAFANA_MCP_CLIENT_SECRET",
+			Scopes:          []string{"openid", "mcp:read"},
+		},
+	}
+	env := func(name string) string {
+		return map[string]string{
+			"GRAFANA_MCP_CLIENT_ID":     "hex-cli",
+			"GRAFANA_MCP_CLIENT_SECRET": "shh",
+		}[name]
+	}
+	spec, err := MCPOAuthSpec("grafana", server, "/var/lib/hex", env)
+	if err != nil {
+		t.Fatalf("spec: %v", err)
+	}
+	if spec.ClientID != "hex-cli" || spec.ClientSecret != "shh" {
+		t.Fatalf("unexpected client %+v", spec)
+	}
+	if spec.TokenCachePath != "/var/lib/hex/mcp/grafana.json" {
+		t.Fatalf("unexpected cache path %q", spec.TokenCachePath)
+	}
+	if spec.Issuer != "https://grafana.internal" || len(spec.Scopes) != 2 {
+		t.Fatalf("unexpected issuer or scopes %+v", spec)
+	}
+
+	missing, err := MCPOAuthSpec(
+		"grafana", server, "/var/lib/hex", func(string) string { return "" })
+	if err == nil {
+		t.Fatalf("expected a missing-env error, got spec %+v", missing)
+	}
+	var missing_env *MissingEnvError
+	if !errors.As(err, &missing_env) || missing_env.Env != "GRAFANA_MCP_CLIENT_ID" {
+		t.Fatalf("expected a MissingEnvError naming the variable, got %v", err)
+	}
+
+	spec, err = MCPOAuthSpec("grafana", MCPServer{URL: "x"}, "", env)
+	if err != nil || spec != nil {
+		t.Fatalf("a server with no oauth block must build no spec, got %+v %v", spec, err)
 	}
 }

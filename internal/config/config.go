@@ -276,8 +276,37 @@ type MCPServer struct {
 	// TimeoutMs bounds one call. A query that needs minutes belongs in a
 	// background job, not in the turn's path.
 	TimeoutMs uint32 `yaml:"timeout_ms,omitempty"`
+	// OAuth makes the server authenticate a human: Hex fetches the bearer and
+	// renews it, and `hex mcp login <name>` runs the browser sign-in. Absent
+	// means the credential is a static one from TokenEnv, or none at all.
+	OAuth *MCPOAuth `yaml:"oauth,omitempty"`
 	// Disabled silences a server without deleting its entry.
 	Disabled bool `yaml:"disabled,omitempty"`
+}
+
+// MCPOAuth is one server's OAuth client. The client id and secret are named by
+// environment variable rather than written here, for the same reason a
+// provider key is: this file is a config, not a secret store.
+type MCPOAuth struct {
+	// Issuer is the authorization server Hex trusts. When TokenURL is empty
+	// the endpoints are discovered from the issuer's published metadata.
+	Issuer string `yaml:"issuer,omitempty"`
+	// TokenURL and AuthorizationEndpoint override discovery. Both are
+	// needed together: an endpoint pair stated by hand has to name where the
+	// browser goes as well as where the code is exchanged.
+	TokenURL              string `yaml:"token_url,omitempty"`
+	AuthorizationEndpoint string `yaml:"authorization_endpoint,omitempty"`
+	// ClientIDEnv and ClientSecretEnv name the variables holding the app
+	// registration. The secret stays empty for a public client.
+	ClientIDEnv     string   `yaml:"client_id_env,omitempty"`
+	ClientSecretEnv string   `yaml:"client_secret_env,omitempty"`
+	Scopes          []string `yaml:"scopes,omitempty"`
+	// RedirectURI is the loopback address registered with the provider. Empty
+	// defaults to Hex's usual callback on the first free port.
+	RedirectURI string `yaml:"redirect_uri,omitempty"`
+	// TokenCachePath overrides where the token is kept. Empty stores it under
+	// the data directory, named after the server.
+	TokenCachePath string `yaml:"token_cache_path,omitempty"`
 }
 
 // Server holds daemon HTTP API settings. Listen is empty by default so the
@@ -611,8 +640,74 @@ func (cfg Config) validateMCP() error {
 		if server.HeaderName != "" && server.HeaderEnv == "" {
 			return fmt.Errorf("config: mcp %q header_name needs header_env", name)
 		}
+		if err := validateMCPOAuth(name, server); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// validateMCPOAuth checks the entry's auth shape: exactly one credential source,
+// and an oauth block that names enough to be fetched. A server with both a
+// static token and an oauth client is ambiguous about which bearer wins, so it
+// is rejected at load rather than resolved by an unwritten rule.
+func validateMCPOAuth(name string, server MCPServer) error {
+	oauth := server.OAuth
+	if oauth == nil {
+		return nil
+	}
+	if server.TokenEnv != "" || server.HeaderName != "" {
+		return fmt.Errorf(
+			"config: mcp %q sets both token_env/header_name and oauth", name)
+	}
+	if strings.TrimSpace(oauth.ClientIDEnv) == "" {
+		return fmt.Errorf("config: mcp %q oauth needs client_id_env", name)
+	}
+	if oauth.RedirectURI != "" {
+		if _, err := parseRedirectURI(oauth.RedirectURI); err != nil {
+			return fmt.Errorf("config: mcp %q oauth redirect_uri: %w", name, err)
+		}
+	}
+	if strings.TrimSpace(oauth.Issuer) == "" &&
+		(strings.TrimSpace(oauth.TokenURL) == "" ||
+			strings.TrimSpace(oauth.AuthorizationEndpoint) == "") {
+		return fmt.Errorf(
+			"config: mcp %q oauth needs issuer, or token_url and authorization_endpoint",
+			name)
+	}
+	for _, endpoint := range []string{oauth.Issuer, oauth.TokenURL, oauth.AuthorizationEndpoint} {
+		if endpoint == "" {
+			continue
+		}
+		parsed_url, err := url.Parse(strings.TrimSpace(endpoint))
+		if err != nil || (parsed_url.Scheme != "http" && parsed_url.Scheme != "https") ||
+			parsed_url.Host == "" {
+			return fmt.Errorf("config: mcp %q oauth endpoint %q is invalid", name, endpoint)
+		}
+	}
+	for _, scope := range oauth.Scopes {
+		if strings.TrimSpace(scope) == "" || strings.ContainsAny(scope, " \t") {
+			return fmt.Errorf("config: mcp %q oauth scope %q is invalid", name, scope)
+		}
+	}
+	return nil
+}
+
+// parseRedirectURI accepts only a loopback redirect with an explicit port: the
+// callback listener binds that address, and a non-loopback one would expose the
+// authorization code to the network.
+func parseRedirectURI(raw string) (string, error) {
+	parsed_url, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed_url.Port() == "" {
+		return "", errors.New("must be a loopback URL with an explicit port")
+	}
+	host := strings.TrimSpace(parsed_url.Hostname())
+	ip := net.ParseIP(host)
+	loopback := strings.EqualFold(host, "localhost") || (ip != nil && ip.IsLoopback())
+	if parsed_url.Scheme != "http" || !loopback {
+		return "", errors.New("must be http on a loopback address")
+	}
+	return parsed_url.String(), nil
 }
 
 func validateProvider(name string, provider Provider) error {
