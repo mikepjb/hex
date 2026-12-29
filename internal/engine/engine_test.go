@@ -774,3 +774,37 @@ func TestTranscriptRevisionMovesOnEveryTranscriptWrite(t *testing.T) {
 			before_switch, rev())
 	}
 }
+
+// Restoring a session must bring back the model it last ran on as well as its
+// transcript: the client is built from the profile default otherwise, so a
+// hyper session would resume against whatever the config now points at.
+func TestLoadSessionRestoresProviderClient(t *testing.T) {
+	store := NewSessionStore(t.TempDir())
+	var switched []string
+	options := Options{
+		ProviderName: "openai",
+		ModelName:    "luna",
+		Store:        store,
+		ModelSwitcher: func(prov string, model string) (provider.Client, error) {
+			switched = append(switched, prov+"/"+model)
+			return &provider.FakeClient{}, nil
+		},
+	}
+	eng := New(options)
+	eng.session.Provider = "hyper"
+	eng.session.Model = "prism-flash"
+	eng.session.Profile = "personal"
+	eng.persistSession()
+
+	resumed := New(options)
+	if _, err := resumed.cmdLoadSession(eng.session.ID); err != nil {
+		t.Fatalf("load session: %v", err)
+	}
+	snap := resumed.Snapshot()
+	if snap.Session.Provider != "hyper" || snap.Session.Model != "prism-flash" {
+		t.Fatalf("restored session lost its model: %+v", snap.Session)
+	}
+	if len(switched) != 1 || switched[0] != "hyper/prism-flash" {
+		t.Fatalf("expected the provider client rebuilt for the saved model, got %v", switched)
+	}
+}

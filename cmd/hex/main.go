@@ -45,6 +45,8 @@ func run(args []string) int {
 		return runServe(args[1:])
 	case "schedule":
 		return runSchedule(args[1:])
+	case "sessions":
+		return runSessions(args[1:])
 	case "verify":
 		return runVerify()
 	case "__verify":
@@ -62,7 +64,9 @@ func printHelp() {
 
 Usage:
   hex [--profile <name>]                Start interactive chat TUI
+  hex --resume <session_id>             Restore a saved session at startup
   hex --control-socket                  Also serve JSON API + live frames on a socket
+  hex sessions                          List saved sessions (id, age, title, model)
   hex auth <login|set|status>           Manage provider OAuth logins & API keys
   hex serve [--profile <name>] [flags]  Start background daemon (--foreground, --listen, --status)
   hex schedule <add|list|remove|run>    Manage scheduled background jobs
@@ -105,6 +109,7 @@ func runTUI(args []string) int {
 	fs := flag.NewFlagSet("hex", flag.ContinueOnError)
 	fs.Usage = printHelp
 	profile := fs.String("profile", "", "config profile name")
+	resume := fs.String("resume", "", "session id to restore at startup (see 'hex sessions')")
 	control_socket := fs.Bool(
 		"control-socket",
 		false,
@@ -136,6 +141,15 @@ func runTUI(args []string) int {
 
 	app := tui.NewApp(rt.engine, rt.accent)
 	app.SetModalInfo(rt.modalInfo())
+	if session_id := strings.TrimSpace(*resume); session_id != "" {
+		if _, err := rt.engine.DispatchCommand(ctx, engine.Command{
+			Action:    "load_session",
+			SessionID: session_id,
+		}); err != nil {
+			fmt.Fprintf(os.Stderr, "hex --resume: %v\n", err)
+			return 1
+		}
+	}
 	app.SetHistoryPath(filepath.Join(data_dir, "history.txt"))
 	rt.refreshModelsAsync(ctx, app)
 	if *control_socket {

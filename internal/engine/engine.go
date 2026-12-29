@@ -461,6 +461,24 @@ func (eng *Engine) cmdLoadSession(session_id string) (CommandResult, error) {
 			errors.New("cannot load session while streaming")
 	}
 	loaded.Usage.ContextWindow = eng.context_max
+	eng.mu.Unlock()
+
+	// The session remembers the model it last ran on, so restoring it has to
+	// rebuild the provider client too: resuming a hyper session on whatever
+	// model the profile defaults to now would quietly change what the
+	// transcript is talking to. The switcher is called directly rather than
+	// through SwitchModel, which would persist the session being replaced.
+	client := eng.client
+	if loaded.Provider != "" && loaded.Model != "" && eng.model_switcher != nil {
+		switched, err := eng.model_switcher(loaded.Provider, loaded.Model)
+		if err != nil {
+			return CommandResult{OK: false, Message: err.Error()}, err
+		}
+		client = switched
+	}
+
+	eng.mu.Lock()
+	eng.client = client
 	eng.session = loaded
 	eng.transcript_revision++
 	eng.last_error = ""
