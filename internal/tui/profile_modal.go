@@ -212,5 +212,9 @@ func (app *App) modalHint(active string) string {
 	if active == ModalProfiles && app.profile_wizard.step != profile_step_list {
 		return "Up/Down select · Enter confirm · Esc back"
 	}
+	if active == ModalUsage {
+		// Nothing in the allowance list can be activated: it is a read-out.
+		return "Esc close"
+	}
 	return "Up/Down select · Enter confirm · Esc close"
 }

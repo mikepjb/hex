@@ -104,6 +104,11 @@ type App struct {
 	modal_filter      Composer
 	modal_kill_buffer string
 	profile_wizard    profileWizardState
+	// usage_mu guards usage_state, the allowance list the usage modal shows.
+	// It is fetched in the background when the modal opens, so the render path
+	// can run while a read is landing.
+	usage_mu          sync.RWMutex
+	usage_state       usageModalState
 	redraw_ch         chan struct{}
 	frame_recording   bool
 	subagent_expanded map[string]bool
@@ -370,6 +375,9 @@ func (app *App) handleComposerNamedKey(name string) (KeyAction, bool) {
 		return ActionNone, true
 	case "alt+s":
 		app.openModal(ModalSettings)
+		return ActionNone, true
+	case "alt+u":
+		app.openModal(ModalUsage)
 		return ActionNone, true
 	case "ctrl+/", "alt+h":
 		app.openModal(ModalHelp)

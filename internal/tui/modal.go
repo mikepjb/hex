@@ -7,12 +7,14 @@ import (
 	"strings"
 
 	"hex/internal/engine"
+	"hex/internal/usage"
 )
 
 const (
 	ModalModels   = "models"
 	ModalSettings = "settings"
 	ModalTasks    = "tasks"
+	ModalUsage    = "usage"
 	ModalHelp     = "help"
 	ModalProfiles = "profiles"
 	ModalSessions = "sessions"
@@ -54,6 +56,11 @@ type ModalInfo struct {
 		orchestrator ModelOption,
 		subagent ModelOption,
 	) error
+	// FetchUsage reads every provider's remaining allowance. It is a func
+	// rather than a field because the read is a network call per provider:
+	// the modal opens on a loading line and the result lands when it returns,
+	// instead of the startup metadata blocking on it or a copy going stale.
+	FetchUsage func() ([]usage.Account, error)
 	// RefreshModalInfo rebuilds modal metadata after a profile edit.
 	RefreshModalInfo func() ModalInfo
 	// SetModalModels publishes a new model list to an app that is already
@@ -136,6 +143,9 @@ func (app *App) openModal(name string) {
 	}
 	if name == ModalSessions {
 		app.refreshSessions()
+	}
+	if name == ModalUsage {
+		app.refreshUsage()
 	}
 }
 
@@ -328,7 +338,7 @@ func (app *App) activateModalItem(active string) {
 		}
 		chosen := visible[min(app.modal_idx, len(visible)-1)]
 		app.loadSession(chosen.ID)
-	case ModalSettings, ModalHelp:
+	case ModalSettings, ModalHelp, ModalUsage:
 		app.closeModal()
 	}
 }
@@ -397,6 +407,8 @@ func (app *App) modalContent(snap engine.StateSnapshot) (string, []string, int) 
 		return app.modelModalContent(snap)
 	case ModalTasks:
 		return app.taskModalContent(snap)
+	case ModalUsage:
+		return app.usageModalContent(snap)
 	case ModalSessions:
 		return app.sessionModalContent()
 	case ModalProfiles:
@@ -489,6 +501,7 @@ func helpModalContent() (string, []string) {
 		"Alt+M             Switch session model (type to fuzzy-filter)",
 		"Alt+C             Edit a profile's orchestrator and subagent models",
 		"Alt+S             Settings & provider auth status",
+		"Alt+U             Account allowances & session usage",
 		"Ctrl+T            Show/hide session tasks modal",
 		"Ctrl+O            Cycle to the next configured profile",
 		"Ctrl+X            Expand/collapse subagent & tool output details",
@@ -510,7 +523,8 @@ func helpModalContent() (string, []string) {
 		"Ctrl+C            Clear input / close modal / cancel turn",
 		"Ctrl+Q            Quit",
 		"",
-		"Slash: /models /profiles /settings /tasks /sessions /load /skill /copy /new /verify",
+		"Slash: /models /profiles /settings /tasks /usage /sessions /load",
+		"       /skill /copy /new /verify",
 	}
 }
 

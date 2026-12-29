@@ -26,6 +26,7 @@ var slash_commands = []SlashCommandSpec{
 	{Name: "/profiles", Usage: "/profiles", Description: "edit profile models (Alt+C)"},
 	{Name: "/settings", Usage: "/settings", Description: "open providers & settings modal (Alt+S)"},
 	{Name: "/tasks", Usage: "/tasks", Description: "open session tasks modal"},
+	{Name: "/usage", Usage: "/usage", Description: "show account allowances & session usage"},
 	{Name: "/skill", Usage: "/skill <name>", Description: "load reusable prompt skill"},
 	{Name: "/copy", Usage: "/copy [code]", Description: "copy last reply or code block"},
 	{Name: "/new", Usage: "/new", Description: "start a new session"},
@@ -77,6 +78,9 @@ func (app *App) executeSlashCommand(raw string) string {
 		return ""
 	case "/tasks":
 		app.openModal(ModalTasks)
+		return ""
+	case "/usage":
+		app.openModal(ModalUsage)
 		return ""
 	case "/skill":
 		return app.slashLoadSkill(arg)

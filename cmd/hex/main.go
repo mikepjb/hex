@@ -24,6 +24,7 @@ import (
 	"hex/internal/server"
 	"hex/internal/tools"
 	"hex/internal/tui"
+	"hex/internal/usage"
 	"hex/internal/verify"
 )
 
@@ -82,6 +83,7 @@ Chat Keybindings:
   Ctrl+J / Alt+Ent  Insert newline in multiline composer
   Alt+M             Switch session model (filtered by active profile)
   Alt+S             Settings & provider auth status modal
+  Alt+U             Account allowances & session usage modal
   Ctrl+O            Cycle to the next configured profile
   Ctrl+X            Expand/collapse subagent details
   Left click        Toggle subagent details (drag copies text)
@@ -99,7 +101,8 @@ Chat Keybindings:
   Ctrl+Q            Quit
 
 Slash Commands:
-  /models  /settings  /tasks  /verify  /help  /skill <name>  /copy  /new  /sessions  /load <id>
+  /models  /settings  /tasks  /usage  /verify  /help  /skill <name>  /copy  /new
+  /sessions  /load <id>
 
 Config & Data:
   ~/.config/hex/config.yaml   Profiles, providers, models, accent color,
@@ -679,8 +682,25 @@ func (rt *runtimeBundle) modalInfo() tui.ModalInfo {
 		Providers:         providers,
 		Profiles:          rt.profileOptionsLocked(),
 		SaveProfileModels: rt.saveProfileModels,
+		FetchUsage:        rt.fetchUsage,
 		RefreshModalInfo:  rt.modalInfo,
 	}
+}
+
+// fetchUsage reads every allowed provider's remaining allowance. Both surfaces
+// that show an allowance go through it -- the TUI usage modal and, through
+// usage.Accounts, `hex usage` -- so the two cannot disagree about what a
+// provider reported.
+func (rt *runtimeBundle) fetchUsage() ([]usage.Account, error) {
+	rt.cfg_mu.RLock()
+	cfg := rt.cfg
+	rt.cfg_mu.RUnlock()
+	store := rt.auth_store
+	creds := func(ctx context.Context, provider string, env_var string) string {
+		bearer, _ := store.ResolveBearer(ctx, provider, env_var, os.Getenv)
+		return bearer
+	}
+	return usage.Accounts(context.Background(), cfg, creds, rt.hostname), nil
 }
 
 // profileOptionsLocked lists configured profiles with the models each allows
