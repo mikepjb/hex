@@ -7,7 +7,6 @@ import (
 
 	"github.com/alecthomas/chroma/v2"
 	"github.com/alecthomas/chroma/v2/lexers"
-	"github.com/alecthomas/chroma/v2/styles"
 )
 
 type markdownCacheKey struct {
@@ -71,14 +70,10 @@ type liveBlock struct {
 }
 
 func NewMarkdownRenderer(palette Palette) *MarkdownRenderer {
-	style := styles.Get("monokai")
-	if style == nil {
-		style = styles.Fallback
-	}
 	return &MarkdownRenderer{
 		palette:     palette,
 		cache:       make(map[markdownCacheKey][]string),
-		style:       style,
+		style:       code_style,
 		code_rows:   make(map[codeRowKey]string),
 		code_lexers: make(map[string]chroma.Lexer),
 		table_frame: newTableFrame(palette),

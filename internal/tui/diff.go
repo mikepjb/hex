@@ -7,7 +7,6 @@ import (
 
 	"github.com/alecthomas/chroma/v2"
 	"github.com/alecthomas/chroma/v2/lexers"
-	"github.com/alecthomas/chroma/v2/styles"
 )
 
 // RenderDiffLines renders a unified diff for the transcript. The file header
@@ -121,15 +120,11 @@ type diffRenderConfig struct {
 }
 
 func newDiffRenderConfig(diff_text string, width int, palette Palette) diffRenderConfig {
-	style := styles.Get("monokai")
-	if style == nil {
-		style = styles.Fallback
-	}
 	return diffRenderConfig{
 		available:  max(8, width),
 		code_width: max(1, max(8, width)-1),
 		lexer:      pickDiffLexer(diff_text),
-		style:      style,
+		style:      code_style,
 		palette:    palette,
 	}
 }

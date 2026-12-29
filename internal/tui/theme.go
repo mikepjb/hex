@@ -11,9 +11,22 @@ const (
 	default_accent_hex     = "#78a9ff"
 	chat_margin_cols   int = 1
 	sidebar_pad_cols   int = 1
-	// diff_bg_blend is how far a diff row's background is pulled from the
-	// surface toward the add/remove colour: enough to tell green from red and
-	// from the surface, not so much that the token colours on top disappear.
+	// diff_add_hex and diff_remove_hex are the Carbonfox green and red from
+	// this machine's terminal theme (ghostty Carbonfox / the flow vim colours,
+	// as vendored in ~/src/shell/config: pi/themes/carbonfox.json). They
+	// replace a brighter GitHub-flavoured pair that read as neon on the
+	// near-black surface.
+	diff_add_hex    = "#25be6a"
+	diff_remove_hex = "#ee5396"
+	// The diff row backgrounds start from the theme's own tinted surfaces
+	// rather than from a blend of the foreground colour: the same green and red
+	// at text strength is too hot to sit behind text, and the previous blend
+	// produced a background lighter than the surface it sat on.
+	diff_add_bg_hex    = "#1c3024"
+	diff_remove_bg_hex = "#38202c"
+	// diff_bg_blend is how far a diff row's background is pulled from the tint
+	// toward the palette's surface, so the row still carries the palette's hue
+	// and the token colours painted on top stay legible.
 	diff_bg_blend float64 = 0.22
 )
 
@@ -48,19 +61,36 @@ type Palette struct {
 	Warning rgbColor
 }
 
-// PaletteFor derives the diff backgrounds from the Surface and the add/remove
-// colours instead of pinning them: a hand-picked near-black pair sat too close
-// to the surface to read as green and red at all. Blend amounts are low
-// (diff_bg_blend) so the row still reads as a tint of the surface, and the
-// token colours chroma paints on top stay legible.
+// PaletteFor builds the palette from the accent, the Carbonfox surface and the
+// theme's green/red. The diff backgrounds are the theme's own tinted surfaces
+// (diff_add_bg_hex / diff_remove_bg_hex) pulled toward the palette's surface by
+// diff_bg_blend: a hand-picked near-black pair sat too close to the surface to
+// read as green and red at all, and a blend of the foreground colour into the
+// surface came out brighter than the surface it sat on. Blending from the tint
+// keeps the row a shade of the palette while the token colours chroma paints on
+// top stay legible.
 func PaletteFor(accent string) Palette {
 	base, ok := parseHexRGB(accent)
 	if !ok {
 		base, _ = parseHexRGB(default_accent_hex)
 	}
-	diff_add := rgbColor{0x3f, 0xb9, 0x50}
-	diff_remove := rgbColor{0xf8, 0x51, 0x49}
+	diff_add, ok_add := parseHexRGB(diff_add_hex)
+	if !ok_add {
+		diff_add = rgbColor{0x3f, 0xb9, 0x50}
+	}
+	diff_remove, ok_remove := parseHexRGB(diff_remove_hex)
+	if !ok_remove {
+		diff_remove = rgbColor{0xf8, 0x51, 0x49}
+	}
 	surface := blendRGB(theme_grey, theme_dark, 0.78)
+	add_bg, ok_add_bg := parseHexRGB(diff_add_bg_hex)
+	if !ok_add_bg {
+		add_bg = blendRGB(surface, diff_add, diff_bg_blend)
+	}
+	remove_bg, ok_remove_bg := parseHexRGB(diff_remove_bg_hex)
+	if !ok_remove_bg {
+		remove_bg = blendRGB(surface, diff_remove, diff_bg_blend)
+	}
 	return Palette{
 		Accent:       base,
 		AccentBright: blendRGB(base, theme_white, 0.40),
@@ -71,8 +101,8 @@ func PaletteFor(accent string) Palette {
 		Surface:      surface,
 		DiffAdd:      diff_add,
 		DiffRemove:   diff_remove,
-		DiffAddBg:    blendRGB(surface, diff_add, diff_bg_blend),
-		DiffRemoveBg: blendRGB(surface, diff_remove, diff_bg_blend),
+		DiffAddBg:    blendRGB(add_bg, surface, diff_bg_blend),
+		DiffRemoveBg: blendRGB(remove_bg, surface, diff_bg_blend),
 		Success:      diff_add,
 		Failure:      diff_remove,
 		Warning:      rgbColor{0xe5, 0xc3, 0x51},

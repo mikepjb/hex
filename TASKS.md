@@ -178,8 +178,8 @@ tool is absent).
 - Usage modal/UI for all subs i.e hyper credits, openai/gemini credits.
   essentially want to know how much is remaining on the account. and token
   usage.
-- swap monokai code for plain/based on my vim/ghostty settings AND also darker
-  red/green too
+- Allow hex to list/restore sessions (fuzzy find modal + also alternatively via
+  the cli)
 
 ## 5. Workflow
 

@@ -214,8 +214,10 @@ hex auth status          # show provider auth & endpoint status
   `POST /command {"action":"verify"}` on the daemon API. Concurrent runs are
   serialised so two subagents cannot verify one working tree at once.
 - **Transcript rendering:** replies are drawn as markdown — headings, bullet
-  lists, inline `code`/`**bold**`, fenced code blocks with a monokai highlight
-  on the surface colour, and pipe tables. A GitHub-style pipe table (a header
+  lists, inline `code`/`**bold**`, fenced code blocks highlighted in the
+  Carbonfox colours the rest of the TUI uses (comment grey, purple keyword, blue
+  function, cyan variable, green string, teal number, teal type) on the surface
+  colour, and pipe tables. A GitHub-style pipe table (a header
   row plus a `|---|:--:|` delimiter row) is laid out as a grid: columns are
   sized to their widest cell, `:--`/`--:`/`:--:` set left/centre/right
   alignment, and the widest column gives way a glyph at a time until the row
