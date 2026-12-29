@@ -1,4 +1,4 @@
-package main
+package usage
 
 import (
 	"context"
@@ -8,14 +8,12 @@ import (
 	"strings"
 	"testing"
 
-	"hex/internal/auth"
 	"hex/internal/config"
-	"hex/internal/usage"
 )
 
-// usageTestConfig is a config with one provider that declares a usage: block
-// and one that publishes nothing, so both branches of usageLines are covered.
-func usageTestConfig(usage_url string) config.Config {
+// accountsTestConfig has one provider that declares a usage: block and one that
+// publishes nothing, so both branches of Accounts are covered.
+func accountsTestConfig(usage_url string) config.Config {
 	return config.Config{
 		Providers: map[string]config.Provider{
 			"acme": {
@@ -32,7 +30,11 @@ func usageTestConfig(usage_url string) config.Config {
 	}
 }
 
-func TestUsageLinesReadsDeclaredEndpoint(t *testing.T) {
+func keyCredential(bearer string) Credentials {
+	return func(context.Context, string, string) string { return bearer }
+}
+
+func TestAccountsReadsDeclaredEndpoint(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer acme-key" {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -47,15 +49,16 @@ func TestUsageLinesReadsDeclaredEndpoint(t *testing.T) {
 	}))
 	defer server.Close()
 
-	store, err := auth.Open(t.TempDir() + "/auth.json")
-	if err != nil {
-		t.Fatal(err)
+	accounts := Accounts(
+		context.Background(),
+		accountsTestConfig(server.URL),
+		keyCredential("acme-key"),
+		"",
+	)
+	if len(accounts) != 1 || accounts[0].Provider != "acme" {
+		t.Fatalf("expected one acme account, got %+v", accounts)
 	}
-	if err := store.Set("acme", "acme-key"); err != nil {
-		t.Fatal(err)
-	}
-
-	lines := usageLines(context.Background(), usageTestConfig(server.URL), store, "")
+	lines := accounts[0].Lines()
 	joined := strings.Join(lines, "\n")
 	if len(lines) != 2 {
 		t.Fatalf("expected one line per meter, got %v", lines)
@@ -71,23 +74,24 @@ func TestUsageLinesReadsDeclaredEndpoint(t *testing.T) {
 	}
 }
 
-// A provider whose allowance cannot be read is one line saying so: the other
-// providers' meters must still be printed.
-func TestUsageLinesReportsFailureWithoutDroppingOthers(t *testing.T) {
+// A provider whose allowance cannot be read is one line saying so, so a caller
+// listing several providers still shows the ones that worked.
+func TestAccountsReportsFailureWithoutDroppingProviders(t *testing.T) {
 	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer failing.Close()
 
-	store, err := auth.Open(t.TempDir() + "/auth.json")
-	if err != nil {
-		t.Fatal(err)
+	accounts := Accounts(
+		context.Background(),
+		accountsTestConfig(failing.URL),
+		keyCredential("acme-key"),
+		"",
+	)
+	if len(accounts) != 1 {
+		t.Fatalf("expected the failing provider's account, got %+v", accounts)
 	}
-	if err := store.Set("acme", "acme-key"); err != nil {
-		t.Fatal(err)
-	}
-
-	lines := usageLines(context.Background(), usageTestConfig(failing.URL), store, "")
+	lines := accounts[0].Lines()
 	if len(lines) != 1 || !strings.Contains(lines[0], "unknown") {
 		t.Fatalf("expected one unknown line for the failing endpoint, got %v", lines)
 	}
@@ -96,13 +100,18 @@ func TestUsageLinesReportsFailureWithoutDroppingOthers(t *testing.T) {
 	}
 }
 
-func TestUsageLinesReportsUnsignedProvider(t *testing.T) {
-	store, err := auth.Open(t.TempDir() + "/auth.json")
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestAccountsReportsUnsignedProvider(t *testing.T) {
 	spec_url := "https://acme.example/usage"
-	lines := usageLines(context.Background(), usageTestConfig(spec_url), store, "")
+	accounts := Accounts(
+		context.Background(),
+		accountsTestConfig(spec_url),
+		keyCredential(""),
+		"",
+	)
+	if len(accounts) != 1 {
+		t.Fatalf("expected the unsigned provider's account, got %+v", accounts)
+	}
+	lines := accounts[0].Lines()
 	if len(lines) != 1 || !strings.Contains(lines[0], "not signed in") {
 		t.Fatalf("expected a not-signed-in line, got %v", lines)
 	}
@@ -110,7 +119,7 @@ func TestUsageLinesReportsUnsignedProvider(t *testing.T) {
 
 // Host allowlisting applies to allowance reads too: a provider this machine may
 // not talk to must not be contacted, or listed.
-func TestUsageLinesSkipsDisallowedProvider(t *testing.T) {
+func TestAccountsSkipsDisallowedProvider(t *testing.T) {
 	contacted := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		contacted = true
@@ -118,31 +127,33 @@ func TestUsageLinesSkipsDisallowedProvider(t *testing.T) {
 	}))
 	defer server.Close()
 
-	cfg := usageTestConfig(server.URL)
+	cfg := accountsTestConfig(server.URL)
 	prov := cfg.Providers["acme"]
 	prov.AllowedHosts = []string{"some-other-host"}
 	cfg.Providers["acme"] = prov
 
-	store, err := auth.Open(t.TempDir() + "/auth.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Set("acme", "acme-key"); err != nil {
-		t.Fatal(err)
-	}
-
-	lines := usageLines(context.Background(), cfg, store, "this-host")
-	if len(lines) != 0 {
-		t.Fatalf("a disallowed provider must be skipped, got %v", lines)
+	accounts := Accounts(
+		context.Background(), cfg, keyCredential("acme-key"), "this-host",
+	)
+	if len(accounts) != 0 {
+		t.Fatalf("a disallowed provider must be skipped, got %+v", accounts)
 	}
 	if contacted {
 		t.Fatal("a disallowed provider must not be contacted")
 	}
 }
 
-func TestMeterSummaryText(t *testing.T) {
-	meter := usage.Meter{Provider: "hyper", Label: "hypercredits", Left: 1234}
-	if got := meter.Summary(); got != "hyper · hypercredits: 1234 left" {
-		t.Fatalf("unexpected summary: %q", got)
+func TestAccountLinesText(t *testing.T) {
+	account := Account{
+		Provider: "hyper",
+		Meters:   []Meter{{Provider: "hyper", Label: "hypercredits", Left: 1234}},
+	}
+	if got := account.Lines(); len(got) != 1 ||
+		got[0] != "hyper · hypercredits: 1234 left" {
+		t.Fatalf("unexpected lines: %v", got)
+	}
+	problem := Account{Provider: "hyper", Problem: "not signed in"}
+	if got := problem.Lines(); len(got) != 1 || got[0] != "hyper: not signed in" {
+		t.Fatalf("unexpected problem lines: %v", got)
 	}
 }

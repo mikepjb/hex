@@ -16,6 +16,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -387,3 +388,93 @@ func doUsageRequest(
 	}
 	return raw, nil
 }
+
+// Credentials resolves the bearer for one provider. It is a func so this
+// package does not need the auth store: cmd/hex and the TUI both pass their
+// own resolver, and a test passes a stub.
+type Credentials func(ctx context.Context, provider string, env_var string) string
+
+// Account is one provider's allowance as the caller should show it: the meters
+// when they could be read, or the one reason they could not. An account is
+// returned for every provider that declares an allowance, so a list of them is
+// the whole picture rather than only the happy cases.
+type Account struct {
+	Provider string
+	Meters   []Meter
+	// Problem is why no meter is here: "not signed in" or the fetch failure.
+	Problem string
+}
+
+// Lines renders the account as the lines a list surface shows: one per meter,
+// or the single problem line.
+func (account Account) Lines() []string {
+	if account.Problem != "" {
+		return []string{account.Provider + ": " + account.Problem}
+	}
+	lines := make([]string, 0, len(account.Meters))
+	for _, meter := range account.Meters {
+		lines = append(lines, meter.Summary())
+	}
+	return lines
+}
+
+// Accounts reads the allowance of every configured provider that publishes one
+// and this host may talk to. A provider with no usage: block (and not Hyper) is
+// left out entirely rather than listed as unknown, because "this provider does
+// not report a balance" is not a state the user can act on.
+func Accounts(
+	ctx context.Context,
+	cfg config.Config,
+	creds Credentials,
+	hostname string,
+) []Account {
+	names := make([]string, 0, len(cfg.Providers))
+	for name := range cfg.Providers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	accounts := make([]Account, 0, len(names))
+	for _, name := range names {
+		provider := cfg.Providers[name]
+		if !cfg.ProviderAllowed(name, hostname) {
+			continue
+		}
+		reader := Reader(name, provider)
+		if reader == nil {
+			continue
+		}
+		accounts = append(accounts, readAccount(ctx, name, provider, reader, creds))
+	}
+	return accounts
+}
+
+// readAccount fetches one provider's meters under its own deadline, so an
+// endpoint that hangs cannot hold up the providers beside it.
+func readAccount(
+	ctx context.Context,
+	name string,
+	provider config.Provider,
+	reader Fetcher,
+	creds Credentials,
+) Account {
+	account := Account{Provider: name}
+	timeout_ctx, cancel := context.WithTimeout(ctx, account_timeout)
+	defer cancel()
+	bearer := creds(timeout_ctx, name, provider.APIKeyEnv)
+	if bearer == "" {
+		account.Problem = "not signed in"
+		return account
+	}
+	meters, err := reader(timeout_ctx, bearer)
+	if err != nil {
+		account.Problem = "unknown (" + err.Error() + ")"
+		return account
+	}
+	account.Meters = meters
+	return account
+}
+
+// account_timeout bounds one provider's allowance read. The reader has its own
+// HTTP timeout; the deadline here also covers the credential refresh a stale
+// bearer can trigger, which is the slower of the two.
+const account_timeout = 15 * time.Second
