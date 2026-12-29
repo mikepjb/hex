@@ -232,6 +232,15 @@ missing gets a single line saying so, so the other providers still print.
   too), `/verify` in the TUI, `hex verify` from the shell, or
   `POST /command {"action":"verify"}` on the daemon API. Concurrent runs are
   serialised so two subagents cannot verify one working tree at once.
+- **Missing tools (`hex doctor`):** a check whose binary is not installed fails
+  open — it becomes a `Skipped` note, never a diagnostic, because a false
+  diagnostic would make the model edit working code. The environment question
+  is the user's, so it has its own verb: `hex doctor` probes every check Hex
+  would run in the current directory (or `-C <dir>`), lists what is missing
+  with an install hint, and exits non-zero; `--json` prints the same probe for
+  a script. `hex verify` also exits **2** when `Skipped` is non-empty, so a
+  script can tell "findings" (1) from "incomplete" (0 = every applicable check
+  ran and found nothing).
 - **Transcript rendering:** replies are drawn as markdown — headings, bullet
   lists, inline `code`/`**bold**`, fenced code blocks highlighted in the
   Carbonfox colours the rest of the TUI uses (comment grey, purple keyword, blue

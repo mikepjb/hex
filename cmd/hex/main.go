@@ -53,6 +53,8 @@ func run(args []string) int {
 		return runSessions(args[1:])
 	case "usage":
 		return runUsage(args[1:])
+	case "doctor":
+		return runDoctor(args[1:])
 	case "verify":
 		return runVerify()
 	case "__verify":
@@ -78,6 +80,7 @@ Usage:
   hex serve [--profile <name>] [flags]  Start background daemon (--foreground, --listen, --status)
   hex schedule <add|list|remove|run>    Manage scheduled background jobs
   hex usage                             Show remaining allowance per provider
+  hex doctor [--json]                   Probe verification tools; non-zero if any missing
   hex verify                            Run diff-scoped verification checks
   hex --help                            Show this help
 
@@ -1014,8 +1017,23 @@ func runVerify() int {
 		return 1
 	}
 	fmt.Println(report.FormatText())
+	return verifyExitCode(report)
+}
+
+// verifyExitCode is `hex verify`'s exit status, split out so the three-way
+// answer — findings, incomplete, clean — is testable without a git repo and a
+// toolchain behind it. 1 is findings (the model's to fix), 2 is an incomplete
+// run (the user's to fix: a check whose tool is missing was skipped), 0 means
+// every check that applied actually ran and found nothing.
+func verifyExitCode(report verify.Report) int {
 	if report.HasDiagnostics() {
 		return 1
+	}
+	// Exit 2 means "incomplete", not "clean": the passing run says nothing
+	// about the languages it could not cover. Neither is a diagnostic, so the
+	// model is still never asked to fix a missing linter.
+	if len(report.Skipped) > 0 {
+		return 2
 	}
 	return 0
 }
