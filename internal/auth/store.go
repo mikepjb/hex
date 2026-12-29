@@ -38,13 +38,23 @@ type diskPayload struct {
 	HostID  string                  `json:"host_id,omitempty"`
 }
 
+// fileStamp identifies one version of auth.json. Every hex process holds its
+// own Store, so the file is the only channel between them: a stamp mismatch is
+// how this process learns that another one signed in or refreshed a token.
+type fileStamp struct {
+	mtime time.Time
+	size  int64
+}
+
 type Store struct {
 	mu         sync.RWMutex
 	refresh_mu sync.Mutex
+	reload_mu  sync.Mutex
 	path       string
 	secrets    map[string]string
 	oauth      map[string]OAuthSession
 	host_id    string
+	stamp      fileStamp
 }
 
 func Path(config_path string, getenv func(string) string) string {
@@ -80,13 +90,100 @@ func Open(path string) (*Store, error) {
 		store.oauth = decoded.OAuth
 	}
 	store.host_id = decoded.HostID
+	store.stamp = statStamp(path)
 	return store, nil
+}
+
+// statStamp reads the file's current version. A stat failure is reported as
+// the zero stamp, which never matches a saved one, so the next reload reads
+// the file again.
+func statStamp(path string) fileStamp {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fileStamp{}
+	}
+	return fileStamp{mtime: info.ModTime(), size: info.Size()}
+}
+
+// ReloadIfChanged re-reads auth.json when another process has replaced it
+// since this store last read or wrote it. Two hex sessions share one file and
+// one snapshot each used to go stale the moment the other side signed in or
+// rotated a refresh token, which left the long-running session refreshing with
+// a token its sibling had already spent. It also means a sign-in done in a
+// terminal reaches a session that was already running.
+func (store *Store) ReloadIfChanged() {
+	if store.path == "" {
+		return
+	}
+	store.reload_mu.Lock()
+	defer store.reload_mu.Unlock()
+	current := statStamp(store.path)
+	store.mu.RLock()
+	unchanged := store.stamp == current
+	store.mu.RUnlock()
+	if unchanged {
+		return
+	}
+	raw, exists, err := readBoundedRegularFile(store.path, auth_file_bytes_max)
+	if err != nil {
+		return
+	}
+	if !exists || len(strings.TrimSpace(string(raw))) == 0 {
+		return
+	}
+	var decoded diskPayload
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return
+	}
+	store.mu.Lock()
+	if decoded.Secrets != nil {
+		store.secrets = mergeSecrets(store.secrets, decoded.Secrets)
+	}
+	for provider, sess := range decoded.OAuth {
+		// The disk copy wins: it is either a sign-in this process never saw
+		// or a refresh that another process already persisted.
+		if sess.AccessToken != "" {
+			store.oauth[provider] = sess
+		}
+	}
+	if store.host_id == "" {
+		store.host_id = decoded.HostID
+	}
+	store.mu.Unlock()
+	store.setStamp(current)
+}
+
+// mergeSecrets unions the in-memory API keys with the ones on disk. A key only
+// this process knows is a set that has not been saved yet, so it is kept
+// rather than dropped.
+func mergeSecrets(memory map[string]string, disk map[string]string) map[string]string {
+	merged := make(map[string]string, len(memory)+len(disk))
+	for provider, secret := range disk {
+		merged[provider] = secret
+	}
+	for provider, secret := range memory {
+		if _, ok := merged[provider]; !ok {
+			merged[provider] = secret
+		}
+	}
+	return merged
+}
+
+func (store *Store) setStamp(stamp fileStamp) {
+	store.mu.Lock()
+	store.stamp = stamp
+	store.mu.Unlock()
 }
 
 func (store *Store) String() string   { return "[REDACTED]" }
 func (store *Store) GoString() string { return "[REDACTED]" }
 
 func (store *Store) Save() error {
+	// Merge in whatever another process wrote before overwriting: two sessions
+	// share one auth.json, and a snapshot taken at startup would otherwise
+	// delete the provider the other session signed in or refreshed.
+	store.ReloadIfChanged()
+
 	store.mu.RLock()
 	snap := diskPayload{
 		Secrets: make(map[string]string, len(store.secrets)),
@@ -105,7 +202,11 @@ func (store *Store) Save() error {
 	if err != nil {
 		return fmt.Errorf("marshal auth store: %w", err)
 	}
-	return writeFileAtomic(store.path, raw, auth_file_mode)
+	if err := writeFileAtomic(store.path, raw, auth_file_mode); err != nil {
+		return err
+	}
+	store.setStamp(statStamp(store.path))
+	return nil
 }
 
 func (store *Store) Set(provider string, secret string) error {
@@ -205,6 +306,7 @@ func (store *Store) Resolve(
 	env_var string,
 	getenv func(string) string,
 ) (string, bool) {
+	store.ReloadIfChanged()
 	store.mu.RLock()
 	secret, ok := store.secrets[provider]
 	store.mu.RUnlock()
@@ -228,6 +330,7 @@ func (store *Store) ResolveBearer(
 	env_var string,
 	getenv func(string) string,
 ) (string, bool) {
+	store.ReloadIfChanged()
 	if sess, ok := store.GetOAuth(provider); ok {
 		if sess.Valid(time.Now().UTC()) {
 			return sess.AccessToken, true
@@ -253,6 +356,9 @@ func (store *Store) RefreshBearer(
 ) (string, bool) {
 	store.refresh_mu.Lock()
 	defer store.refresh_mu.Unlock()
+	// Reload first: the sibling session may already have refreshed, and the
+	// refresh token this process holds would then be the spent one.
+	store.ReloadIfChanged()
 	sess, ok := store.GetOAuth(provider)
 	if !ok {
 		return "", false

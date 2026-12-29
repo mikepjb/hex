@@ -1,11 +1,13 @@
 package auth
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestStoreSaveReloadRedactionAndEnvFallback(t *testing.T) {
@@ -79,5 +81,75 @@ func TestStoreHostIDIsStableAcrossReload(t *testing.T) {
 	}
 	if got := reloaded.HostID(); got != first {
 		t.Fatalf("HostID changed across reload: %q then %q", first, got)
+	}
+}
+
+// Two hex sessions share one auth.json. A long-running session used to hold a
+// snapshot taken at startup, so a sign-in or a refresh token rotation done by
+// the other session was invisible to it — and its own Save deleted that entry.
+func TestStoreReloadsAcrossProcessesAndMergesOnSave(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "auth.json")
+	long_running, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sibling, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The sibling signs in to hyper while the first session is already up.
+	if err := sibling.SetOAuth("hyper", OAuthSession{
+		AccessToken:  "hy-from-sibling",
+		RefreshToken: "ref-sibling",
+		ExpiresAt:    time.Now().UTC().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sibling.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	if token, ok := long_running.ResolveBearer(
+		context.Background(), "hyper", "HYPER_API_KEY", func(string) string { return "" },
+	); !ok || token != "hy-from-sibling" {
+		t.Fatalf("long-running session did not see the sibling sign-in: %q (ok=%v)", token, ok)
+	}
+
+	// The sibling then rotates the refresh token and persists it; the next
+	// resolve must pick up the new pair rather than exchange the spent one.
+	if err := sibling.SetOAuth("hyper", OAuthSession{
+		AccessToken:  "hy-rotated",
+		RefreshToken: "ref-rotated",
+		ExpiresAt:    time.Now().UTC().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sibling.Save(); err != nil {
+		t.Fatal(err)
+	}
+	long_running.ReloadIfChanged()
+	if sess, _ := long_running.GetOAuth("hyper"); sess.AccessToken != "hy-rotated" ||
+		sess.RefreshToken != "ref-rotated" {
+		t.Fatalf("long-running session kept a spent refresh token: %+v", sess)
+	}
+
+	// A save from the stale snapshot must not delete the sibling's provider:
+	// the long-running session only knows about its own API key.
+	if err := long_running.Set("google", "google-key"); err != nil {
+		t.Fatal(err)
+	}
+	if err := long_running.Save(); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := reloaded.GetOAuth("hyper"); !ok {
+		t.Fatal("Save from a stale snapshot deleted the sibling's hyper session")
+	}
+	if got, ok := reloaded.Resolve("google", "GEMINI_API_KEY", nil); !ok || got != "google-key" {
+		t.Fatalf("expected the saved google key, got %q (ok=%v)", got, ok)
 	}
 }
