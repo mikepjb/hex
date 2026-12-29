@@ -28,6 +28,9 @@ const (
 	// that needs minutes to publish is one that should be disabled instead: the
 	// wait is in the turn's path, not in a background job.
 	lsp_timeout_ms_max uint32 = 120_000
+	// mcp_timeout_ms_max bounds one MCP tool call: the same reasoning as
+	// lsp_timeout_ms_max, since a slow server is in the turn's path too.
+	mcp_timeout_ms_max uint32 = 120_000
 	// rule_diff_additions_max is verify's added-line budget rule name. It is
 	// repeated here rather than imported so config stays free of verify: config
 	// is loaded by everything, and verify reads config.
@@ -170,6 +173,7 @@ type Config struct {
 	Verify           Verify               `yaml:"verify,omitempty"`
 	Agents           Agents               `yaml:"agents,omitempty"`
 	LSP              map[string]LSPServer `yaml:"lsp,omitempty"`
+	MCP              map[string]MCPServer `yaml:"mcp,omitempty"`
 	Providers        map[string]Provider  `yaml:"providers"`
 }
 
@@ -242,6 +246,37 @@ type LSPServer struct {
 	TimeoutMs uint32 `yaml:"timeout_ms,omitempty"`
 	// Disabled silences a server without deleting its entry, which is how a
 	// project turns off one of the built-in servers.
+	Disabled bool `yaml:"disabled,omitempty"`
+}
+
+// MCPServer is one remote Model Context Protocol server Hex may call. It is
+// opt-in by definition: a server appears only when it is named here, and the
+// tools it exposes are further narrowed by EnabledTools.
+//
+// Read-only is the config's job, not the server's. Hex has no approval step
+// between a tool call and the network, so the only guarantee that a server
+// cannot write is the allowlist: a tool whose name is not listed is never
+// offered to the model and never dispatched.
+type MCPServer struct {
+	// URL is the streamable-HTTP endpoint, e.g. https://grafana-mcp.internal/mcp.
+	URL string `yaml:"url"`
+	// TokenEnv names the environment variable holding the bearer, for a server
+	// that wants one. Empty means the server is unauthenticated, which is the
+	// norm for one behind an internal network.
+	TokenEnv string `yaml:"token_env,omitempty"`
+	// HeaderName and HeaderEnv send the credential in a header of the server's
+	// own choosing, such as an auth-proxy identity header, instead of
+	// Authorization: Bearer.
+	HeaderName string `yaml:"header_name,omitempty"`
+	HeaderEnv  string `yaml:"header_env,omitempty"`
+	// EnabledTools is the allowlist of server tools. Empty allows every tool
+	// the server lists, which is right for a server that is read-only by
+	// construction; a server that also writes needs the read tools named.
+	EnabledTools []string `yaml:"enabled_tools,omitempty"`
+	// TimeoutMs bounds one call. A query that needs minutes belongs in a
+	// background job, not in the turn's path.
+	TimeoutMs uint32 `yaml:"timeout_ms,omitempty"`
+	// Disabled silences a server without deleting its entry.
 	Disabled bool `yaml:"disabled,omitempty"`
 }
 
@@ -478,6 +513,9 @@ func (cfg Config) Validate() error {
 	if err := cfg.validateLSP(); err != nil {
 		return err
 	}
+	if err := cfg.validateMCP(); err != nil {
+		return err
+	}
 	return cfg.validateProfiles()
 }
 
@@ -542,6 +580,36 @@ func (cfg Config) validateLSP() error {
 		if server.TimeoutMs > lsp_timeout_ms_max {
 			return fmt.Errorf(
 				"config: lsp %q timeout_ms exceeds %d", name, lsp_timeout_ms_max)
+		}
+	}
+	return nil
+}
+
+// validateMCP rejects a server entry that could not be connected to or whose
+// allowlist names nothing, so a typo fails at load rather than as a tool that
+// silently never appears. Whether the endpoint answers is decided at call time:
+// an internal server that is down should not stop a session starting.
+func (cfg Config) validateMCP() error {
+	for name, server := range cfg.MCP {
+		if strings.TrimSpace(name) == "" {
+			return errors.New("config: mcp names an empty server")
+		}
+		parsed_url, err := url.Parse(strings.TrimSpace(server.URL))
+		if err != nil || (parsed_url.Scheme != "http" && parsed_url.Scheme != "https") ||
+			parsed_url.Host == "" {
+			return fmt.Errorf("config: mcp %q has invalid url", name)
+		}
+		if server.TimeoutMs > mcp_timeout_ms_max {
+			return fmt.Errorf(
+				"config: mcp %q timeout_ms exceeds %d", name, mcp_timeout_ms_max)
+		}
+		for _, tool := range server.EnabledTools {
+			if strings.TrimSpace(tool) == "" {
+				return fmt.Errorf("config: mcp %q enabled_tools names an empty tool", name)
+			}
+		}
+		if server.HeaderName != "" && server.HeaderEnv == "" {
+			return fmt.Errorf("config: mcp %q header_name needs header_env", name)
 		}
 	}
 	return nil

@@ -69,6 +69,7 @@ type Client struct {
 	next_id   int64
 	tools     []Tool
 	tools_set bool
+	oauth     *oauthCredential
 }
 
 // Options configures one server. Bearer is sent as an Authorization header when
@@ -80,7 +81,12 @@ type Options struct {
 	Bearer      string
 	HeaderName  string
 	HeaderValue string
-	Timeout     time.Duration
+	// OAuth takes the bearer from a credential this client fetches and
+	// refreshes itself, instead of a value the config already held. A server
+	// that authenticates a human through an identity provider needs it: there
+	// is no long-lived token to configure.
+	OAuth   *OAuthSpec
+	Timeout time.Duration
 }
 
 // New builds a client. It does not connect: the first request is the
@@ -100,7 +106,7 @@ func New(opts Options) (*Client, error) {
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
-	return &Client{
+	client := &Client{
 		name:     name,
 		endpoint: strings.TrimRight(strings.TrimSpace(opts.URL), "/"),
 		http:     &http.Client{Timeout: timeout},
@@ -108,7 +114,15 @@ func New(opts Options) (*Client, error) {
 		header:   strings.TrimSpace(opts.HeaderName),
 		session:  "",
 		next_id:  0,
-	}, nil
+	}
+	if opts.OAuth != nil {
+		credential, oauth_err := newOAuthCredential(*opts.OAuth)
+		if oauth_err != nil {
+			return nil, oauth_err
+		}
+		client.oauth = credential
+	}
+	return client, nil
 }
 
 // Name is the server's configured name, which prefixes every tool Hex exposes.
@@ -297,6 +311,22 @@ func (client *Client) notify(ctx context.Context, method string, params any) err
 	return err
 }
 
+// credential returns the bearer to send: the configured one, or a token the
+// oauth credential resolved and renewed.
+func (client *Client) credential(ctx context.Context) (string, error) {
+	if client.oauth != nil {
+		token, err := client.oauth.bearer(ctx)
+		if err != nil {
+			return "", err
+		}
+		client.mu.Lock()
+		client.token = token
+		client.mu.Unlock()
+		return token, nil
+	}
+	return client.token, nil
+}
+
 // post sends the JSON-RPC payload and returns the response body and the MCP
 // session id the server set, if any.
 func (client *Client) post(
@@ -314,11 +344,15 @@ func (client *Client) post(
 	if session != "" && session != "-" {
 		request.Header.Set("Mcp-Session-Id", session)
 	}
-	if client.token != "" {
-		request.Header.Set("Authorization", "Bearer "+client.token)
+	credential, err := client.credential(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	if credential != "" {
+		request.Header.Set("Authorization", "Bearer "+credential)
 	}
 	if client.header != "" {
-		request.Header.Set(client.header, client.token)
+		request.Header.Set(client.header, credential)
 	}
 
 	response, err := client.http.Do(request)
@@ -327,6 +361,11 @@ func (client *Client) post(
 	}
 	defer func() { _ = response.Body.Close() }()
 	session_id := strings.TrimSpace(response.Header.Get("Mcp-Session-Id"))
+	if response.StatusCode == http.StatusUnauthorized && client.oauth != nil {
+		// A bearer the server refused is dropped once, so the next call asks
+		// the provider for a new one rather than replaying the stale token.
+		client.oauth.invalidate(client.token)
+	}
 	if response.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(response.Body, error_bytes_max))
 		message := strings.TrimSpace(string(body))

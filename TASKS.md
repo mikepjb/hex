@@ -149,14 +149,28 @@ Notes (2026-12-29):
   `GRAFANA_TOKEN`/`SLACK_TOKEN`/`GITHUB_TOKEN`, and integration tokens kept
   under `~/.config` (e.g. `gh`) are readable from the bash tool.
 
-- [ ] **MCP client (streamable HTTP):** now the primary seam.
-  `initialize` → `tools/list` → `tools/call`;
-  `github.com/sourcegraph/jsonrpc2` (already a dependency via the LSP client)
-  covers the framing; the tool list becomes runtime state cached behind a
-  mutex (`Specs()` stops being pure), namespaced `mcp__<server>__<tool>`.
-  Read-only is enforced by a config **allowlist** (`enabled_tools`), not by
-  trusting the server's annotations — Hex has no approval layer, so a server
-  that also ships write tools must be filtered by name.
+- [ ] **MCP client — landed, remaining tail below.** `internal/mcp` is a
+  streamable-HTTP client (`initialize` → `tools/list` cached behind a mutex →
+  `tools/call`; JSON or SSE bodies; `Mcp-Session-Id`; bearer, custom header or
+  OAuth), and `internal/tools/mcp_tools.go` exposes each allowed tool as
+  `mcp__<server>__<tool>` with the `enabled_tools` allowlist as the read-only
+  guarantee and a 32 KiB output cap. `mcp:<name>` config is `url`, `token_env`,
+  `header_name`+`header_env`, `enabled_tools`, `timeout_ms`, `disabled`.
+  OAuth (`internal/mcp/oauth.go`, `oauth_login.go`): client-credentials and
+  refresh grants, on-disk token cache (0600), 401 invalidation, discovery from
+  the issuer's `/.well-known/oauth-authorization-server`, and the interactive
+  authorization-code + PKCE flow (`SignIn`, loopback callback). Not wired yet:
+  - `mcp.<name>.oauth.*` in `config` (the OAuth spec is built in Go only).
+  - `buildToolRegistry` in `cmd/hex/main.go` never calls `registry.SetMCP`,
+    so no server is reachable from a session yet; it must resolve `token_env`
+    through `auth.Store.Resolve` and filename the token cache under
+    `data_dir`.
+  - `hex auth login <server>` has no branch for an MCP server.
+  - No tests for the client or the OAuth paths (the existing tests cover only
+    response decoding).
+  - The server's own read-only story is worth asking about: if the internal
+    server is grafana's `mcp-grafana`, `--disable-write` is a stronger
+    guarantee than our allowlist.
 - [ ] **GitHub (read-only):** nothing to build — `bash` + `gh` already covers
   reading PRs/issues, and `~/.config/gh` is readable from the sandbox. Add
   `GITHUB_TOKEN` to the scrub list alongside the other provider keys.

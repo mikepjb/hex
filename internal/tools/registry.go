@@ -57,7 +57,10 @@ type Registry struct {
 	tool_output func(call_id string, output string)
 	schedules   *schedule.Store
 	verifier    VerifyFunc
-	verify_mu   *sync.Mutex
+	// mcp holds the remote MCP servers whose tools this registry exposes. Nil
+	// until one is configured, so the tools stay opt-in by definition.
+	mcp       *mcpTools
+	verify_mu *sync.Mutex
 	// edit_diagnostics_on reports whether write/edit run the per-file rule
 	// checks inline, so rule violations surface on the edit that caused them.
 	edit_diagnostics_on bool
@@ -234,6 +237,12 @@ func (reg *Registry) Specs() []provider.ToolSpec {
 	if has_schedules {
 		specs = append(specs, scheduleToolSpecs()...)
 	}
+	reg.mu.RLock()
+	mcp_servers := reg.mcp
+	reg.mu.RUnlock()
+	if mcp_servers != nil {
+		specs = append(specs, mcp_servers.specs(context.Background())...)
+	}
 	return specs
 }
 
@@ -339,6 +348,9 @@ func (reg *Registry) Execute(ctx context.Context, call provider.ToolCall) engine
 	case "schedule_delete":
 		return reg.execScheduleDelete(call.Arguments)
 	default:
+		if strings.HasPrefix(call.Name, mcp_tool_prefix+mcp_tool_delimiter) {
+			return reg.execMCPTool(ctx, call)
+		}
 		return toolError(call.Name, fmt.Errorf("unknown tool %q", call.Name))
 	}
 }
