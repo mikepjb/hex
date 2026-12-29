@@ -154,11 +154,13 @@ func (reg *Registry) execMCPTool(
 	if tools == nil {
 		return toolError(call.Name, errors.New("no MCP server is configured"))
 	}
+	// specs fills the snapshot on first use; the lookup must happen under the
+	// same lock the filling holds, so a call that arrives before the first
+	// listing waits for it rather than reading an empty map.
+	tools.specs(ctx)
 	tools.mu.Lock()
-	specs := tools.specs(ctx)
 	ref, ok := tools.by_name[call.Name]
 	tools.mu.Unlock()
-	_ = specs
 	if !ok {
 		return toolError(call.Name, fmt.Errorf("unknown MCP tool %q", call.Name))
 	}

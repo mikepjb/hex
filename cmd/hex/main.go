@@ -429,7 +429,7 @@ func buildRuntimeFull(
 		accent: cfg.AccentColor, buildClient: buildClient, subagent: subagent,
 	}
 	registry, prompt_opts, err := buildAgentTools(
-		cfg, cfg_path, data_dir, work_dir, rt.clientBuilder(), subagent,
+		cfg, cfg_path, data_dir, work_dir, rt.clientBuilder(), subagent, auth_store,
 	)
 	if err != nil {
 		return nil, err
@@ -581,9 +581,10 @@ func buildAgentTools(
 	work_dir string,
 	build_client func(string, config.ModelChoice) (provider.Client, error),
 	subagent *subagentModel,
+	auth_store *auth.Store,
 ) (*tools.Registry, prompt.Options, error) {
 	registry, prompt_opts, err := buildToolRegistry(
-		cfg, cfg_path, data_dir, work_dir, build_client, subagent,
+		cfg, cfg_path, data_dir, work_dir, build_client, subagent, auth_store,
 	)
 	if err != nil {
 		return nil, prompt.Options{}, err
@@ -599,6 +600,7 @@ func buildToolRegistry(
 	work_dir string,
 	build_client func(string, config.ModelChoice) (provider.Client, error),
 	subagent *subagentModel,
+	auth_store *auth.Store,
 ) (*tools.Registry, prompt.Options, error) {
 	executable, _ := os.Executable()
 	registry, err := tools.NewRegistry(work_dir, executable)
@@ -607,6 +609,9 @@ func buildToolRegistry(
 	}
 	if sched_store, sched_err := schedule.OpenStore(data_dir); sched_err == nil {
 		registry.SetScheduleStore(sched_store)
+	}
+	if mcp_servers, _ := buildMCPServers(cfg, data_dir, auth_store); len(mcp_servers) > 0 {
+		registry.SetMCP(mcp_servers)
 	}
 	prompt_opts := prompt.Options{
 		ConfigDir:    filepath.Dir(cfg_path),
