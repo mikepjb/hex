@@ -1550,3 +1550,43 @@ func TestSetModalModelsOnlyRedrawsOnChange(t *testing.T) {
 		t.Fatal("expected a changed model list to report a change")
 	}
 }
+
+// TestCtrlOCyclesProfile: Ctrl+O asks the engine to cycle the profile and
+// reports the profile and model it landed on, since that pair is what the user
+// is actually switching between.
+func TestCtrlOCyclesProfile(t *testing.T) {
+	eng := engine.New(engine.Options{
+		ProfileName:  "personal",
+		ProviderName: "hyper",
+		ModelName:    "prism-flash",
+		ModelSwitcher: func(string, string) (provider.Client, error) {
+			return &provider.FakeClient{}, nil
+		},
+		ProfileSwitcher: func(string, int) (engine.ResolvedProfileChoice, error) {
+			return engine.ResolvedProfileChoice{
+				Name: "work", Provider: "openai", Model: "luna",
+			}, nil
+		},
+	})
+	app := NewApp(eng, "#78a9ff")
+	app.SetSize(100, 28)
+
+	app.HandleKey(KeyEvent{Name: "ctrl+o"})
+	if got := eng.Snapshot().Session.Profile; got != "work" {
+		t.Fatalf("expected ctrl+o to cycle the profile, got %q", got)
+	}
+	if !strings.Contains(app.notice, "work") || !strings.Contains(app.notice, "openai/luna") {
+		t.Fatalf("expected the notice to name the profile and model, got %q", app.notice)
+	}
+}
+
+// A cycle with nowhere to go is reported instead of being swallowed.
+func TestCtrlOCycleFailureNoticesTheError(t *testing.T) {
+	eng := engine.New(engine.Options{ProfileName: "personal"})
+	app := NewApp(eng, "#78a9ff")
+	app.SetSize(100, 28)
+	app.HandleKey(KeyEvent{Name: "ctrl+o"})
+	if !strings.Contains(app.notice, "profile cycle failed") {
+		t.Fatalf("expected a failure notice, got %q", app.notice)
+	}
+}

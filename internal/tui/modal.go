@@ -179,6 +179,29 @@ func (app *App) toggleTasksModal() {
 	app.openModal(ModalTasks)
 }
 
+// cycleProfile moves the session onto the next configured profile. The notice
+// names the profile and the model it landed on, because that pair is the whole
+// point of cycling: a profile is a shorthand for "this model, on this account".
+// Ctrl+O is the binding; Ctrl+T is already the tasks modal.
+func (app *App) cycleProfile() {
+	_, err := app.engine.DispatchCommand(context.Background(), engine.Command{
+		Action: "cycle_profile",
+		Step:   1,
+	})
+	if err != nil {
+		app.notice = "profile cycle failed: " + err.Error()
+		return
+	}
+	snap := app.engine.Snapshot()
+	app.notice = fmt.Sprintf(
+		"profile %s · %s/%s (Ctrl+O cycles)",
+		snap.Session.Profile, snap.Session.Provider, snap.Session.Model,
+	)
+	if info := app.getModalInfo(); info.RefreshModalInfo != nil {
+		app.SetModalInfo(info.RefreshModalInfo())
+	}
+}
+
 func (app *App) handleModalKey(active string, key KeyEvent) bool {
 	if active == "" {
 		return false
@@ -467,6 +490,7 @@ func helpModalContent() (string, []string) {
 		"Alt+C             Edit a profile's orchestrator and subagent models",
 		"Alt+S             Settings & provider auth status",
 		"Ctrl+T            Show/hide session tasks modal",
+		"Ctrl+O            Cycle to the next configured profile",
 		"Ctrl+X            Expand/collapse subagent & tool output details",
 		"Left click        Toggle row details (drag copies text)",
 		"Ctrl+/ / Alt+H    Show this keybindings help",

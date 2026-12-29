@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"runtime"
 	"strings"
 	"testing"
@@ -806,5 +807,65 @@ func TestLoadSessionRestoresProviderClient(t *testing.T) {
 	}
 	if len(switched) != 1 || switched[0] != "hyper/prism-flash" {
 		t.Fatalf("expected the provider client rebuilt for the saved model, got %v", switched)
+	}
+}
+
+// TestEngineCycleProfileMovesSessionAndRollsBack: cycling moves the session's
+// profile and model together, and a switch that fails leaves the session on the
+// profile it was on rather than a profile it is not running.
+func TestEngineCycleProfileMovesSessionAndRollsBack(t *testing.T) {
+	eng := New(Options{
+		ProfileName:  "personal",
+		ProviderName: "hyper",
+		ModelName:    "prism-flash",
+		ModelSwitcher: func(prov string, _ string) (provider.Client, error) {
+			if prov == "broken" {
+				return nil, context.DeadlineExceeded
+			}
+			return &provider.FakeClient{}, nil
+		},
+		ProfileSwitcher: func(current string, step int) (ResolvedProfileChoice, error) {
+			if current != "personal" {
+				return ResolvedProfileChoice{}, fmt.Errorf("unknown profile %q", current)
+			}
+			return ResolvedProfileChoice{Name: "work", Provider: "openai", Model: "luna"}, nil
+		},
+	})
+	if err := eng.CycleProfile(1); err != nil {
+		t.Fatalf("CycleProfile failed: %v", err)
+	}
+	snap := eng.Snapshot()
+	if snap.Session.Profile != "work" || snap.Session.Provider != "openai" ||
+		snap.Session.Model != "luna" {
+		t.Fatalf("unexpected session after cycle: %+v", snap.Session)
+	}
+
+	// A switch that fails must not leave the session labelled with a profile it
+	// is not running on.
+	failing := New(Options{
+		ProfileName:  "personal",
+		ProviderName: "hyper",
+		ModelName:    "prism-flash",
+		ModelSwitcher: func(string, string) (provider.Client, error) {
+			return nil, context.DeadlineExceeded
+		},
+		ProfileSwitcher: func(string, int) (ResolvedProfileChoice, error) {
+			return ResolvedProfileChoice{Name: "work", Provider: "broken", Model: "luna"}, nil
+		},
+	})
+	if err := failing.CycleProfile(1); err == nil {
+		t.Fatal("expected the failed switch to be reported")
+	}
+	if got := failing.Snapshot().Session.Profile; got != "personal" {
+		t.Fatalf("profile should have rolled back to personal, got %q", got)
+	}
+}
+
+// A profile cycle with no other profile configured says so rather than doing
+// nothing silently.
+func TestEngineCycleProfileWithoutAConfiguredSwitcher(t *testing.T) {
+	eng := New(Options{ProfileName: "personal"})
+	if err := eng.CycleProfile(1); err == nil {
+		t.Fatal("expected an unconfigured profile switcher to error")
 	}
 }

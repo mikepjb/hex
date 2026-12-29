@@ -236,6 +236,9 @@ type Command struct {
 	Text   string `json:"text,omitempty"`
 	Width  uint32 `json:"width,omitempty"`
 	Height uint32 `json:"height,omitempty"`
+	// Step is the direction a cycle_profile command moves in: +1 for the next
+	// profile, -1 for the previous one. Zero means "next".
+	Step int `json:"step,omitempty"`
 }
 
 // InputKind names one synthetic TUI input event queued over the JSON API.

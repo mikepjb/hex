@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -78,6 +79,7 @@ Chat Keybindings:
   Ctrl+J / Alt+Ent  Insert newline in multiline composer
   Alt+M             Switch session model (filtered by active profile)
   Alt+S             Settings & provider auth status modal
+  Ctrl+O            Cycle to the next configured profile
   Ctrl+X            Expand/collapse subagent details
   Left click        Toggle subagent details (drag copies text)
   Ctrl+/ / Alt+H    Show keybindings & slash commands modal
@@ -397,19 +399,9 @@ func buildRuntimeFull(
 	work_dir string,
 	auth_store *auth.Store,
 ) (*runtimeBundle, error) {
-	cfg_path, err := config.Path(os.Getenv)
+	cfg_path, cfg, auth_store, err := loadRuntimeConfig(auth_store)
 	if err != nil {
 		return nil, err
-	}
-	cfg, err := config.Load(cfg_path)
-	if err != nil {
-		return nil, err
-	}
-	if auth_store == nil {
-		auth_store, err = auth.Open(auth.Path(cfg_path, os.Getenv))
-		if err != nil {
-			return nil, err
-		}
 	}
 	cache, _ := config.LoadModelCache(config.CachePath(cfg_path))
 	hostname, _ := os.Hostname()
@@ -423,8 +415,13 @@ func buildRuntimeFull(
 		return nil, err
 	}
 	subagent := &subagentModel{choice: resolved_profile.Subagent}
+	rt := &runtimeBundle{
+		auth_store: auth_store, cfg_path: cfg_path, cfg: cfg,
+		profile: resolved_profile, cache: cache, hostname: hostname,
+		accent: cfg.AccentColor, buildClient: buildClient, subagent: subagent,
+	}
 	registry, prompt_opts, err := buildAgentTools(
-		cfg, cfg_path, data_dir, work_dir, buildClient, subagent,
+		cfg, cfg_path, data_dir, work_dir, rt.clientBuilder(), subagent,
 	)
 	if err != nil {
 		return nil, err
@@ -442,7 +439,8 @@ func buildRuntimeFull(
 		Store:            engine.NewSessionStore(data_dir),
 		ContextTokensMax: limits.ContextTokensMax,
 		ToolRoundsMax:    limits.ToolRoundsMax,
-		ModelSwitcher:    orchestratorSwitcher(buildClient),
+		ModelSwitcher:    orchestratorSwitcher(rt.clientBuilder()),
+		ProfileSwitcher:  profileSwitcher(rt),
 		Verifier:         defaultVerifier,
 	})
 	registry.SetVerifier(defaultVerifier)
@@ -453,11 +451,87 @@ func buildRuntimeFull(
 		eng.SetSubagentUsage,
 	)
 	registry.SetToolOutput(eng.SetActiveToolOutput)
-	return &runtimeBundle{
-		engine: eng, auth_store: auth_store, cfg_path: cfg_path, cfg: cfg,
-		profile: resolved_profile, cache: cache, hostname: hostname,
-		accent: cfg.AccentColor, buildClient: buildClient, subagent: subagent,
-	}, nil
+	rt.engine = eng
+	return rt, nil
+}
+
+// loadRuntimeConfig reads the config file and opens the auth store, so the
+// runtime bundle's setup stays a list of steps rather than a preamble. A store
+// handed in by the caller (a test, or a daemon that already opened one) is
+// returned unchanged.
+func loadRuntimeConfig(
+	auth_store *auth.Store,
+) (string, config.Config, *auth.Store, error) {
+	cfg_path, err := config.Path(os.Getenv)
+	if err != nil {
+		return "", config.Config{}, nil, err
+	}
+	cfg, err := config.Load(cfg_path)
+	if err != nil {
+		return "", config.Config{}, nil, err
+	}
+	if auth_store == nil {
+		auth_store, err = auth.Open(auth.Path(cfg_path, os.Getenv))
+		if err != nil {
+			return "", config.Config{}, nil, err
+		}
+	}
+	return cfg_path, cfg, auth_store, nil
+}
+
+// clientBuilder returns a builder that reads the runtime's current client
+// builder at call time. Cycling a profile replaces that builder, and the model
+// switcher, the subagent runner and every later delegation must resolve
+// against the profile the session is actually on, not the one it started on.
+func (rt *runtimeBundle) clientBuilder() func(string, config.ModelChoice) (provider.Client, error) {
+	return func(role string, choice config.ModelChoice) (provider.Client, error) {
+		rt.cfg_mu.RLock()
+		build := rt.buildClient
+		rt.cfg_mu.RUnlock()
+		if build == nil {
+			return nil, errors.New("client builder is not configured")
+		}
+		return build(role, choice)
+	}
+}
+
+// profileSwitcher resolves the next configured profile for the engine and
+// rebuilds the client builder against it, so a cycled profile also governs
+// which models the session may pick afterwards. Profile order is the sorted
+// name order the pickers use, so Ctrl+O cycles the same list the modal shows.
+func profileSwitcher(rt *runtimeBundle) engine.ProfileSwitcherFunc {
+	return func(current_profile string, step int) (engine.ResolvedProfileChoice, error) {
+		rt.cfg_mu.Lock()
+		defer rt.cfg_mu.Unlock()
+		summaries := rt.cfg.Catalog(rt.hostname)
+		if len(summaries) < 2 {
+			return engine.ResolvedProfileChoice{}, errors.New(
+				"no other profile is available on this host")
+		}
+		names := make([]string, 0, len(summaries))
+		for _, summary := range summaries {
+			names = append(names, summary.Name)
+		}
+		index := slices.Index(names, current_profile)
+		if index < 0 {
+			return engine.ResolvedProfileChoice{}, fmt.Errorf(
+				"unknown profile %q", current_profile)
+		}
+		next_index := ((index+step)%len(names) + len(names)) % len(names)
+		next_name := names[next_index]
+		resolved, err := rt.cfg.ResolveProfile(next_name, rt.hostname)
+		if err != nil {
+			return engine.ResolvedProfileChoice{}, err
+		}
+		rt.profile = resolved
+		rt.buildClient = makeClientBuilder(rt.cfg, rt.auth_store, resolved, rt.hostname)
+		rt.subagent.set(resolved.Subagent)
+		return engine.ResolvedProfileChoice{
+			Name:     resolved.Name,
+			Provider: resolved.Orchestrator.Provider,
+			Model:    resolved.Orchestrator.Model,
+		}, nil
+	}
 }
 
 // defaultVerifier adapts internal/verify to the engine and tool verifier

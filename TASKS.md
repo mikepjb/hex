@@ -168,9 +168,6 @@ tool is absent).
 - the 300 line limit actually works really well for stopping either before or
   ONLY a little bit after (fine) - wondering if we can reword this to be clearer
   about this slightly different but practically beneficial setup.
-- Ctrl + t (or similar) to cycle through available profiles i.e use case it to
-  switch between neon/hydrogen/luna/sol etc commonly used models (because the
-  full list of models is just too large LOL)
 - Usage modal/UI for all subs i.e hyper credits, openai/gemini credits.
   essentially want to know how much is remaining on the account. and token
   usage.

@@ -377,6 +377,9 @@ func (app *App) handleComposerNamedKey(name string) (KeyAction, bool) {
 	case "ctrl+t":
 		app.toggleTasksModal()
 		return ActionNone, true
+	case "ctrl+o":
+		app.cycleProfile()
+		return ActionNone, true
 	case "ctrl+x":
 		app.toggleAllDetails()
 		return ActionNone, true

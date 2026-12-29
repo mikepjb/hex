@@ -15,6 +15,21 @@ import (
 
 type ModelSwitcherFunc func(provider_name string, model_name string) (provider.Client, error)
 
+// ProfileSwitcherFunc cycles the session onto the next configured profile. It
+// takes the profile the session is on and the step (+1 or -1) and returns the
+// profile it moved to, or an error when there is nowhere to go. The runtime
+// owns the profile list and the client builder, so the engine only stores the
+// result.
+type ProfileSwitcherFunc func(current_profile string, step int) (ResolvedProfileChoice, error)
+
+// ResolvedProfileChoice is the part of a profile a session carries: its name
+// and the orchestrator model it runs on.
+type ResolvedProfileChoice struct {
+	Name     string
+	Provider string
+	Model    string
+}
+
 type Options struct {
 	ProfileName      string
 	ProviderName     string
@@ -23,6 +38,7 @@ type Options struct {
 	WorkDir          string
 	Client           provider.Client
 	ModelSwitcher    ModelSwitcherFunc
+	ProfileSwitcher  ProfileSwitcherFunc
 	Tools            ToolExecutor
 	Verifier         VerifierFunc
 	Store            *SessionStore
@@ -39,6 +55,7 @@ type Engine struct {
 	mu              sync.RWMutex
 	client          provider.Client
 	model_switcher  ModelSwitcherFunc
+	profile_switch  ProfileSwitcherFunc
 	tools           ToolExecutor
 	verifier        VerifierFunc
 	store           *SessionStore
@@ -83,6 +100,7 @@ func New(options Options) *Engine {
 	return &Engine{
 		client:          options.Client,
 		model_switcher:  options.ModelSwitcher,
+		profile_switch:  options.ProfileSwitcher,
 		tools:           options.Tools,
 		verifier:        options.Verifier,
 		store:           options.Store,
@@ -301,6 +319,50 @@ func (eng *Engine) ToggleTodo(todo_id string) error {
 	return nil
 }
 
+// CycleProfile moves the session onto the next (or previous) configured
+// profile: the profile name, the orchestrator model and the client all follow,
+// so switching between, say, a "work" profile pinned to one model and a
+// "personal" profile on another is one keystroke. Only the session changes;
+// config.yaml and the profile's defaults are untouched.
+func (eng *Engine) CycleProfile(step int) error {
+	eng.mu.Lock()
+	if eng.streaming {
+		eng.mu.Unlock()
+		return errors.New("cannot switch profile while streaming")
+	}
+	switcher := eng.profile_switch
+	current := eng.session.Profile
+	eng.mu.Unlock()
+
+	if switcher == nil {
+		return errors.New("profile switching is not configured")
+	}
+	if step == 0 {
+		step = 1
+	}
+	next, err := switcher(current, step)
+	if err != nil {
+		return err
+	}
+	// The profile is written before the model switch so the one session write
+	// inside SwitchModel carries both, and rolled back if the switch fails: a
+	// profile the session is not actually running on would mis-report which
+	// allowlist applies.
+	eng.mu.Lock()
+	eng.session.Profile = next.Name
+	eng.mu.Unlock()
+	if err := eng.SwitchModel(next.Provider, next.Model); err != nil {
+		eng.mu.Lock()
+		eng.session.Profile = current
+		eng.mu.Unlock()
+		return err
+	}
+	eng.mu.Lock()
+	eng.notifyLocked("profile")
+	eng.mu.Unlock()
+	return nil
+}
+
 // SwitchModel updates only the active session's model and provider client
 // without mutating config or profile defaults.
 func (eng *Engine) SwitchModel(provider_name string, model_name string) error {
@@ -359,6 +421,8 @@ func (eng *Engine) DispatchCommand(ctx context.Context, cmd Command) (CommandRes
 		return eng.cmdVerify(ctx)
 	case "switch_model":
 		return eng.resultWithState(eng.SwitchModel(cmd.Provider, cmd.Model))
+	case "cycle_profile":
+		return eng.resultWithState(eng.CycleProfile(cmd.Step))
 	case "toggle_todo":
 		return eng.resultWithState(eng.ToggleTodo(cmd.TodoID))
 	case "new_session":
