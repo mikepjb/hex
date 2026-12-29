@@ -230,10 +230,65 @@ func expandTabs(text string) string {
 	return builder.String()
 }
 
-// fitVisible pads or clips a rendered line to exactly width terminal columns,
-// preserving SGR escapes so background fills reach the row's right edge. Tabs
-// are expanded to spaces first so a raw tab can never disagree with the
-// terminal's own screen-absolute expansion.
+// columnsSlice returns the run of text occupying terminal columns [start, end)
+// of a rendered row, keeping the SGR escapes that are in effect at start so the
+// slice draws in the colours it had in place. A wide glyph straddling either
+// edge is dropped whole, and the result is padded to exactly end-start columns
+// so a caller splicing it into a row cannot shift what follows.
+//
+// This is what lets a modal sit on top of the transcript without blanking the
+// rows either side of it: the box is drawn over one column range and the row's
+// own left and right runs are put back around it.
+func columnsSlice(line string, start int, end int) string {
+	if end <= start {
+		return ""
+	}
+	line = expandTabs(line)
+	var builder strings.Builder
+	column := 0
+	written := 0
+	// carried is every escape seen before the cut, replayed ahead of the first
+	// rune inside the range: SGR state is a property of the whole row, so a
+	// slice that starts mid-span has to restate the styling it inherited.
+	var carried strings.Builder
+	opened := false
+	for index := 0; index < len(line); {
+		if line[index] == '\x1b' {
+			escape_end := skipEscape(line, index)
+			escape := line[index:escape_end]
+			if column < start && !opened {
+				carried.WriteString(escape)
+			} else if column >= start && column < end {
+				builder.WriteString(escape)
+			}
+			index = escape_end
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(line[index:])
+		index += size
+		step := nextColumns(r, column)
+		if column >= start && column+step <= end {
+			if !opened {
+				builder.WriteString(carried.String())
+				opened = true
+			}
+			builder.WriteRune(r)
+			written += step
+		}
+		column += step
+		if column >= end {
+			break
+		}
+	}
+	if opened {
+		builder.WriteString(ansi_reset)
+	}
+	if written < end-start {
+		builder.WriteString(strings.Repeat(" ", end-start-written))
+	}
+	return builder.String()
+}
+
 func fitVisible(line string, width int) string {
 	if width <= 0 {
 		return ""

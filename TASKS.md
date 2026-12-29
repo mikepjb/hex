@@ -165,8 +165,6 @@ tool is absent).
     yet do much in hex besides the core workflow)
 - change how handoff looks, make it look a little nicer it's currently all green
   on gray background with no clear separation of the 'handoff' header
-- Modals do not show anything to the left/right of them when overlaid on top of
-  the chat history.
 - the 300 line limit actually works really well for stopping either before or
   ONLY a little bit after (fine) - wondering if we can reword this to be clearer
   about this slightly different but practically beneficial setup.

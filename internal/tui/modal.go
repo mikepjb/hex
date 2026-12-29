@@ -356,13 +356,7 @@ func (app *App) renderModalOverlay(
 
 	start_row := max(0, (len(screen)-len(box_lines))/2)
 	start_col := max(0, (app.width-box_w)/2)
-	left_pad := strings.Repeat(" ", start_col)
-	for offset, line := range box_lines {
-		row := start_row + offset
-		if row < len(screen) {
-			screen[row] = fitVisible(left_pad+line, app.width)
-		}
-	}
+	spliceModalBox(screen, box_lines, start_row, start_col, box_w, app.width)
 	rect := &engine.LayoutRect{
 		Name:   "modal",
 		X:      uint32(start_col),
@@ -525,4 +519,38 @@ func filterWithCaret(filter Composer) string {
 	runes := filter.Runes()
 	cursor := min(filter.Cursor(), len(runes))
 	return string(runes[:cursor]) + "▏" + string(runes[cursor:])
+}
+
+// spliceModalBox draws the modal's rows over the screen without blanking what
+// the box does not cover: each row keeps its own run left of the box and its
+// own run right of it, so the transcript stays visible either side of a picker
+// instead of being replaced by a mostly-empty row. Rows the box does not reach
+// are left alone.
+func spliceModalBox(
+	screen []string,
+	box_lines []string,
+	start_row int,
+	start_col int,
+	box_w int,
+	width int,
+) {
+	for offset, line := range box_lines {
+		row := start_row + offset
+		if row >= len(screen) {
+			continue
+		}
+		screen[row] = spliceModalRow(screen[row], line, start_col, box_w, width)
+	}
+}
+
+// spliceModalRow puts one box row over one screen row: the row's own text left
+// of the box, the box, then the row's own text right of it. A box that reaches
+// the screen's right edge has no right-hand run to keep.
+func spliceModalRow(under string, line string, start_col int, box_w int, width int) string {
+	box := fitVisible(line, box_w)
+	left := columnsSlice(under, 0, start_col)
+	if right_cols := width - start_col - box_w; right_cols > 0 {
+		return left + box + columnsSlice(under, start_col+box_w, width)
+	}
+	return left + box
 }
