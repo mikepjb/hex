@@ -137,6 +137,16 @@ tool is absent).
 
 ## 3. Read-Only Integrations
 
+**Where to start in a new session:** MCP is built and wired end to end —
+`internal/mcp` (client + oauth), `internal/tools/mcp_tools.go`,
+`config.MCP*`, `cmd/hex/mcp.go` (runtime) and `cmd/hex/mcp_cli.go`
+(`hex mcp <verb>`). Nothing has been run against a real server. The next
+blocks, in order: the `/mcp` modal, then tests for the client/OAuth/CLI (reuse
+the `httptest` fake in `cmd/hex/mcp_test.go`), then GitHub's scrub keys, then
+Slack (blocked on its credential). Sandbox notes for builds: `export
+GOMODCACHE=/tmp/gomodcache-hex GOCACHE=/tmp/gocache-hex GOSUMDB=off
+GOPRIVATE='*'`, and `go test ./...` needs a generous timeout (~40s).
+
 Notes (2026-12-29):
 
 - A hosted observability/chat stack is usually reachable through an **MCP
@@ -149,43 +159,47 @@ Notes (2026-12-29):
   `GRAFANA_TOKEN`/`SLACK_TOKEN`/`GITHUB_TOKEN`, and integration tokens kept
   under `~/.config` (e.g. `gh`) are readable from the bash tool.
 
-- [ ] **MCP client — landed, remaining tail below.** `internal/mcp` is a
-  streamable-HTTP client (`initialize` → `tools/list` cached behind a mutex →
-  `tools/call`; JSON or SSE bodies; `Mcp-Session-Id`; bearer, custom header or
-  OAuth), and `internal/tools/mcp_tools.go` exposes each allowed tool as
-  `mcp__<server>__<tool>` with the `enabled_tools` allowlist as the read-only
-  guarantee and a 32 KiB output cap. `mcp:<name>` config is `url`, `token_env`,
-  `header_name`+`header_env`, `enabled_tools`, `timeout_ms`, `disabled`, and an
-  `oauth:` block (`issuer`, or `token_url`+`authorization_endpoint`,
-  `client_id_env`, `client_secret_env`, `scopes`, `redirect_uri`,
-  `token_cache_path`) built into one `mcp.OAuthSpec` by
-  `config.MCPOAuthSpec` so the runtime and the sign-in verb cannot drift.
-  `token_env` and `oauth` on one server is a load error.
-  OAuth (`internal/mcp/oauth.go`, `oauth_login.go`): client-credentials and
-  refresh grants, on-disk token cache (0600), 401 invalidation, discovery from
-  the issuer's `/.well-known/oauth-authorization-server`, and the interactive
-  authorization-code + PKCE flow (`SignIn`, loopback callback). Not wired yet:
-  - `buildToolRegistry` in `cmd/hex/main.go` never calls `registry.SetMCP`,
-    so no server is reachable from a session yet; it must resolve `token_env`
-    through `auth.Store.Resolve` and filename the token cache under
-    `data_dir`.
-  - `hex auth login <server>` has no branch for an MCP server; the setup
-    surface below is where it belongs.
-  - No tests for the client or the OAuth paths (the existing tests cover only
-    response decoding).
-  - The server's own read-only story is worth asking about: if the internal
-    server is grafana's `mcp-grafana`, `--disable-write` is a stronger
-    guarantee than our allowlist.
-- [ ] **MCP setup inside the app/CLI, remembered between sessions:** connect
-  once and Hex remembers which servers are connected, rather than editing
-  `mcp:` by hand. Two stores, deliberately separate: *which* servers and how is
-  config/state, and the *tokens* are one cache file per server under
-  `data_dir/mcp/<server>.json` (0600), so a sign-in or refresh outlives the
-  process. Verbs, mirroring `hex auth`: `hex mcp list` (server, url, auth
-  state, tool count), `hex mcp add <name> --url ... [--token-env ...]
-  [--oauth-issuer ...]`, `hex mcp login <name>` (drives `mcp.SignIn`),
-  `hex mcp logout <name>` (deletes the cache file), `hex mcp tools <name>`
-  (`tools/list`, allowlist marked).
+- [ ] **MCP — landed, remaining tail below.** Everything through the CLI is
+  in and committed (last: `1bd30a2 mcp: the hex mcp setup verbs`). Where it
+  stands:
+  - **Client** — `internal/mcp`: streamable-HTTP JSON-RPC
+    (`initialize` → `tools/list` cached → `tools/call`), JSON *or* SSE bodies,
+    `Mcp-Session-Id`, bearer / custom header / OAuth. OAuth in `oauth.go`
+    (client-credentials + refresh grants, on-disk cache 0600, 401
+    invalidation, issuer discovery) and `oauth_login.go` (authorization-code +
+    PKCE, loopback callback, `SignIn`). `mcp.ReadTokenState` is what a listing
+    or modal reads.
+  - **Tools** — `internal/tools/mcp_tools.go`: one tool per server tool,
+    named `mcp__<server>__<tool>`; `enabled_tools` is the read-only guarantee
+    (empty = allow what the server advertises); 32 KiB output cap; the tool
+    list is a cached snapshot behind a mutex because `Specs()` is called every
+    round.
+  - **Config** — `mcp.<name>`: `url`, `token_env`, `header_name`+`header_env`,
+    `enabled_tools`, `timeout_ms`, `disabled`, `oauth:{issuer | token_url +
+    authorization_endpoint, client_id_env, client_secret_env, scopes,
+    redirect_uri, token_cache_path}`. `config.MCPOAuthSpec` is the single
+    mapping from YAML to `mcp.OAuthSpec`; `token_env` *and* `oauth` is a load
+    error. Static tokens resolve from the auth store as `<server>-mcp` then
+    the env var.
+  - **Runtime** — `cmd/hex/mcp.go` builds the clients and
+    `buildToolRegistry` calls `registry.SetMCP`, so a session can reach a
+    server. A disabled entry or a missing credential contributes no tools and
+    is reported as an `MCPProblem`, never a failed session.
+  - **CLI** — `hex mcp list|tools|login|logout|add` (`cmd/hex/mcp_cli.go`).
+    `list` is local-state only; `tools` is the one verb that needs the server.
+  - **Not done:**
+    - `hex mcp add` has no `--oauth-issuer` / `--client-id-env` / `--scopes`
+      yet, so an oauth server still needs a YAML edit for the oauth half.
+    - No tests for the client itself (only response decoding), the OAuth
+      grants/discovery/PKCE, or the CLI verbs. `cmd/hex/mcp_test.go` covers
+      the wiring against an `httptest` MCP server — that fake is the thing to
+      reuse.
+    - Nothing has been run against a real MCP server: the internal grafana
+      endpoint, and whether it is its own authorization server (the working
+      assumption) or proxies an IdP, are both unverified.
+    - Worth asking whether the internal grafana server runs grafana's
+      `mcp-grafana` with `--disable-write`: a server that has no write tools
+      is a stronger guarantee than our allowlist.
 - [ ] **`/mcp` modal — what am I connected to:** the `ModalUsage` shape
   (`internal/tui/modal.go` name + render branch + key branch, a `refreshMCP()`
   on open, a `/mcp` slash command beside `/usage`). Local state only, so it
