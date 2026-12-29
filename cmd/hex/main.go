@@ -117,7 +117,7 @@ func runTUI(args []string) int {
 		false,
 		"publish the JSON API and rendered frames on <data_dir>/hex-tui.sock",
 	)
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(normalizeResumeArgs(args)); err != nil {
 		if err == flag.ErrHelp {
 			return 0
 		}
@@ -144,7 +144,12 @@ func runTUI(args []string) int {
 	app := tui.NewApp(rt.engine, rt.accent)
 	app.SetModalInfo(rt.modalInfo())
 	if resume.set {
-		session_id, err := resolveResumeID(data_dir, resume.id)
+		arg, arg_err := resumeSessionArg(resume, fs.Args())
+		if arg_err != nil {
+			fmt.Fprintf(os.Stderr, "hex --resume: %v\n", arg_err)
+			return 1
+		}
+		session_id, err := resolveResumeID(data_dir, arg)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "hex --resume: %v\n", err)
 			return 1

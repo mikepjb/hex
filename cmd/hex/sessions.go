@@ -76,6 +76,11 @@ func truncateField(text string, cols int) string {
 // session I was last in", which is the common case after quitting one by
 // accident. flag cannot express an optional argument, so the flag records that
 // it was set and the id separately.
+//
+// It must not implement IsBoolFlag: that is what makes flag stop looking for a
+// value, so `--resume ee93d97a800ce396` arrived as an empty value plus a
+// positional argument and resolveResumeID was asked for a session named
+// "true". The id is taken positionally instead, in resumeSessionArg.
 type resumeFlag struct {
 	set bool
 	id  string
@@ -89,9 +94,41 @@ func (flag *resumeFlag) Set(value string) error {
 	return nil
 }
 
-// IsBoolFlag lets flag accept --resume with nothing after it. The value then
-// stays empty and resolveResumeID picks the most recent session.
-func (flag *resumeFlag) IsBoolFlag() bool { return true }
+// normalizeResumeArgs rewrites a bare --resume to --resume= before flag sees
+// it, because flag cannot tell an optional value from no value: with
+// IsBoolFlag the following id became a positional argument, and without it a
+// bare --resume is refused as missing an argument. The empty value then means
+// "most recent session". Everything after a "--" terminator is left alone.
+func normalizeResumeArgs(args []string) []string {
+	normalized := make([]string, 0, len(args))
+	for idx, arg := range args {
+		if arg == "--" {
+			return append(normalized, args[idx:]...)
+		}
+		if arg == "-resume" || arg == "--resume" {
+			arg = "--resume="
+		}
+		normalized = append(normalized, arg)
+	}
+	return normalized
+}
+
+// resumeSessionArg merges the two ways an id reaches --resume: as the flag's
+// value when it is written `--resume=<id>`, and as the next argument when it is
+// written `--resume <id>`. With neither, the flag alone means "most recent".
+func resumeSessionArg(flag resumeFlag, positional []string) (string, error) {
+	arg := strings.TrimSpace(flag.id)
+	if len(positional) > 0 {
+		if arg != "" {
+			return "", errors.New("--resume takes one session id, not both a value and an argument")
+		}
+		arg = strings.TrimSpace(positional[0])
+		if len(positional) > 1 {
+			return "", errors.New("--resume takes one session id")
+		}
+	}
+	return arg, nil
+}
 
 // resolveResumeID turns an empty --resume into the most recently updated
 // session, and a unique prefix into the full id, so `hex --resume 83c5` works
