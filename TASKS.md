@@ -7,19 +7,22 @@ as `[x]` in the commit that finishes them and are dropped from this list.
 
 _See VERIFICATION_PLAN.md in notes repo (ask user how to find it)_
 
-**Where to start in a new session:** the verification work landed in thirteen
-blocks, ending at `verify: Python adapters for ruff and py_compile`. The config
-surface is in: `verify.adapters` and `verify.rules` toggle a check or a heuristic
-rule by name, `lsp:` overrides or adds a language server (`command`, `args`,
-`home`, `extensions`, `root_markers`, `env`, `init_options`, `timeout_ms`,
-`disabled`), and `verify.java_format_jar` replaces the jar env var. Everything
-is committed; the tree is clean.
+**Where to start in a new session:** the verification work landed in fourteen
+blocks, ending at `verify: hex doctor preflight, and exit 2 when a check was
+skipped`. The config surface is in: `verify.adapters` and `verify.rules` toggle
+a check or a heuristic rule by name, `lsp:` overrides or adds a language server
+(`command`, `args`, `home`, `extensions`, `root_markers`, `env`, `init_options`,
+`timeout_ms`, `disabled`), and `verify.java_format_jar` replaces the jar env
+var. Everything is committed; the tree is clean.
 
-The natural next block is the missing-tool story below: verification currently
-fails open, so a repo missing a linter gets a quiet `Skipped` note and exit 0.
-A preflight (`hex doctor`-style) that lists what is missing and exits non-zero
-is the "fail fast so I can correct" surface, and it is the one gap in the
-adapter story.
+The missing-tool gap is closed: `hex doctor [-C dir] [--json]` probes every
+adapter and language server for a directory, lists what is missing with an
+install hint and exits non-zero, and `hex verify` exits **2** when `Skipped` is
+non-empty so a script can tell "findings" (1) from "incomplete" (0 = every
+applicable check ran clean). Neither is a diagnostic — the model is still never
+asked to fix a missing linter.
+
+The natural next block is the end-of-pass test-suite tier below.
 
 Landed: the `Adapter` contract and registry, `Gate` on `Diagnostic`
 (`lint`/`diff-gate`/`project`), the fail-open probe (`node_modules/.bin` →
@@ -69,16 +72,6 @@ tool is absent).
 - [ ] **End-of-pass test-suite tier:** run the project's own `test` script once
   per reviewable block (not per turn), advisory gate so a failing suite cannot
   trap the model in a retry loop. Everything current is per-turn.
-- [ ] **Missing tools fail open, and that is too quiet:** a check whose binary is
-  missing becomes a `Skipped` note and `HasDiagnostics()` ignores it, so
-  `hex verify` exits **0** on a repo with no linters installed. Fail-open is
-  right for the *model* (a false diagnostic makes it edit working code), but an
-  environment fact is the user's to fix. Wanted: a `hex doctor`-style preflight
-  that probes every adapter and language server for a directory, prints what is
-  missing and how to install it, and exits non-zero; and `hex verify` exiting a
-  distinct code (2) when `Skipped` is non-empty so a script can tell "findings"
-  from "incomplete". Neither may become a diagnostic — the model still must not
-  be asked to fix a missing linter.
 - [ ] **Remaining language adapters:** Zig's opt-in `zig build test`, Go's
   opt-in `golangci-lint --new-from-rev=HEAD`, `gopls`/`zls`/`pyright` in the
   `lspServer` table (each needs a `Launch` func only if it needs more than a
