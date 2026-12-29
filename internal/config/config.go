@@ -306,16 +306,41 @@ func Defaults() Config {
 }
 
 func Path(getenv func(string) string) (string, error) {
-	if getenv != nil {
-		if override := strings.TrimSpace(getenv("HEX_CONFIG")); override != "" {
-			return override, nil
-		}
+	if getenv == nil {
+		getenv = os.Getenv
 	}
-	dir, err := os.UserConfigDir()
+	if override := strings.TrimSpace(getenv("HEX_CONFIG")); override != "" {
+		return override, nil
+	}
+	dir, err := ConfigDir(getenv)
 	if err != nil {
 		return "", fmt.Errorf("find user config directory: %w", err)
 	}
-	return filepath.Join(dir, "hex", "config.yaml"), nil
+	return filepath.Join(dir, "config.yaml"), nil
+}
+
+// ConfigDir is the directory Hex keeps its config in: <config root>/hex, where
+// the root is XDG_CONFIG_HOME when set and ~/.config otherwise, on every
+// platform. os.UserConfigDir is not used for the root because it sends macOS
+// to ~/Library/Application Support, which would split one user's setup across
+// two roots — the docs, the sandbox secret list, and the /skill lookup all
+// assume ~/.config/hex everywhere.
+func ConfigDir(getenv func(string) string) (string, error) {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	if dir := strings.TrimSpace(getenv("XDG_CONFIG_HOME")); dir != "" {
+		return filepath.Join(dir, "hex"), nil
+	}
+	home := strings.TrimSpace(getenv("HOME"))
+	if home == "" {
+		var err error
+		home, err = os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("find user config directory: %w", err)
+		}
+	}
+	return filepath.Join(home, ".config", "hex"), nil
 }
 
 func DataDir(getenv func(string) string) (string, error) {

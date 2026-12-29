@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"hex/internal/config"
 )
 
 var (
@@ -49,16 +51,20 @@ func DefaultPolicy(work_dir string) (Policy, error) {
 	}
 	var secrets []string
 	if home_dir != "" {
-		rel_secrets := []string{
-			".ssh",
-			".aws",
-			".gnupg",
-			".netrc",
-			filepath.Join(".config", "hex"),
+		secrets = []string{
+			filepath.Join(home_dir, ".ssh"),
+			filepath.Join(home_dir, ".aws"),
+			filepath.Join(home_dir, ".gnupg"),
+			filepath.Join(home_dir, ".netrc"),
 		}
-		for _, rel := range rel_secrets {
-			secrets = append(secrets, filepath.Join(home_dir, rel))
+	}
+	// The config dir holds auth.json, so it is secret wherever it lives:
+	// XDG_CONFIG_HOME may move it out from under ~/.config/hex.
+	if config_dir, err := config.ConfigDir(os.Getenv); err == nil {
+		if resolved, err := canonicalPath(config_dir); err == nil {
+			config_dir = resolved
 		}
+		secrets = append(secrets, config_dir)
 	}
 	return Policy{
 		WorkDir:     resolved_work,

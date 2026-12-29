@@ -163,3 +163,35 @@ func TestSlashVerifyRunsVerifier(t *testing.T) {
 		t.Fatalf("expected verify diagnostics in notice, got %q", app.notice)
 	}
 }
+
+// /skill must find a user-wide skill in the config dir Hex actually uses:
+// $XDG_CONFIG_HOME/hex/skills when set, ~/.config/hex/skills otherwise.
+func TestSkillLoadsFromXDGConfigDir(t *testing.T) {
+	work_dir := t.TempDir()
+	xdg_dir := t.TempDir()
+	skill_dir := filepath.Join(xdg_dir, "hex", "skills")
+	if err := os.MkdirAll(skill_dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(skill_dir, "review.md"),
+		[]byte("Review from the config dir."),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", xdg_dir)
+
+	eng := engine.New(engine.Options{
+		ProviderName: "google",
+		ModelName:    "gemini-neon",
+		WorkDir:      work_dir,
+		Client:       &provider.FakeClient{},
+	})
+	app := NewApp(eng, "#78a9ff")
+	app.composer.InsertString("/skill review")
+	app.HandleKey(KeyEvent{Name: "enter"})
+	if got := app.composer.Value(); got != "Review from the config dir." {
+		t.Fatalf("expected skill from XDG config dir, got %q (notice=%q)", got, app.notice)
+	}
+}

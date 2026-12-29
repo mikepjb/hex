@@ -183,52 +183,57 @@ func landlockABI() (int, error) {
 	return int(version), nil
 }
 
+// allowReadableRoots grants read everywhere except the secret paths. Any
+// directory that is an ancestor of a secret cannot be granted whole, because
+// the grant would cover the secret too: it is expanded one level instead and
+// the same rule applied to each child. That makes the carve-out follow the
+// secret rather than assuming it sits under ~/.config, which XDG_CONFIG_HOME
+// is free to move.
 func allowReadableRoots(ruleset_fd int, policy Policy) error {
-	top_entries, err := os.ReadDir("/")
-	if err != nil {
+	if _, err := os.ReadDir("/"); err != nil {
 		return err
 	}
-	for _, entry := range top_entries {
-		full := filepath.Join("/", entry.Name())
-		if policy.HomeDir != "" && pathWithin(policy.HomeDir, full) {
-			allowHomeMinusSecrets(ruleset_fd, policy)
-			continue
+	expand := map[string]bool{}
+	for _, secret := range policy.SecretPaths {
+		for dir := filepath.Dir(secret); ; dir = filepath.Dir(dir) {
+			expand[dir] = true
+			if dir == string(filepath.Separator) {
+				break
+			}
 		}
-		_ = addPathRule(ruleset_fd, full, landlock_read_dir_rights)
+	}
+	return allowDirMinusSecrets(ruleset_fd, string(filepath.Separator), policy, expand)
+}
+
+// allowDirMinusSecrets grants read on dir. A secret is skipped, an ancestor of
+// a secret is expanded in place of a grant, and anything else gets the plain
+// read grant.
+func allowDirMinusSecrets(
+	ruleset_fd int,
+	dir string,
+	policy Policy,
+	expand map[string]bool,
+) error {
+	if policy.isSecretPath(dir) {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		_ = addPathRule(ruleset_fd, dir, landlock_read_dir_rights)
+		return nil
+	}
+	for _, entry := range entries {
+		full := filepath.Join(dir, entry.Name())
+		switch {
+		case policy.isSecretPath(full):
+			continue
+		case expand[full]:
+			_ = allowDirMinusSecrets(ruleset_fd, full, policy, expand)
+		default:
+			_ = addPathRule(ruleset_fd, full, landlock_read_dir_rights)
+		}
 	}
 	return nil
-}
-
-func allowHomeMinusSecrets(ruleset_fd int, policy Policy) {
-	entries, err := os.ReadDir(policy.HomeDir)
-	if err != nil {
-		return
-	}
-	for _, entry := range entries {
-		full := filepath.Join(policy.HomeDir, entry.Name())
-		if policy.isSecretPath(full) {
-			continue
-		}
-		if entry.Name() == ".config" {
-			allowConfigMinusHex(ruleset_fd, full, policy)
-			continue
-		}
-		_ = addPathRule(ruleset_fd, full, landlock_read_dir_rights)
-	}
-}
-
-func allowConfigMinusHex(ruleset_fd int, config_dir string, policy Policy) {
-	entries, err := os.ReadDir(config_dir)
-	if err != nil {
-		return
-	}
-	for _, entry := range entries {
-		full := filepath.Join(config_dir, entry.Name())
-		if policy.isSecretPath(full) {
-			continue
-		}
-		_ = addPathRule(ruleset_fd, full, landlock_read_dir_rights)
-	}
 }
 
 func addPathRule(ruleset_fd int, path string, rights uint64) error {

@@ -969,3 +969,35 @@ func TestLoadRejectsEmptyAgentsFileEntry(t *testing.T) {
 		t.Fatal("expected an empty agents.files entry to be rejected")
 	}
 }
+
+func TestPathResolutionOrder(t *testing.T) {
+	env := func(pairs map[string]string) func(string) string {
+		return func(key string) string { return pairs[key] }
+	}
+
+	// HEX_CONFIG is the top override.
+	got, err := Path(env(map[string]string{
+		"HEX_CONFIG":      "/vault/hex.yaml",
+		"XDG_CONFIG_HOME": "/xdg",
+		"HOME":            "/home/mike",
+	}))
+	if err != nil || got != "/vault/hex.yaml" {
+		t.Fatalf("HEX_CONFIG override: got %q, err=%v", got, err)
+	}
+
+	// XDG_CONFIG_HOME beats the home fallback, on every OS.
+	got, err = Path(env(map[string]string{
+		"XDG_CONFIG_HOME": "/xdg",
+		"HOME":            "/home/mike",
+	}))
+	if err != nil || got != filepath.Join("/xdg", "hex", "config.yaml") {
+		t.Fatalf("XDG_CONFIG_HOME: got %q, err=%v", got, err)
+	}
+
+	// Otherwise ~/.config/hex — on macOS too, not ~/Library/Application
+	// Support. The config dir must not depend on the platform.
+	got, err = Path(env(map[string]string{"HOME": "/Users/mike"}))
+	if err != nil || got != filepath.Join("/Users/mike", ".config", "hex", "config.yaml") {
+		t.Fatalf("~/.config fallback: got %q, err=%v", got, err)
+	}
+}

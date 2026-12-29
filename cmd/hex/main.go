@@ -110,6 +110,8 @@ Config & Data:
                               (language servers)
   ~/.config/hex/auth.json     OAuth tokens & API keys (0600, sandbox-protected)
   ~/.config/hex/models.yaml   Cached provider model catalogs
+  ($XDG_CONFIG_HOME/hex when XDG_CONFIG_HOME is set; ~/.config/hex on
+  every platform, macOS included)
 `)
 }
 

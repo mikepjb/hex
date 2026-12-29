@@ -150,3 +150,31 @@ func TestLandlockRulesetGrantsRefer(t *testing.T) {
 	}
 	_ = syscall.Close(fd)
 }
+
+// The config dir holds auth.json, so it must be secret wherever it lives —
+// XDG_CONFIG_HOME can move it out from under ~/.config/hex.
+func TestDefaultPolicyProtectsConfigDirFromXDG(t *testing.T) {
+	home_dir := t.TempDir()
+	xdg_dir := filepath.Join(home_dir, "xdg")
+	work_dir := filepath.Join(home_dir, "workspace")
+	for _, dir := range []string{xdg_dir, work_dir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HOME", home_dir)
+	t.Setenv("XDG_CONFIG_HOME", xdg_dir)
+
+	policy, err := DefaultPolicy(work_dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config_dir := filepath.Join(xdg_dir, "hex")
+	if _, err := policy.ValidateReadPath(filepath.Join(config_dir, "auth.json")); err == nil {
+		t.Fatal("expected the XDG config dir to be secret")
+	}
+	// A sibling of hex/ under the same XDG root is not hex's and stays readable.
+	if _, err := policy.ValidateReadPath(filepath.Join(xdg_dir, "other", "note.txt")); err != nil {
+		t.Fatalf("expected non-hex sibling under XDG_CONFIG_HOME readable: %v", err)
+	}
+}

@@ -14,6 +14,8 @@ hex --profile work
 
 Environment overrides: `HEX_CONFIG` (config file path), `HEX_DATA_DIR`
 (sessions/schedules/daemon socket), `HEX_AUTH_PATH` (encrypted vault path).
+The config directory is `$XDG_CONFIG_HOME/hex`, or `~/.config/hex` when
+`XDG_CONFIG_HOME` is unset — every platform, macOS included.
 
 ## 2. Configure Profiles (`~/.config/hex/config.yaml`)
 

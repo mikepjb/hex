@@ -145,10 +145,10 @@ func (app *App) slashLoadSkill(name string) string {
 	candidates := []string{
 		filepath.Join(snap.Session.WorkDir, ".hex", "skills", trimmed+".md"),
 	}
-	if app.home_dir != "" {
+	if config_dir, err := config.ConfigDir(os.Getenv); err == nil {
 		candidates = append(
 			candidates,
-			filepath.Join(app.home_dir, ".config", "hex", "skills", trimmed+".md"),
+			filepath.Join(config_dir, "skills", trimmed+".md"),
 		)
 	}
 	for _, path := range candidates {
