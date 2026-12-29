@@ -115,7 +115,7 @@ tool is absent).
   tree-sitter-backed rule pass, or a rule API that can take an advisory
   finding, is the prerequisite — this is not a line-scan job.
 - [ ] **Extensible project-specific verification harness:** allow individual
-  repos (e.g. a release-invariant-heavy service) to plug domain-specific release/invariant
+  repos (e.g. one with release invariants) to plug domain-specific
   checks into Hex's verification loop. A project check is an `Adapter` with
   `Gate() == project`, opt-in by definition, with a `parse: json` escape
   hatch (`[{path,line,col,rule,message}]`).
@@ -137,22 +137,40 @@ tool is absent).
 
 ## 3. Read-Only Integrations
 
-- [ ] **Grafana (read-only):** let Hex query dashboards and datasources while
-  working — the model asks "what does this metric do during a deploy" and reads
-  the answer instead of guessing. Read-only by construction: the credential is
-  scoped to viewer, and no write endpoint is exposed as a tool. Needs a
-  `grafana:` config block (base URL + API key or service-account token, an
-  allowed-datasources list) and a small tool set (`grafana_datasources`,
-  `grafana_query`). The existing `providers.*.allowed_hosts` allowlist is the
-  pattern to follow, and the sandbox note about outbound network applies.
-- [ ] **Slack (read-only):** the same shape for the conversation around the
-  code — search a channel, read a thread, so a question about "why did we
-  change this" can be answered from where it was discussed. Read-only: a bot
-  token with `channels:history`/`groups:history`/`search:read` and no `chat:`
-  scope, so a write is not possible rather than merely unused. Needs a `slack:`
-  config block (workspace token, an allowed-channels list) and a tool set
-  (`slack_search`, `slack_thread`). Both are opt-in by definition, the same way
-  a project check is.
+Notes (2026-12-29):
+
+- A hosted observability/chat stack is usually reachable through an **MCP
+  server that already owns the auth**, which is the cheapest seam for Hex:
+  connect, don't hold a credential.
+- Third-party agent apps often serve Slack through a connector whose
+  credential lives server-side with the vendor; that path is not reproducible
+  in Hex, so the fallback is Hex's own app token.
+- Sandbox gaps to close: `sandbox.ScrubEnv` does not strip
+  `GRAFANA_TOKEN`/`SLACK_TOKEN`/`GITHUB_TOKEN`, and integration tokens kept
+  under `~/.config` (e.g. `gh`) are readable from the bash tool.
+
+- [ ] **MCP client (streamable HTTP):** now the primary seam.
+  `initialize` → `tools/list` → `tools/call`;
+  `github.com/sourcegraph/jsonrpc2` (already a dependency via the LSP client)
+  covers the framing; the tool list becomes runtime state cached behind a
+  mutex (`Specs()` stops being pure), namespaced `mcp__<server>__<tool>`.
+  Read-only is enforced by a config **allowlist** (`enabled_tools`), not by
+  trusting the server's annotations — Hex has no approval layer, so a server
+  that also ships write tools must be filtered by name.
+- [ ] **GitHub (read-only):** nothing to build — `bash` + `gh` already covers
+  reading PRs/issues, and `~/.config/gh` is readable from the sandbox. Add
+  `GITHUB_TOKEN` to the scrub list alongside the other provider keys.
+- [ ] **Slack (read-only):** an own app token: bot token with
+  `channels:history`/`groups:history` and no `chat:` scope (a user token only
+  if `search.messages` is required). Reachable natively or through the MCP
+  client above if the workspace ships an MCP server.
+- [ ] **Native grafana client (fallback):** a service-account token makes the
+  native `grafana:` block (base URL, `allowed_datasources`, bearer) possible
+  and simpler than MCP.
+- [ ] **Skills reach Hex:** symlink skill collections into
+  `~/.config/hex/skills` as flat `<name>.md` files, or teach `/skill` to read
+  `<dir>/SKILL.md`; `/skill` resolves the dir through `config.ConfigDir` now,
+  so `XDG_CONFIG_HOME` is honoured.
 
 ## 4. Misc/Extras
 
