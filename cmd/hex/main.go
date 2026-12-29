@@ -43,6 +43,8 @@ func run(args []string) int {
 	switch args[0] {
 	case "auth":
 		return runAuth(args[1:])
+	case "mcp":
+		return runMCP(args[1:])
 	case "serve":
 		return runServe(args[1:])
 	case "schedule":
@@ -72,6 +74,7 @@ Usage:
   hex --control-socket                  Also serve JSON API + live frames on a socket
   hex sessions                          List saved sessions (id, age, title, model)
   hex auth <login|set|status>           Manage provider OAuth logins & API keys
+  hex mcp <list|tools|login|logout|add> Manage remote MCP tool servers
   hex serve [--profile <name>] [flags]  Start background daemon (--foreground, --listen, --status)
   hex schedule <add|list|remove|run>    Manage scheduled background jobs
   hex usage                             Show remaining allowance per provider

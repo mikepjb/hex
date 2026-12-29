@@ -313,3 +313,35 @@ func durationSeconds(value any) float64 {
 		return 0
 	}
 }
+
+// TokenState is the part of a cached token a caller outside this package can
+// act on: whether a bearer is there and when it stops working. The credential
+// itself stays inside the client, so a caller that wants to show "signed in"
+// cannot accidentally print or forward the token.
+type TokenState struct {
+	AccessToken string    `json:"access_token"`
+	ExpiresAt   time.Time `json:"expires_at"`
+}
+
+// ReadTokenState reads the cached token for one spec without building a client
+// or touching the network. It is what the CLI's "am I signed in" and the modal
+// report from: local state, so the answer costs nothing when the server is
+// down.
+func ReadTokenState(spec OAuthSpec) (TokenState, bool) {
+	path := strings.TrimSpace(spec.TokenCachePath)
+	if path == "" {
+		return TokenState{}, false
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return TokenState{}, false
+	}
+	var cached accessToken
+	if err := json.Unmarshal(raw, &cached); err != nil {
+		return TokenState{}, false
+	}
+	if strings.TrimSpace(cached.AccessToken) == "" {
+		return TokenState{}, false
+	}
+	return TokenState{AccessToken: cached.AccessToken, ExpiresAt: cached.ExpiresAt}, true
+}
