@@ -36,11 +36,40 @@ const (
 
 type Provider struct {
 	// PromptCacheKey opts in to sending a session-stable cache routing key.
-	PromptCacheKey bool     `yaml:"prompt_cache_key,omitempty"`
-	BaseURL        string   `yaml:"base_url"`
-	APIKeyEnv      string   `yaml:"api_key_env,omitempty"`
-	Protocol       string   `yaml:"protocol,omitempty"`
-	AllowedHosts   []string `yaml:"allowed_hosts,omitempty"`
+	PromptCacheKey bool `yaml:"prompt_cache_key,omitempty"`
+	// Usage points at the endpoint reporting this provider's remaining
+	// allowance, for providers that publish one and are not built in.
+	Usage        *UsageSpec `yaml:"usage,omitempty"`
+	BaseURL      string     `yaml:"base_url"`
+	APIKeyEnv    string     `yaml:"api_key_env,omitempty"`
+	Protocol     string     `yaml:"protocol,omitempty"`
+	AllowedHosts []string   `yaml:"allowed_hosts,omitempty"`
+}
+
+// UsageSpec declares how to read the remaining allowance a provider reports,
+// so "how much is left on the account" needs no Hex code per provider. The
+// document is walked with dotted paths (and `[*]` to iterate an array) rather
+// than a query language: the whole shape is one number and the label beside it.
+//
+// Leaving every path empty reads the common flat report: the document itself
+// is the allowance, its value the amount left.
+type UsageSpec struct {
+	// URL of the endpoint reporting the allowance. Required.
+	URL string `yaml:"url"`
+	// Method defaults to GET; a POST carries Body, defaulting to "{}".
+	Method string `yaml:"method,omitempty"`
+	Body   string `yaml:"body,omitempty"`
+	// Meters is a path to the allowance report, one per entry, or "" when the
+	// document itself is the single allowance.
+	Meters string `yaml:"meters,omitempty"`
+	// Label, Left and Reset name the fields inside each meter. Left is a
+	// share of the limit at or below 1, and a raw amount above it, so a
+	// balance of 1234 reads as 1234 while 0.4 reads as 40% left.
+	Label string `yaml:"label,omitempty"`
+	Left  string `yaml:"left,omitempty"`
+	Reset string `yaml:"reset,omitempty"`
+	// Title labels a meter that carries no label of its own, e.g. "Credits".
+	Title string `yaml:"title,omitempty"`
 }
 
 func (provider Provider) IsAllowedOnHost(hostname string) bool {
@@ -505,6 +534,26 @@ func validateProvider(name string, provider Provider) error {
 	valid_protocols := []string{"", "openai-compat", "openai-responses"}
 	if !slices.Contains(valid_protocols, provider.Protocol) {
 		return fmt.Errorf("config: provider %q has unknown protocol %q", name, provider.Protocol)
+	}
+	return validateUsageSpec(name, provider.Usage)
+}
+
+// validateUsageSpec rejects a usage block that could not be fetched, so a
+// typo'd endpoint fails at load rather than as a silent "no balance" at the
+// moment the user asks what is left.
+func validateUsageSpec(name string, spec *UsageSpec) error {
+	if spec == nil {
+		return nil
+	}
+	parsed_url, err := url.Parse(strings.TrimSpace(spec.URL))
+	if err != nil || (parsed_url.Scheme != "http" && parsed_url.Scheme != "https") ||
+		parsed_url.Host == "" {
+		return fmt.Errorf("config: provider %q usage url is invalid", name)
+	}
+	valid_methods := []string{"", "GET", "POST"}
+	if !slices.Contains(valid_methods, strings.ToUpper(strings.TrimSpace(spec.Method))) {
+		return fmt.Errorf(
+			"config: provider %q usage method %q must be GET or POST", name, spec.Method)
 	}
 	return nil
 }
