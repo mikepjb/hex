@@ -48,6 +48,8 @@ func run(args []string) int {
 		return runSchedule(args[1:])
 	case "sessions":
 		return runSessions(args[1:])
+	case "usage":
+		return runUsage(args[1:])
 	case "verify":
 		return runVerify()
 	case "__verify":
@@ -71,6 +73,7 @@ Usage:
   hex auth <login|set|status>           Manage provider OAuth logins & API keys
   hex serve [--profile <name>] [flags]  Start background daemon (--foreground, --listen, --status)
   hex schedule <add|list|remove|run>    Manage scheduled background jobs
+  hex usage                             Show remaining allowance per provider
   hex verify                            Run diff-scoped verification checks
   hex --help                            Show this help
 

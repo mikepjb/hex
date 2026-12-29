@@ -138,6 +138,12 @@ hex auth set google      # store an API key in auth.json
 hex auth status          # show provider auth & endpoint status
 ```
 
+`hex usage` prints how much is left on each provider that publishes an
+allowance: Hyper's credit balance is built in, and any other provider is read
+through its `usage:` block in config (see the configuration notes). A provider
+with no allowance is left out; one whose endpoint fails or whose credential is
+missing gets a single line saying so, so the other providers still print.
+
 ## 4. TUI Controls & Slash Commands
 
 | Key | Action |
