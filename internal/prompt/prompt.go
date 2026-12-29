@@ -14,6 +14,22 @@ type Options struct {
 	ConfigDir    string
 	WorkDir      string
 	CustomPrompt string
+	// Agents controls which AGENTS.md instruction files are loaded. The zero
+	// value is the default behaviour: the config-directory and working-directory
+	// files, deduplicated.
+	Agents AgentsPolicy
+}
+
+// AgentsPolicy is the resolved agents: config, kept free of config.Config so
+// prompt does not import the config package (config is loaded by everything,
+// and prompt is built from it).
+type AgentsPolicy struct {
+	Disabled      bool
+	SkipConfigDir bool
+	SkipWorkDir   bool
+	// Files are extra instruction files, loaded after the two defaults. A
+	// relative path resolves against Options.WorkDir.
+	Files []string
 }
 
 const orchestrator_base_prompt = `You are Hex, a sharp, minimal coding agent.
@@ -123,7 +139,7 @@ func assemblePrompt(base string, options Options) string {
 	if custom := strings.TrimSpace(options.CustomPrompt); custom != "" {
 		sections = append(sections, custom)
 	}
-	for _, doc := range loadAgentsDocs(options.ConfigDir, options.WorkDir) {
+	for _, doc := range loadAgentsDocs(options) {
 		sections = append(
 			sections,
 			fmt.Sprintf("<agents_instructions path=%q>\n%s\n</agents_instructions>",
@@ -138,14 +154,37 @@ type agentsDoc struct {
 	content string
 }
 
-func loadAgentsDocs(config_dir string, work_dir string) []agentsDoc {
-	candidates := make([]string, 0, 2)
-	if strings.TrimSpace(config_dir) != "" {
-		candidates = append(candidates, filepath.Join(config_dir, "AGENTS.md"))
+// agentsCandidates lists the instruction files to try, in load order: the
+// user-wide file, the project file, then any extra files the config names. Each
+// one can be switched off by the policy, and a relative extra path is taken
+// against the working directory rather than the process's own.
+func agentsCandidates(options Options) []string {
+	policy := options.Agents
+	if policy.Disabled {
+		return nil
 	}
-	if strings.TrimSpace(work_dir) != "" {
-		candidates = append(candidates, filepath.Join(work_dir, "AGENTS.md"))
+	candidates := make([]string, 0, 2+len(policy.Files))
+	if !policy.SkipConfigDir && strings.TrimSpace(options.ConfigDir) != "" {
+		candidates = append(candidates, filepath.Join(options.ConfigDir, "AGENTS.md"))
 	}
+	if !policy.SkipWorkDir && strings.TrimSpace(options.WorkDir) != "" {
+		candidates = append(candidates, filepath.Join(options.WorkDir, "AGENTS.md"))
+	}
+	for _, extra := range policy.Files {
+		path := strings.TrimSpace(extra)
+		if path == "" {
+			continue
+		}
+		if !filepath.IsAbs(path) && strings.TrimSpace(options.WorkDir) != "" {
+			path = filepath.Join(options.WorkDir, path)
+		}
+		candidates = append(candidates, path)
+	}
+	return candidates
+}
+
+func loadAgentsDocs(options Options) []agentsDoc {
+	candidates := agentsCandidates(options)
 
 	seen := make(map[string]bool, len(candidates))
 	var docs []agentsDoc

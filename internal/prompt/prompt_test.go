@@ -75,3 +75,86 @@ func TestOrchestratorPromptTeachesPlanningAndDelegation(t *testing.T) {
 		t.Fatalf("subagent prompt missing shared block budget:\n%s", sub)
 	}
 }
+
+// writeAgentsFile writes one AGENTS.md and returns its directory.
+func writeAgentsFile(t *testing.T, dir string, body string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestAgentsLoadingIsConfigurable: the two default instruction files can each
+// be switched off, the whole load can be switched off, and an extra file can be
+// added. The zero policy must behave exactly as it did before the switch
+// existed, so a config that says nothing loads both files.
+func TestAgentsLoadingIsConfigurable(t *testing.T) {
+	config_dir := t.TempDir()
+	work_dir := t.TempDir()
+	writeAgentsFile(t, config_dir, "user rule: be concise")
+	writeAgentsFile(t, work_dir, "project rule: run go test")
+
+	base := Options{ConfigDir: config_dir, WorkDir: work_dir}
+	if prompt := BuildOrchestratorPrompt(base); !strings.Contains(prompt, "user rule") ||
+		!strings.Contains(prompt, "project rule") {
+		t.Fatalf("the zero policy must load both files:\n%s", prompt)
+	}
+
+	skip_user := base
+	skip_user.Agents = AgentsPolicy{SkipConfigDir: true}
+	prompt := BuildOrchestratorPrompt(skip_user)
+	if strings.Contains(prompt, "user rule") || !strings.Contains(prompt, "project rule") {
+		t.Fatalf("skip_config_dir must drop only the user file:\n%s", prompt)
+	}
+
+	skip_project := base
+	skip_project.Agents = AgentsPolicy{SkipWorkDir: true}
+	prompt = BuildOrchestratorPrompt(skip_project)
+	if !strings.Contains(prompt, "user rule") || strings.Contains(prompt, "project rule") {
+		t.Fatalf("skip_work_dir must drop only the project file:\n%s", prompt)
+	}
+
+	disabled := base
+	disabled.Agents = AgentsPolicy{Disabled: true}
+	prompt = BuildOrchestratorPrompt(disabled)
+	if strings.Contains(prompt, "user rule") || strings.Contains(prompt, "project rule") {
+		t.Fatalf("disabled must load nothing:\n%s", prompt)
+	}
+}
+
+// TestAgentsExtraFilesLoadAndResolveRelative: an extra file is loaded after the
+// defaults, a relative path is taken against the working directory, and a
+// duplicate of a default is not injected twice.
+func TestAgentsExtraFilesLoadAndResolveRelative(t *testing.T) {
+	config_dir := t.TempDir()
+	work_dir := t.TempDir()
+	writeAgentsFile(t, work_dir, "project rule: run go test")
+	extra_dir := filepath.Join(work_dir, "docs")
+	if err := os.MkdirAll(extra_dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(extra_dir, "REVIEW.md"),
+		[]byte("extra rule: two reviewers"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	prompt := BuildOrchestratorPrompt(Options{
+		ConfigDir: config_dir,
+		WorkDir:   work_dir,
+		Agents: AgentsPolicy{
+			Files: []string{"docs/REVIEW.md", filepath.Join(work_dir, "AGENTS.md")},
+		},
+	})
+	if !strings.Contains(prompt, "extra rule: two reviewers") {
+		t.Fatalf("expected the extra file to load:\n%s", prompt)
+	}
+	if got := strings.Count(prompt, "project rule: run go test"); got != 1 {
+		t.Fatalf("a listed default must not be injected twice, got %d copies", got)
+	}
+	if !strings.Contains(prompt, "docs/REVIEW.md") {
+		t.Fatalf("expected the resolved extra path in the section tag:\n%s", prompt)
+	}
+}

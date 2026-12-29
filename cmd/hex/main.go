@@ -501,7 +501,7 @@ func buildAgentTools(
 	subagent *subagentModel,
 ) (*tools.Registry, prompt.Options, error) {
 	registry, prompt_opts, err := buildToolRegistry(
-		cfg_path, data_dir, work_dir, cfg.SystemPrompt, build_client, subagent,
+		cfg, cfg_path, data_dir, work_dir, build_client, subagent,
 	)
 	if err != nil {
 		return nil, prompt.Options{}, err
@@ -511,10 +511,10 @@ func buildAgentTools(
 }
 
 func buildToolRegistry(
+	cfg config.Config,
 	cfg_path string,
 	data_dir string,
 	work_dir string,
-	custom_prompt string,
 	build_client func(string, config.ModelChoice) (provider.Client, error),
 	subagent *subagentModel,
 ) (*tools.Registry, prompt.Options, error) {
@@ -529,7 +529,13 @@ func buildToolRegistry(
 	prompt_opts := prompt.Options{
 		ConfigDir:    filepath.Dir(cfg_path),
 		WorkDir:      work_dir,
-		CustomPrompt: custom_prompt,
+		CustomPrompt: cfg.SystemPrompt,
+		Agents: prompt.AgentsPolicy{
+			Disabled:      cfg.Agents.Disabled,
+			SkipConfigDir: cfg.Agents.SkipConfigDir,
+			SkipWorkDir:   cfg.Agents.SkipWorkDir,
+			Files:         cfg.Agents.Files,
+		},
 	}
 	wireSubagentRunner(registry, build_client, prompt_opts, work_dir, subagent)
 	return registry, prompt_opts, nil

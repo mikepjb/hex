@@ -156,8 +156,6 @@ tool is absent).
 
 ## 4. Misc/Extras
 
-- [ ] **Consider making `AGENTS.md` loading configurable.** Hex already loads it
-  from the configuration and working directories.
 - [ ] **Improve the UX generally** (and the first part of this is to work with
   the user):
   - switching between providers when we run out of credits, and tracking credit

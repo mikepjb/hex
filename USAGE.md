@@ -182,7 +182,17 @@ hex auth status          # show provider auth & endpoint status
 ## 5. Prompts, Tools, Subagents & Verification
 
 - **Instructions:** Hex automatically loads `~/.config/hex/AGENTS.md` and
-  `<work_dir>/AGENTS.md` (deduplicated).
+  `<work_dir>/AGENTS.md` (deduplicated). Which files load is configurable in
+  the `agents:` block — `disabled` loads none of them, `skip_config_dir` and
+  `skip_work_dir` drop one of the two defaults, and `files` adds extra
+  instruction files in order (a relative path resolves against the working
+  directory):
+
+  ```yaml
+  agents:
+    skip_config_dir: true          # ignore ~/.config/hex/AGENTS.md
+    files: ["docs/AGENTS.md"]      # extra instruction files, loaded last
+  ```
 - **Tools:** `read`, `write`, `edit` (with syntax-highlighted diffs), `glob`,
   `grep`, `bash`, `todo`, `verify`, `delegate_subagent` (isolated non-recursive
   subagent running on the profile's `subagent` model), and `schedule_*`.

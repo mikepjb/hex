@@ -139,8 +139,30 @@ type Config struct {
 	AccentColor      string               `yaml:"accent_color,omitempty"`
 	Server           Server               `yaml:"server,omitempty"`
 	Verify           Verify               `yaml:"verify,omitempty"`
+	Agents           Agents               `yaml:"agents,omitempty"`
 	LSP              map[string]LSPServer `yaml:"lsp,omitempty"`
 	Providers        map[string]Provider  `yaml:"providers"`
+}
+
+// Agents controls which AGENTS.md instruction files Hex loads into the system
+// prompt. Every field is an opt-out or an addition, so an empty agents: block
+// (and no block at all) keeps the default: the configuration directory's
+// AGENTS.md and the working directory's, in that order, deduplicated.
+type Agents struct {
+	// Disabled loads no AGENTS.md at all, including any Files listed here.
+	// This is the switch for a session where the instructions are the problem.
+	Disabled bool `yaml:"disabled,omitempty"`
+	// SkipConfigDir ignores <config_dir>/AGENTS.md: the user-wide rules. A
+	// project that pins its own instructions may not want them mixed with
+	// whatever the machine happens to have configured.
+	SkipConfigDir bool `yaml:"skip_config_dir,omitempty"`
+	// SkipWorkDir ignores <work_dir>/AGENTS.md, keeping only the user-wide
+	// file.
+	SkipWorkDir bool `yaml:"skip_work_dir,omitempty"`
+	// Files are extra instruction files to load after the two defaults. A
+	// relative path is resolved against the working directory, so a project
+	// can point at its own docs/AGENTS.md without repeating the absolute path.
+	Files []string `yaml:"files,omitempty"`
 }
 
 // Verify holds the verification settings a project can pin. Everything missing
@@ -396,6 +418,9 @@ func (cfg Config) Validate() error {
 	if err := cfg.validateVerify(); err != nil {
 		return err
 	}
+	if err := cfg.validateAgents(); err != nil {
+		return err
+	}
 	if err := cfg.validateLSP(); err != nil {
 		return err
 	}
@@ -421,6 +446,19 @@ func (cfg Config) validateVerify() error {
 			// project that may switch the rule that says so off.
 			return errors.New(
 				"config: verify.rules cannot switch off " + rule_diff_additions_max)
+		}
+	}
+	return nil
+}
+
+// validateAgents rejects an instruction file entry that names nothing: an empty
+// path would resolve to the directory itself and be silently skipped, which
+// looks like the file was loaded when it was not. disabled: true alongside a
+// skip flag is not an error - it is just unambiguous.
+func (cfg Config) validateAgents() error {
+	for _, path := range cfg.Agents.Files {
+		if strings.TrimSpace(path) == "" {
+			return errors.New("config: agents.files names an empty path")
 		}
 	}
 	return nil

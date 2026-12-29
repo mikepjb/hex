@@ -907,3 +907,65 @@ func TestProviderHasLoopbackEndpoint(t *testing.T) {
 		}
 	}
 }
+
+// TestLoadAgentsConfig: the agents: block is opt-out plus additions, and an
+// absent block leaves every default in place (load both files).
+func TestLoadAgentsConfig(t *testing.T) {
+	base := "providers:\n  llamacpp:\n    base_url: http://127.0.0.1:7777/v1\n"
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(base), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("load failed: %v", err)
+	}
+	if cfg.Agents.Disabled || cfg.Agents.SkipConfigDir || cfg.Agents.SkipWorkDir ||
+		len(cfg.Agents.Files) != 0 {
+		t.Fatalf("expected no agents policy by default, got %+v", cfg.Agents)
+	}
+
+	body := base + `agents:
+  skip_config_dir: true
+  files: ["docs/AGENTS.md"]
+`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = Load(path)
+	if err != nil {
+		t.Fatalf("load failed: %v", err)
+	}
+	if !cfg.Agents.SkipConfigDir || cfg.Agents.SkipWorkDir || cfg.Agents.Disabled {
+		t.Fatalf("expected only the config-dir file switched off, got %+v", cfg.Agents)
+	}
+	if got := cfg.Agents.Files; len(got) != 1 || got[0] != "docs/AGENTS.md" {
+		t.Fatalf("expected the extra instruction file, got %v", got)
+	}
+
+	body = base + "agents:\n  disabled: true\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = Load(path)
+	if err != nil {
+		t.Fatalf("load failed: %v", err)
+	}
+	if !cfg.Agents.Disabled {
+		t.Fatalf("expected agents disabled, got %+v", cfg.Agents)
+	}
+}
+
+// TestLoadRejectsEmptyAgentsFileEntry: an empty path would resolve to the
+// directory itself and be skipped silently, so it is refused instead.
+func TestLoadRejectsEmptyAgentsFileEntry(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	body := "providers:\n  llamacpp:\n    base_url: http://127.0.0.1:7777/v1\n" +
+		"agents:\n  files: [\"\"]\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil {
+		t.Fatal("expected an empty agents.files entry to be rejected")
+	}
+}
