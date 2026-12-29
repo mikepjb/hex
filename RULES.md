@@ -78,7 +78,7 @@ failure to fix, never advice. Enforcement kinds:
 
 | Rule | Description | Enforcement |
 | --- | --- | --- |
-| `diff-additions-max` | A reviewable change block has at most 300 added non-blank lines across all files (tests included; blank lines and vendored/license files excluded; deletions unbounded). Every added line is charged, including notes documents: a handoff is a reply with the `verify` count, the files touched, and numbered next steps, never a file written to disk unless the user asks for notes in the session. Larger work splits into sequential reviewable blocks: implement the first block that stands on its own, hand back the reply, then stop. Alone, this diagnostic is a handoff: the turn ends instead of retrying. | `diff-gate` |
+| `diff-additions-max` | A reviewable change block is about 300 added non-blank lines across all files (stopping just under, or a little over before finishing the thought, are both fine — an over-run is a handoff, not a failure) (tests included; blank lines and vendored/license files excluded; deletions unbounded). Every added line is charged, including notes documents: a handoff is a reply with the `verify` count, the files touched, and numbered next steps, never a file written to disk unless the user asks for notes in the session. Larger work splits into sequential reviewable blocks: implement the first block that stands on its own, hand back the reply, then stop. Alone, this diagnostic is a handoff: the turn ends instead of retrying. | `diff-gate` |
 
 ## Implementation notes
 
@@ -94,9 +94,11 @@ failure to fix, never advice. Enforcement kinds:
 - Rules marked `review` stay in prompts and review checklists rather than
   becoming brittle regexes.
 - `diff-additions-max` is a handoff procedure, not a ceiling to cram under:
-  when work needs more than 300 added non-blank lines, implement the first
-  block that stands on its own, hand back the `verify` count and numbered next
-  steps, then stop. Never trim correct work to fit the budget.
+  300 is the reviewable size the number is aiming at, so stopping a little
+  under it, or running a little over to finish the thought, are both correct
+  outcomes. When work needs more than one block, implement the first block that
+  stands on its own, hand back the `verify` count and numbered next steps, then
+  stop. Never trim correct work to fit the budget.
 - `verify` adds an advisory nudge at 240 of 300 added lines so a handoff can be
   planned before the hard limit. The advisory is guidance only and never fails a
   call; 300 itself stays a hard diagnostic.
