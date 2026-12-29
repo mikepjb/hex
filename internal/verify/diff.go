@@ -14,6 +14,11 @@ import (
 	"time"
 )
 
+// ErrOutsideGitRepo marks a work directory that is not inside a git working
+// tree. Callers treat it as "there is nothing to diff", not as a failure: a
+// diff-scoped verifier has no changes to measure outside version control.
+var ErrOutsideGitRepo error = errors.New("not a git repository")
+
 type DiffResult struct {
 	RangesByPath       map[string][]LineRange
 	AddedNonBlankLines uint32
@@ -138,25 +143,41 @@ func CollectDiff(ctx context.Context, options Options) (DiffResult, error) {
 	run_ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	diff_bytes, err := runGitBounded(
-		run_ctx,
-		options.WorkDir,
-		diff_bytes_max,
-		"diff", "HEAD", "-U0", "--no-color",
-	)
-	if err != nil {
-		return DiffResult{}, err
+	if !insideGitRepo(run_ctx, options.WorkDir) {
+		return DiffResult{}, ErrOutsideGitRepo
 	}
-	result, err := ParseUnifiedDiff(string(diff_bytes))
-	if err != nil {
-		return DiffResult{}, err
+	// A repository with no commit has no HEAD to diff against, and "git diff
+	// HEAD" would fail there. Everything in such a repo is new, so the
+	// untracked+indexed listing below already accounts for every added line.
+	head_exists := gitRuns(run_ctx, options.WorkDir, "rev-parse", "--verify", "--quiet", "HEAD")
+
+	result := DiffResult{RangesByPath: make(map[string][]LineRange)}
+	if head_exists {
+		diff_bytes, err := runGitBounded(
+			run_ctx,
+			options.WorkDir,
+			diff_bytes_max,
+			"diff", "HEAD", "-U0", "--no-color",
+		)
+		if err != nil {
+			return DiffResult{}, err
+		}
+		parsed, err := ParseUnifiedDiff(string(diff_bytes))
+		if err != nil {
+			return DiffResult{}, err
+		}
+		result = parsed
 	}
 
+	untracked_args := []string{"ls-files", "--others", "--exclude-standard"}
+	if !head_exists {
+		untracked_args = append(untracked_args, "--cached")
+	}
 	untracked_bytes, err := runGitBounded(
 		run_ctx,
 		options.WorkDir,
 		diff_bytes_max,
-		"ls-files", "--others", "--exclude-standard",
+		untracked_args...,
 	)
 	if err != nil {
 		return DiffResult{}, err
@@ -165,6 +186,22 @@ func CollectDiff(ctx context.Context, options Options) (DiffResult, error) {
 		return DiffResult{}, err
 	}
 	return result, nil
+}
+
+// insideGitRepo reports whether the work directory is inside a git working
+// tree, so a missing repo becomes ErrOutsideGitRepo instead of git's usage
+// dump.
+func insideGitRepo(ctx context.Context, work_dir string) bool {
+	return gitRuns(ctx, work_dir, "rev-parse", "--is-inside-work-tree")
+}
+
+// gitRuns reports whether a git command exits cleanly. It is for the probe
+// questions (is this a repo, does HEAD exist) where any output is irrelevant
+// and a failure is an expected answer rather than an error.
+func gitRuns(ctx context.Context, work_dir string, args ...string) bool {
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir = work_dir
+	return cmd.Run() == nil
 }
 
 func mergeUntrackedFiles(work_dir string, list_output string, result *DiffResult) error {

@@ -2,6 +2,7 @@ package verify
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -23,7 +24,11 @@ var (
 func Verify(ctx context.Context, options Options) (Report, error) {
 	options = normalizeOptions(options)
 	diff_result, err := CollectDiff(ctx, options)
-	if err != nil {
+	// Outside a git repo there is nothing to diff, so there is no block to
+	// measure: report the other checks and skip the added-line budget rather
+	// than failing the whole call.
+	outside_repo := errors.Is(err, ErrOutsideGitRepo)
+	if err != nil && !outside_repo {
 		return Report{}, err
 	}
 
@@ -31,7 +36,10 @@ func Verify(ctx context.Context, options Options) (Report, error) {
 		AddedNonBlankLines: diff_result.AddedNonBlankLines,
 		AddedLinesMax:      options.AdditionsMax,
 	}
-	if diff_result.AddedNonBlankLines > options.AdditionsMax {
+	if outside_repo {
+		report.Skipped = append(report.Skipped,
+			"diff-additions-max skipped: not a git repository, nothing to diff")
+	} else if diff_result.AddedNonBlankLines > options.AdditionsMax {
 		report.Diagnostics = append(report.Diagnostics, Diagnostic{
 			Path:      ".",
 			LineStart: 1,
@@ -73,7 +81,7 @@ func Verify(ctx context.Context, options Options) (Report, error) {
 		Ranges:  diff_result.RangesByPath,
 	})
 	report.Diagnostics = append(report.Diagnostics, adapter_diags...)
-	report.Skipped = skipped
+	report.Skipped = append(report.Skipped, skipped...)
 	return report, nil
 }
 
