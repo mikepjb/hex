@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -69,4 +70,60 @@ func truncateField(text string, cols int) string {
 		return trimmed
 	}
 	return trimmed[:cols-1] + "…"
+}
+
+// resumeFlag is --resume with an optional value: a bare `--resume` means "the
+// session I was last in", which is the common case after quitting one by
+// accident. flag cannot express an optional argument, so the flag records that
+// it was set and the id separately.
+type resumeFlag struct {
+	set bool
+	id  string
+}
+
+func (flag *resumeFlag) String() string { return flag.id }
+
+func (flag *resumeFlag) Set(value string) error {
+	flag.set = true
+	flag.id = strings.TrimSpace(value)
+	return nil
+}
+
+// IsBoolFlag lets flag accept --resume with nothing after it. The value then
+// stays empty and resolveResumeID picks the most recent session.
+func (flag *resumeFlag) IsBoolFlag() bool { return true }
+
+// resolveResumeID turns an empty --resume into the most recently updated
+// session, and a unique prefix into the full id, so `hex --resume 83c5` works
+// on ids nobody types in full.
+func resolveResumeID(data_dir string, arg string) (string, error) {
+	store := engine.NewSessionStore(data_dir)
+	list, err := store.List()
+	if err != nil {
+		return "", err
+	}
+	if len(list) == 0 {
+		return "", errors.New("no saved sessions to restore")
+	}
+	trimmed := strings.TrimSpace(arg)
+	if trimmed == "" {
+		return list[0].ID, nil
+	}
+	var matches []string
+	for _, meta := range list {
+		if meta.ID == trimmed {
+			return meta.ID, nil
+		}
+		if strings.HasPrefix(meta.ID, trimmed) {
+			matches = append(matches, meta.ID)
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return "", fmt.Errorf("no session matches %q", trimmed)
+	case 1:
+		return matches[0], nil
+	default:
+		return "", fmt.Errorf("%q matches %d sessions; use a longer prefix", trimmed, len(matches))
+	}
 }

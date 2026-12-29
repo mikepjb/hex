@@ -15,6 +15,7 @@ const (
 	ModalTasks    = "tasks"
 	ModalHelp     = "help"
 	ModalProfiles = "profiles"
+	ModalSessions = "sessions"
 )
 
 type ModelOption struct {
@@ -44,6 +45,9 @@ type ModalInfo struct {
 	Models       []ModelOption
 	Providers    []ProviderStatus
 	Profiles     []ProfileOption
+	// Sessions is filled on open from the session store rather than at
+	// startup, so a session started in another terminal is in the list.
+	Sessions []SessionOption
 	// SaveProfileModels persists a profile's orchestrator/subagent picks.
 	SaveProfileModels func(
 		profile_name string,
@@ -130,6 +134,9 @@ func (app *App) openModal(name string) {
 	if name == ModalModels {
 		app.refreshModalModels()
 	}
+	if name == ModalSessions {
+		app.refreshSessions()
+	}
 }
 
 // refreshModalModels rebuilds the modal metadata from live state. The catalog
@@ -179,7 +186,7 @@ func (app *App) handleModalKey(active string, key KeyEvent) bool {
 	// The model picker's query is a text field, so its readline bindings are
 	// claimed before the list navigation below: Ctrl+K kills to the end of the
 	// query in a field, and only moves the selection in a plain list.
-	if active == ModalModels && app.handleModalFilterEditKey(key.Name) {
+	if modalHasFilter(active) && app.handleModalFilterEditKey(key.Name) {
 		return true
 	}
 	switch key.Name {
@@ -203,12 +210,18 @@ func (app *App) handleModalKey(active string, key KeyEvent) bool {
 			app.activateModalItem(active)
 			return true
 		}
-		if active == ModalModels && key.Rune >= 32 {
+		if modalHasFilter(active) && key.Rune >= 32 {
 			app.modal_filter.Insert(key.Rune)
 			app.modal_idx = 0
 		}
 	}
 	return true
+}
+
+// modalHasFilter reports whether a modal's list is narrowed by the fuzzy query,
+// so the pickers and the session list share one set of readline bindings.
+func modalHasFilter(active string) bool {
+	return active == ModalModels || active == ModalSessions
 }
 
 // handleModalFilterEditKey runs the prompt's readline bindings against the model
@@ -284,6 +297,14 @@ func (app *App) activateModalItem(active string) {
 		}
 		target := todos[min(app.modal_idx, len(todos)-1)]
 		_ = app.engine.ToggleTodo(target.ID)
+	case ModalSessions:
+		visible := app.visibleSessionOptions()
+		if len(visible) == 0 {
+			app.closeModal()
+			return
+		}
+		chosen := visible[min(app.modal_idx, len(visible)-1)]
+		app.loadSession(chosen.ID)
 	case ModalSettings, ModalHelp:
 		app.closeModal()
 	}
@@ -359,6 +380,8 @@ func (app *App) modalContent(snap engine.StateSnapshot) (string, []string, int) 
 		return app.modelModalContent(snap)
 	case ModalTasks:
 		return app.taskModalContent(snap)
+	case ModalSessions:
+		return app.sessionModalContent()
 	case ModalProfiles:
 		return app.profileModalContent()
 	case ModalHelp:
@@ -469,7 +492,7 @@ func helpModalContent() (string, []string) {
 		"Ctrl+C            Clear input / close modal / cancel turn",
 		"Ctrl+Q            Quit",
 		"",
-		"Slash: /models /profiles /settings /tasks /skill /copy /new /clear /sessions /load",
+		"Slash: /models /profiles /settings /tasks /sessions /load /skill /copy /new /verify",
 	}
 }
 

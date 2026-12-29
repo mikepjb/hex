@@ -205,7 +205,7 @@ func markerFor(idx int, selected int) string {
 
 // modalHint returns the key hint shown under the active modal content.
 func (app *App) modalHint(active string) string {
-	if active == ModalModels {
+	if modalHasFilter(active) {
 		return "Type to filter (Ctrl+A/E, Ctrl+W) · Up/Down select · " +
 			"Enter confirm · Esc close"
 	}

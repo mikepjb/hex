@@ -109,7 +109,9 @@ func runTUI(args []string) int {
 	fs := flag.NewFlagSet("hex", flag.ContinueOnError)
 	fs.Usage = printHelp
 	profile := fs.String("profile", "", "config profile name")
-	resume := fs.String("resume", "", "session id to restore at startup (see 'hex sessions')")
+	var resume resumeFlag
+	fs.Var(&resume, "resume",
+		"restore a session at startup: <id>, or no argument for the most recent")
 	control_socket := fs.Bool(
 		"control-socket",
 		false,
@@ -141,7 +143,12 @@ func runTUI(args []string) int {
 
 	app := tui.NewApp(rt.engine, rt.accent)
 	app.SetModalInfo(rt.modalInfo())
-	if session_id := strings.TrimSpace(*resume); session_id != "" {
+	if resume.set {
+		session_id, err := resolveResumeID(data_dir, resume.id)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "hex --resume: %v\n", err)
+			return 1
+		}
 		if _, err := rt.engine.DispatchCommand(ctx, engine.Command{
 			Action:    "load_session",
 			SessionID: session_id,

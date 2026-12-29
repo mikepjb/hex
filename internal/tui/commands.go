@@ -30,8 +30,8 @@ var slash_commands = []SlashCommandSpec{
 	{Name: "/copy", Usage: "/copy [code]", Description: "copy last reply or code block"},
 	{Name: "/new", Usage: "/new", Description: "start a new session"},
 	{Name: "/clear", Usage: "/clear", Description: "start a new session (same as /new)"},
-	{Name: "/sessions", Usage: "/sessions", Description: "list recent saved sessions"},
-	{Name: "/load", Usage: "/load <session_id>", Description: "resume a saved session"},
+	{Name: "/sessions", Usage: "/sessions", Description: "open the session restore picker"},
+	{Name: "/load", Usage: "/load [session_id]", Description: "resume a session (picker if no id)"},
 	{Name: "/verify", Usage: "/verify", Description: "run diff-scoped verification checks now"},
 	{Name: "/help", Usage: "/help", Description: "show slash commands and keys"},
 }
@@ -85,7 +85,8 @@ func (app *App) executeSlashCommand(raw string) string {
 	case "/new", "/clear":
 		return app.slashNewSession()
 	case "/sessions":
-		return app.slashListSessions()
+		app.openModal(ModalSessions)
+		return ""
 	case "/load":
 		return app.slashLoadSession(arg)
 	case "/verify":
@@ -109,39 +110,15 @@ func (app *App) slashNewSession() string {
 	return "started new session " + res.State.Session.ID
 }
 
-func (app *App) slashListSessions() string {
-	res, err := app.engine.DispatchCommand(context.Background(), engine.Command{
-		Action: "list_sessions",
-	})
-	if err != nil {
-		return "error: " + err.Error()
-	}
-	if len(res.Sessions) == 0 {
-		return "no saved sessions"
-	}
-	var parts []string
-	for idx, meta := range res.Sessions {
-		if idx >= 5 {
-			break
-		}
-		parts = append(parts, fmt.Sprintf("%s (%s)", meta.ID, truncatePlain(meta.Title, 24)))
-	}
-	return "sessions: " + strings.Join(parts, ", ")
-}
-
+// slashLoadSession restores a named session, or opens the picker when no id
+// was given: /load on its own is the common case, and the id is the thing
+// nobody has to hand.
 func (app *App) slashLoadSession(session_id string) string {
 	if session_id == "" {
-		return "usage: /load <session_id>"
+		app.openModal(ModalSessions)
+		return ""
 	}
-	_, err := app.engine.DispatchCommand(context.Background(), engine.Command{
-		Action:    "load_session",
-		SessionID: session_id,
-	})
-	if err != nil {
-		return "error: " + err.Error()
-	}
-	app.scroll_lines = 0
-	return "loaded session " + session_id
+	return app.loadSession(session_id)
 }
 
 func (app *App) slashSwitchModel(spec string) string {
