@@ -184,6 +184,8 @@ Notes (2026-12-29):
 - Usage modal/UI for all subs i.e hyper credits, openai/gemini credits.
   essentially want to know how much is remaining on the account. and token
   usage.
+- vertex ai for gemini access without needing API key (double check this is
+  correct before proceeding)
 
 ## 5. Workflow
 
