@@ -42,11 +42,20 @@ type Provider struct {
 	PromptCacheKey bool `yaml:"prompt_cache_key,omitempty"`
 	// Usage points at the endpoint reporting this provider's remaining
 	// allowance, for providers that publish one and are not built in.
-	Usage        *UsageSpec `yaml:"usage,omitempty"`
-	BaseURL      string     `yaml:"base_url"`
-	APIKeyEnv    string     `yaml:"api_key_env,omitempty"`
-	Protocol     string     `yaml:"protocol,omitempty"`
-	AllowedHosts []string   `yaml:"allowed_hosts,omitempty"`
+	Usage     *UsageSpec `yaml:"usage,omitempty"`
+	BaseURL   string     `yaml:"base_url"`
+	APIKeyEnv string     `yaml:"api_key_env,omitempty"`
+	// CredentialCommand is a command whose stdout is the bearer, for a
+	// provider that authenticates with a short-lived cloud token instead of an
+	// API key Hex can hold. Vertex AI is the case it exists for:
+	// `gcloud auth print-access-token` reads the machine's own Google
+	// credential, so no key is ever stored in Hex or copied into an env var.
+	// It is mutually exclusive with api_key_env, the same way an MCP server's
+	// oauth block and static token are: two sources for one bearer is
+	// ambiguous about which wins.
+	CredentialCommand []string `yaml:"credential_command,omitempty"`
+	Protocol          string   `yaml:"protocol,omitempty"`
+	AllowedHosts      []string `yaml:"allowed_hosts,omitempty"`
 }
 
 // UsageSpec declares how to read the remaining allowance a provider reports,
@@ -493,7 +502,10 @@ func applyProviderDefaults(providers map[string]Provider, defaults map[string]Pr
 		if !ok {
 			continue
 		}
-		if strings.TrimSpace(provider.APIKeyEnv) == "" {
+		if strings.TrimSpace(provider.APIKeyEnv) == "" && len(provider.CredentialCommand) == 0 {
+			// A provider that names its own credential command is saying where
+			// its bearer comes from; inheriting a key env var on top of it
+			// would make it fail its own mutual-exclusion check.
 			provider.APIKeyEnv = builtin.APIKeyEnv
 		}
 		if strings.TrimSpace(provider.Protocol) == "" {
@@ -723,7 +735,31 @@ func validateProvider(name string, provider Provider) error {
 	if !slices.Contains(valid_protocols, provider.Protocol) {
 		return fmt.Errorf("config: provider %q has unknown protocol %q", name, provider.Protocol)
 	}
+	if err := validateCredentialCommand(name, provider); err != nil {
+		return err
+	}
 	return validateUsageSpec(name, provider.Usage)
+}
+
+// validateCredentialCommand checks the command-backed credential: one source
+// per provider, and a command that could actually be run. A provider with both
+// a key and a command is ambiguous about which bearer wins, so it is rejected
+// at load rather than resolved by an unwritten rule.
+func validateCredentialCommand(name string, provider Provider) error {
+	if len(provider.CredentialCommand) == 0 {
+		return nil
+	}
+	if strings.TrimSpace(provider.APIKeyEnv) != "" {
+		return fmt.Errorf(
+			"config: provider %q sets both api_key_env and credential_command", name)
+	}
+	for _, part := range provider.CredentialCommand {
+		if strings.TrimSpace(part) == "" {
+			return fmt.Errorf(
+				"config: provider %q credential_command has an empty argument", name)
+		}
+	}
+	return nil
 }
 
 // validateUsageSpec rejects a usage block that could not be fetched, so a

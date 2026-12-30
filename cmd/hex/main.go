@@ -842,12 +842,8 @@ func (rt *runtimeBundle) refreshModelsAsync(ctx context.Context, app *tui.App) {
 			// The catalog refresh goes through the same credential source as
 			// the stream, so a bearer that expires between rounds is refreshed
 			// rather than resolved once and replayed as a 401.
-			creds := authCredential{
-				store:    rt.auth_store,
-				provider: prov_name,
-				env_var:  prov_cfg.APIKeyEnv,
-			}
-			client, err := provider.NewClientWithCredential(prov_cfg, creds, nil)
+			client, err := provider.NewClientWithCredential(
+				prov_cfg, providerCredential(rt.auth_store, prov_name, prov_cfg), nil)
 			if err != nil {
 				return nil, err
 			}
@@ -917,11 +913,7 @@ func makeClientBuilder(
 			return nil, err
 		}
 		prov_cfg := cfg.Providers[choice.Provider]
-		creds := authCredential{
-			store:    auth_store,
-			provider: choice.Provider,
-			env_var:  prov_cfg.APIKeyEnv,
-		}
+		creds := providerCredential(auth_store, choice.Provider, prov_cfg)
 		effort := choice.ReasoningEffort
 		if effort == "" {
 			effort = cfg.ReasoningEffortFor(
@@ -929,6 +921,25 @@ func makeClientBuilder(
 			)
 		}
 		return provider.NewClientWithEffort(prov_cfg, effort, creds, nil)
+	}
+}
+
+// providerCredential picks one provider's credential source: a command whose
+// stdout is the bearer when the provider configures one (Vertex AI reads the
+// machine's own Google credential that way), otherwise the auth store, which
+// resolves a stored OAuth session or API key and refreshes the former.
+func providerCredential(
+	store *auth.Store,
+	provider_name string,
+	prov_cfg config.Provider,
+) provider.CredentialSource {
+	if len(prov_cfg.CredentialCommand) > 0 {
+		return provider.NewCommandCredential(prov_cfg.CredentialCommand)
+	}
+	return authCredential{
+		store:    store,
+		provider: provider_name,
+		env_var:  prov_cfg.APIKeyEnv,
 	}
 }
 
