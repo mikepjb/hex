@@ -7,9 +7,9 @@ as `[x]` in the commit that finishes them and are dropped from this list.
 
 _See VERIFICATION_PLAN.md in notes repo (ask user how to find it)_
 
-**Where to start in a new session:** the verification work landed in fourteen
-blocks, ending at `verify: hex doctor preflight, and exit 2 when a check was
-skipped`. The config surface is in: `verify.adapters` and `verify.rules` toggle
+**Where to start in a new session:** the verification work landed in fifteen
+blocks, ending at `verify: end-of-pass test-suite tier, advisory gate`. The
+config surface is in: `verify.adapters` and `verify.rules` toggle
 a check or a heuristic rule by name, `lsp:` overrides or adds a language server
 (`command`, `args`, `home`, `extensions`, `root_markers`, `env`, `init_options`,
 `timeout_ms`, `disabled`), and `verify.java_format_jar` replaces the jar env
@@ -22,7 +22,13 @@ non-empty so a script can tell "findings" (1) from "incomplete" (0 = every
 applicable check ran clean). Neither is a diagnostic — the model is still never
 asked to fix a missing linter.
 
-The natural next block is the end-of-pass test-suite tier below.
+The end-of-pass tier has landed too: `TestScriptAdapter` runs the project's own
+test command (`test:hex`/`test` in `package.json`, else `go test ./...` on a
+`go.mod`, `make test` on a `Makefile`, `pytest` on `pytest.ini`) once per
+block from `verify.VerifyPass`, on the new `GateTest` — advisory, so
+`HasDiagnostics()` ignores it and a failing or flaky suite cannot trap the
+retry loop. Still to do: `hex doctor` has no `test script` row, and
+`RuleTestScript` is switchable only through `verify.adapters`.
 
 Landed: the `Adapter` contract and registry, `Gate` on `Diagnostic`
 (`lint`/`diff-gate`/`project`), the fail-open probe (`node_modules/.bin` →
@@ -69,9 +75,6 @@ fetched to a temp path, and jdtls unpacked from
 is in the repo and `/tmp` does not survive a reboot (the tests skip when the
 tool is absent).
 
-- [ ] **End-of-pass test-suite tier:** run the project's own `test` script once
-  per reviewable block (not per turn), advisory gate so a failing suite cannot
-  trap the model in a retry loop. Everything current is per-turn.
 - [ ] **Remaining language adapters:** Zig's opt-in `zig build test`, Go's
   opt-in `golangci-lint --new-from-rev=HEAD`, `gopls`/`zls`/`pyright` in the
   `lspServer` table (each needs a `Launch` func only if it needs more than a
