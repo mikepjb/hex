@@ -53,7 +53,21 @@ providers:
   google:
     base_url: https://generativelanguage.googleapis.com/v1beta/openai
     api_key_env: GEMINI_API_KEY
+  vertex:
+    base_url: https://us-central1-aiplatform.googleapis.com/v1/projects/${VERTEX_PROJECT}/locations/us-central1/endpoints/openapi
+    credential_command: [gcloud, auth, print-access-token]
 ```
+
+`base_url` may reference `${VAR}` from the environment, resolved when the
+config loads and never written back on save. A cloud endpoint carries the
+project in its path, so this keeps the id out of `config.yaml`; an unset
+variable fails the load rather than expanding to an empty string. `hex auth
+status` and the settings modal mask everything after the API version, so the
+project id is not printed either. `credential_command` is the bearer for a
+provider that has no API key: the command's stdout is the token, cached for
+five minutes and re-fetched on a 401. `gcloud auth print-access-token` is the
+Vertex case — it reads the machine's own Google credential, so no key is stored
+in Hex. A provider may have `api_key_env` or `credential_command`, never both.
 
 Switching models inside a chat session changes **only that session** and never
 mutates `config.yaml` or profile defaults.

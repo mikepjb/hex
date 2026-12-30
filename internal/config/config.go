@@ -56,6 +56,24 @@ type Provider struct {
 	CredentialCommand []string `yaml:"credential_command,omitempty"`
 	Protocol          string   `yaml:"protocol,omitempty"`
 	AllowedHosts      []string `yaml:"allowed_hosts,omitempty"`
+
+	// declared_base_url is BaseURL as the file wrote it, kept while BaseURL
+	// holds the expanded form. Saving a config (a profile edit is enough)
+	// marshals this back instead, so a ${VAR} reference is not quietly
+	// replaced on disk by the value it resolved to — which for a Vertex
+	// endpoint is the project id.
+	declared_base_url string `yaml:"-"`
+}
+
+// MarshalYAML writes the provider back in its declared form, so a config that
+// referenced an environment variable keeps the reference after a save.
+func (provider Provider) MarshalYAML() (any, error) {
+	type plain Provider
+	out := plain(provider)
+	if out.declared_base_url != "" {
+		out.BaseURL = out.declared_base_url
+	}
+	return out, nil
 }
 
 // UsageSpec declares how to read the remaining allowance a provider reports,
@@ -98,6 +116,59 @@ func (provider Provider) IsAllowedOnHost(hostname string) bool {
 		}
 	}
 	return false
+}
+
+// DisplayURL is BaseURL with the parts that identify a tenant replaced. A cloud
+// provider's endpoint carries the project, account or deployment in its path —
+// `.../projects/my-project/locations/us-central1/...` — and that is not
+// something to print in a settings modal, a status line, or a screenshot. The
+// scheme and host stay: they say which service is being talked to, which is
+// what the listing is for.
+//
+// The tail is replaced wholesale rather than one known segment being masked:
+// `projects/<id>` is today's shape, a deployment or dataset name is tomorrow's,
+// and a rule that only knew one of them would leak the other.
+func (provider Provider) DisplayURL() string {
+	raw := strings.TrimSpace(provider.BaseURL)
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" {
+		return raw
+	}
+	// A base path that is only an API version ("/v1", "/v1beta") names the API,
+	// not a resource, so it is safe to show; anything deeper is masked.
+	segments := strings.Split(strings.Trim(parsed.Path, "/"), "/")
+	if len(segments) == 0 || !isVersionSegment(segments[0]) {
+		return parsed.Scheme + "://" + parsed.Host + "/…"
+	}
+	if len(segments) == 1 {
+		return parsed.Scheme + "://" + parsed.Host + "/" + segments[0]
+	}
+	return parsed.Scheme + "://" + parsed.Host + "/" + segments[0] + "/…"
+}
+
+// isVersionSegment reports whether one path segment is an API version, e.g.
+// "v1", "v1beta", "v2alpha1".
+func isVersionSegment(segment string) bool {
+	if len(segment) < 2 || segment[0] != 'v' {
+		return false
+	}
+	rest := segment[1:]
+	// The leading digits are required: "v" alone or "vertex" is not a version.
+	digits := 0
+	for index := 0; index < len(rest); index++ {
+		char := rest[index]
+		if char >= '0' && char <= '9' {
+			digits++
+			continue
+		}
+		break
+	}
+	if digits == 0 {
+		return false
+	}
+	tail := rest[digits:]
+	return tail == "" || tail == "alpha" || tail == "beta" || tail == "alpha1" ||
+		tail == "beta1"
 }
 
 // HasLoopbackEndpoint reports whether BaseURL points back at this machine. A
@@ -466,7 +537,75 @@ func Load(path string) (Config, error) {
 	if err := parsed.Validate(); err != nil {
 		return Config{}, err
 	}
+	if err := expandProviderURLs(&parsed, os.Getenv); err != nil {
+		return Config{}, err
+	}
 	return parsed, nil
+}
+
+// expandProviderURLs resolves ${VAR} references inside every provider's
+// base_url. The endpoint a cloud provider serves is often part of its
+// identity — a Vertex AI URL names the project — and a project id does not
+// belong in a config file that gets copied, shared, or committed. Writing
+// `${VERTEX_PROJECT}` there keeps the config portable and the value in the
+// environment, and expansion happens here so every consumer (the client, the
+// usage reader, the settings modal) sees one resolved URL.
+//
+// It runs after Validate, so validation sees the declared shape and a
+// reference in a URL that could never be valid is still reported as an invalid
+// URL rather than as a missing variable.
+func expandProviderURLs(cfg *Config, getenv func(string) string) error {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	for name, provider := range cfg.Providers {
+		expanded, err := expandEnvRefs(provider.BaseURL, getenv)
+		if err != nil {
+			return fmt.Errorf("config: provider %q base_url: %w", name, err)
+		}
+		if expanded == provider.BaseURL {
+			continue
+		}
+		provider.declared_base_url = provider.BaseURL
+		provider.BaseURL = expanded
+		cfg.Providers[name] = provider
+	}
+	return nil
+}
+
+// expandEnvRefs replaces ${NAME} references in text with the value of that
+// environment variable. A reference to an unset variable is an error rather
+// than an empty string: silently asking for the wrong endpoint is how a
+// credential gets sent somewhere it does not belong.
+func expandEnvRefs(text string, getenv func(string) string) (string, error) {
+	if !strings.Contains(text, "${") {
+		return text, nil
+	}
+	var builder strings.Builder
+	rest := text
+	for {
+		open := strings.Index(rest, "${")
+		if open < 0 {
+			builder.WriteString(rest)
+			return builder.String(), nil
+		}
+		builder.WriteString(rest[:open])
+		rest = rest[open+2:]
+		close_index := strings.Index(rest, "}")
+		if close_index < 0 {
+			return "", errors.New("unterminated ${ reference")
+		}
+		name := strings.TrimSpace(rest[:close_index])
+		if name == "" {
+			return "", errors.New("empty ${} reference")
+		}
+		value := strings.TrimSpace(getenv(name))
+		if value == "" {
+			return "", fmt.Errorf("$%s is not set", name)
+		}
+		builder.WriteString(value)
+		rest = rest[close_index+1:]
+	}
 }
 
 func applyDefaults(cfg *Config) {

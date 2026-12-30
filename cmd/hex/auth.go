@@ -131,10 +131,21 @@ func runAuthStatus(cfg config.Config, store *auth.Store) int {
 	sort.Strings(names)
 	for _, name := range names {
 		prov := cfg.Providers[name]
-		status := store.Status(name, prov.APIKeyEnv, os.Getenv)
-		fmt.Printf("%-12s %-10s %s\n", name, status, prov.BaseURL)
+		status := providerAuthStatus(store, name, prov)
+		fmt.Printf("%-12s %-10s %s\n", name, status, prov.DisplayURL())
 	}
 	return 0
+}
+
+// providerAuthStatus is how a provider authenticates, for the status listing.
+// A provider with a credential_command reads as "command" rather than "none":
+// its bearer comes from that command, not from the store, so reporting the
+// store's view would say "none" about a provider that works.
+func providerAuthStatus(store *auth.Store, name string, prov config.Provider) string {
+	if len(prov.CredentialCommand) > 0 {
+		return "command"
+	}
+	return store.Status(name, prov.APIKeyEnv, os.Getenv)
 }
 
 func promptSecret(label string) ([]byte, error) {

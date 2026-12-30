@@ -690,7 +690,7 @@ func (rt *runtimeBundle) modalInfo() tui.ModalInfo {
 		prov := rt.cfg.Providers[name]
 		providers = append(providers, tui.ProviderStatus{
 			Name:    name,
-			BaseURL: prov.BaseURL,
+			BaseURL: prov.DisplayURL(),
 			Auth:    rt.auth_store.Status(name, prov.APIKeyEnv, os.Getenv),
 			Allowed: rt.cfg.ProviderAllowed(name, rt.hostname),
 		})
