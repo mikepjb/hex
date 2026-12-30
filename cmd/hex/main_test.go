@@ -238,6 +238,11 @@ func TestCatalogFailureNoticeStaysQuietForADownLocalEndpoint(t *testing.T) {
 	remote := config.Provider{BaseURL: "https://api.openai.com/v1"}
 	unreachable := fmt.Errorf("list models: %w", provider.ErrEndpointUnreachable)
 	answered := errors.New("invalid models catalog JSON")
+	not_found := &provider.HTTPError{Status: http.StatusNotFound, Message: "not found"}
+	vertex_provider := config.Provider{
+		BaseURL:           "https://us-central1-aiplatform.googleapis.com/v1/x",
+		CredentialCommand: []string{"gcloud", "auth", "print-access-token"},
+	}
 
 	for _, tc := range []struct {
 		name      string
@@ -250,6 +255,10 @@ func TestCatalogFailureNoticeStaysQuietForADownLocalEndpoint(t *testing.T) {
 		{"local endpoint answers badly", "llamacpp", local, answered, true},
 		{"remote endpoint unreachable", "openai", remote, unreachable, true},
 		{"remote endpoint answers badly", "openai", remote, answered, true},
+		// Vertex AI's OpenAI-compatible endpoint publishes no /models
+		// catalog; its model ids come from the config. A 404 there is a fact
+		// about the endpoint, not a provider that failed to list.
+		{"endpoint publishes no catalog", "vertex", vertex_provider, not_found, false},
 	} {
 		notice := catalogFailureNotice(tc.prov_name, tc.prov_cfg, tc.err)
 		if (notice != "") != tc.want {

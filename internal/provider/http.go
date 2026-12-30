@@ -170,6 +170,16 @@ func isUnauthorized(err error) bool {
 	return errors.As(err, &http_err) && http_err.Status == http.StatusUnauthorized
 }
 
+// IsNotFound reports whether err is a 404 from the provider. It is exported for
+// the catalog refresh, where a 404 is a fact about the endpoint rather than a
+// failure: an OpenAI-compatible endpoint that publishes no /models listing —
+// Vertex AI's is one — answers that way, and its model ids come from the config
+// instead of from discovery.
+func IsNotFound(err error) bool {
+	var http_err *HTTPError
+	return errors.As(err, &http_err) && http_err.Status == http.StatusNotFound
+}
+
 // HTTPError is a provider response that was not 2xx. It carries the status so
 // callers can react to specific codes (a 401 triggers a credential refresh),
 // and the authorization header that was refused, so the refresh names the

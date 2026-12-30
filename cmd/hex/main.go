@@ -691,7 +691,7 @@ func (rt *runtimeBundle) modalInfo() tui.ModalInfo {
 		providers = append(providers, tui.ProviderStatus{
 			Name:    name,
 			BaseURL: prov.DisplayURL(),
-			Auth:    rt.auth_store.Status(name, prov.APIKeyEnv, os.Getenv),
+			Auth:    providerAuthStatus(rt.auth_store, name, prov),
 			Allowed: rt.cfg.ProviderAllowed(name, rt.hostname),
 		})
 	}
@@ -863,17 +863,22 @@ func (rt *runtimeBundle) refreshModelsAsync(ctx context.Context, app *tui.App) {
 }
 
 // catalogFailureNotice is what to say when a provider's model listing failed.
-// A loopback endpoint that will not connect is the one expected failure: a
-// local llama.cpp server is not always running, and its cached models still
-// list, so there is nothing on screen to report. Any other failure is worth a
-// line, since a signed-in provider can otherwise offer no models at all with
-// nothing to explain it.
+// Two failures are expected and stay silent: a loopback endpoint that will not
+// connect (a local llama.cpp server is not always running, and its cached
+// models still list), and an endpoint that answers 404 because it publishes no
+// catalog at all — Vertex AI's OpenAI-compatible endpoint is one, and the model
+// ids there are typed in config rather than discovered. Any other failure is
+// worth a line, since a signed-in provider can otherwise offer no models at
+// all with nothing to explain it.
 func catalogFailureNotice(
 	prov_name string,
 	prov_cfg config.Provider,
 	err error,
 ) string {
 	if prov_cfg.HasLoopbackEndpoint() && errors.Is(err, provider.ErrEndpointUnreachable) {
+		return ""
+	}
+	if provider.IsNotFound(err) {
 		return ""
 	}
 	return "could not list " + prov_name + " models: " + err.Error()
