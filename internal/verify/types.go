@@ -17,6 +17,10 @@ const (
 	RuleEqualLengthPairedNames string = "equal-length-paired-names"
 	RuleFunctionLengthMax      string = "function-length-max"
 	RuleHoistLoopInvariantIf   string = "hoist-loop-invariant-if"
+	// RuleTestScript is the project's own test suite failing. It is a rule
+	// name rather than a bare string so the advisory gate can be recognized by
+	// name the way the budget rule is.
+	RuleTestScript string = "test-script"
 
 	// GateLint is a style or correctness finding the model should fix.
 	GateLint Gate = "lint"
@@ -26,6 +30,11 @@ const (
 	// GateProject is a repository-specific invariant. It is opt-in by
 	// definition: nothing repo-specific runs unless the repo configures it.
 	GateProject Gate = "project"
+	// GateTest is the project's own test suite. It is advisory in the one
+	// sense that matters to the loop: the finding is reported so the user sees
+	// it, but the turn does not retry on it, because a suite that was already
+	// failing (or is flaky) would trap the model in a loop it cannot win.
+	GateTest Gate = "test"
 
 	addition_count_default uint32 = 300
 	// advisory_band_divisor puts the "approaching the block budget" nudge in
@@ -165,10 +174,38 @@ func FormatDiagnostics(diagnostics []Diagnostic) string {
 	return strings.TrimRight(builder.String(), "\n")
 }
 
-// HasDiagnostics reports whether any rule was violated. Since rules are hard
-// rules, that is the signal to feed diagnostics back and retry.
+// HasDiagnostics reports whether any rule was violated that the model is
+// expected to fix. An advisory-gate finding (the project's own test suite) is
+// reported but is not one of them: retrying a suite the model may not be able
+// to fix traps the turn in a loop.
 func (report Report) HasDiagnostics() bool {
-	return len(report.Diagnostics) > 0
+	return len(report.BlockingDiagnostics()) > 0
+}
+
+// BlockingDiagnostics are the findings that gate a retry: everything except the
+// advisory-gate ones.
+func (report Report) BlockingDiagnostics() []Diagnostic {
+	var blocking []Diagnostic
+	for _, diagnostic := range report.Diagnostics {
+		if gateOf(diagnostic) == GateTest {
+			continue
+		}
+		blocking = append(blocking, diagnostic)
+	}
+	return blocking
+}
+
+// AdvisoryDiagnostics are the findings reported but not enforced: the project's
+// own test suite, whose failure is the user's to judge rather than the model's
+// to chase.
+func (report Report) AdvisoryDiagnostics() []Diagnostic {
+	var advisory []Diagnostic
+	for _, diagnostic := range report.Diagnostics {
+		if gateOf(diagnostic) == GateTest {
+			advisory = append(advisory, diagnostic)
+		}
+	}
+	return advisory
 }
 
 // HandoffOnly reports whether the added-line budget is the only violation left.

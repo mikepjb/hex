@@ -41,6 +41,7 @@ type Options struct {
 	ProfileSwitcher  ProfileSwitcherFunc
 	Tools            ToolExecutor
 	Verifier         VerifierFunc
+	PassVerifier     PassVerifierFunc // end-of-pass checks; nil when no suite
 	Store            *SessionStore
 	ContextTokensMax uint64
 	ToolRoundsMax    uint32
@@ -58,6 +59,7 @@ type Engine struct {
 	profile_switch  ProfileSwitcherFunc
 	tools           ToolExecutor
 	verifier        VerifierFunc
+	pass_verifier   PassVerifierFunc
 	store           *SessionStore
 	system_prompt   string
 	context_max     uint64
@@ -103,6 +105,7 @@ func New(options Options) *Engine {
 		profile_switch:  options.ProfileSwitcher,
 		tools:           options.Tools,
 		verifier:        options.Verifier,
+		pass_verifier:   options.PassVerifier,
 		store:           options.Store,
 		system_prompt:   options.SystemPrompt,
 		context_max:     limits.ContextTokensMax,
@@ -709,6 +712,9 @@ func (eng *Engine) foldQueuedPrompts() {
 
 func (eng *Engine) runTurnLoop(ctx context.Context) error {
 	mutated_any := false
+	// changed_any survives a verify retry, unlike mutated_any: the end-of-pass
+	// checks are about the block the turn produced, not the last round.
+	changed_any := false
 	verify_rounds := uint32(0)
 
 	for round := uint32(0); round < eng.tool_rounds_max; round++ {
@@ -734,6 +740,7 @@ func (eng *Engine) runTurnLoop(ctx context.Context) error {
 		if len(result.ToolCalls) > 0 && eng.tools != nil {
 			if eng.executeToolCalls(ctx, result.ToolCalls) {
 				mutated_any = true
+				changed_any = true
 			}
 			eng.foldQueuedPrompts()
 			continue
@@ -750,9 +757,51 @@ func (eng *Engine) runTurnLoop(ctx context.Context) error {
 				continue
 			}
 		}
+		eng.runPassVerify(ctx, changed_any)
 		return nil
 	}
 	return fmt.Errorf("exceeded maximum tool rounds (%d)", eng.tool_rounds_max)
+}
+
+// runPassVerify runs the end-of-pass checks — the project's own test suite —
+// once the turn's work is finished, and records the result as an advisory
+// verify entry. It never asks for another round: a suite that was already
+// failing, or that fails for a reason outside the diff, would trap the model in
+// a retry loop it cannot win. The user sees the finding in the transcript and
+// decides.
+//
+// mutated says whether this turn changed any file at all: a turn that only
+// answered a question has no block to test.
+func (eng *Engine) runPassVerify(ctx context.Context, mutated bool) {
+	if !mutated || eng.pass_verifier == nil {
+		return
+	}
+	eng.mu.RLock()
+	work_dir := eng.session.WorkDir
+	eng.mu.RUnlock()
+	report := eng.pass_verifier(ctx, work_dir)
+	if len(report.Diagnostics) == 0 {
+		return
+	}
+	eng.mu.Lock()
+	eng.appendEntryLocked(Entry{
+		Kind:      EntryVerify,
+		Content:   testSuiteFeedback(report),
+		Timestamp: time.Now().UTC(),
+	})
+	eng.notifyLocked("verify_feedback")
+	eng.mu.Unlock()
+}
+
+// testSuiteFeedback is the transcript text for an advisory suite finding. It is
+// worded as a report, not as an instruction: nothing follows it but the reply,
+// and the finding is the user's to act on.
+func testSuiteFeedback(report verify.Report) string {
+	lines := []string{"The project's own test suite reported a problem (advisory):"}
+	for _, diagnostic := range report.Diagnostics {
+		lines = append(lines, "- "+diagnostic.Format())
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (eng *Engine) streamOneRound(ctx context.Context) (provider.Result, error) {

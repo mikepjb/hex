@@ -26,15 +26,34 @@ var (
 )
 
 // defaultAdapters is the language check set every Verify call runs beside the
+// defaultAdapters is the language check set every Verify call runs beside the
 // heuristic rules. Each adapter fails open, so adding one costs nothing on a
 // repo without its toolchain.
+//
+// The project's own test suite is not in this set: it costs seconds to a
+// minute, and paying that on every turn would cost more than it finds. It runs
+// from endOfPassAdapters instead.
 func defaultAdapters() []Adapter {
 	settings := configuredVerify()
+	return enabledAdapters(builtinAdapters(settings), settings.adapters)
+}
+
+// PassAdapters is the set that runs when a pass ends rather than on every turn:
+// just the project's own test suite. The per-turn checks already ran, so
+// repeating them here would only pay twice for the same answer. An empty slice
+// means the project switched the check off.
+func PassAdapters() []Adapter {
+	return enabledAdapters([]Adapter{&TestScriptAdapter{}}, configuredVerify().adapters)
+}
+
+// builtinAdapters assembles the shipped checks before the project's toggles are
+// applied, so the two sets above differ only by the test suite.
+func builtinAdapters(settings verifySettings) []Adapter {
 	adapters := lspAdapters(settings.servers)
 	if config_path, err := baselineConfigPath(); err == nil {
 		adapters = append(adapters, &BiomeAdapter{ConfigPath: config_path})
 	}
-	adapters = append(
+	return append(
 		adapters,
 		&GoFmtAdapter{},
 		&GoVetAdapter{},
@@ -44,7 +63,6 @@ func defaultAdapters() []Adapter {
 		&RuffAdapter{},
 		&PyCompileAdapter{},
 	)
-	return enabledAdapters(adapters, settings.adapters)
 }
 
 // enabledAdapters applies the project's adapter toggles: a check named false is

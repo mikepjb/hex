@@ -456,6 +456,7 @@ func buildRuntimeFull(
 		ModelSwitcher:    orchestratorSwitcher(rt.clientBuilder()),
 		ProfileSwitcher:  profileSwitcher(rt),
 		Verifier:         defaultVerifier,
+		PassVerifier:     passVerifier,
 	})
 	registry.SetVerifier(defaultVerifier)
 	registry.SetTodoCallback(eng.SetTodos)
@@ -552,6 +553,13 @@ func profileSwitcher(rt *runtimeBundle) engine.ProfileSwitcherFunc {
 // signatures so post-turn checks and mid-turn `verify` calls share one path.
 func defaultVerifier(ctx context.Context, dir string) (verify.Report, error) {
 	return verify.Verify(ctx, verify.DefaultOptions(dir))
+}
+
+// passVerifier is the end-of-pass half: the project's own test suite, run once
+// when a block is finished rather than on every turn. It is advisory, so its
+// findings are reported and never retried.
+func passVerifier(ctx context.Context, dir string) verify.Report {
+	return verify.VerifyPass(ctx, dir)
 }
 
 // orchestratorSwitcher adapts the client builder to the engine's model switcher.

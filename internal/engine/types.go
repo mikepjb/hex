@@ -290,6 +290,12 @@ type ToolCallSummarizer interface {
 
 type VerifierFunc func(ctx context.Context, work_dir string) (verify.Report, error)
 
+// PassVerifierFunc runs the end-of-pass checks (the project's own test suite)
+// once a turn's work is finished. It is separate from VerifierFunc because the
+// two run on different schedules: the verifier is asked after every edit round,
+// the pass verifier once when the agent is done.
+type PassVerifierFunc func(ctx context.Context, work_dir string) verify.Report
+
 type Update struct {
 	Kind  string        `json:"kind"`
 	State StateSnapshot `json:"state"`

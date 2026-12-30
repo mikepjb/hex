@@ -85,6 +85,43 @@ func Verify(ctx context.Context, options Options) (Report, error) {
 	return report, nil
 }
 
+// VerifyPass runs the end-of-pass checks — the project's own test suite — and
+// nothing else. It is a separate entry point rather than a flag on Verify
+// because the two answer different questions: Verify asks "is this diff
+// clean?", once per turn, and VerifyPass asks "does the project's own suite
+// still pass?", once when the pass is over. Running both from one call would
+// either pay for the suite every turn or report findings the per-turn checks
+// already gave.
+//
+// The suite is not diff-scoped, so it does not go through runAdapters: there
+// is no changed path to scope it to, and a missing tool is not reported here —
+// the per-turn report already said so.
+func VerifyPass(ctx context.Context, work_dir string) Report {
+	var diagnostics []Diagnostic
+	for _, adapter := range PassAdapters() {
+		if !adapter.Available(work_dir) {
+			continue
+		}
+		run_ctx, cancel := context.WithTimeout(ctx, adapterRunTimeout(adapter))
+		found, err := adapter.Run(run_ctx, Request{WorkDir: work_dir})
+		cancel()
+		if err != nil {
+			diagnostics = append(diagnostics, Diagnostic{
+				Path:      ".",
+				LineStart: 1,
+				LineEnd:   1,
+				Column:    1,
+				Rule:      RuleTestScript,
+				Message:   fmt.Sprintf("%s skipped: %v", adapter.Name(), err),
+				Gate:      GateTest,
+			})
+			continue
+		}
+		diagnostics = append(diagnostics, found...)
+	}
+	return Report{Diagnostics: diagnostics}
+}
+
 func CheckFile(
 	path string,
 	content string,
